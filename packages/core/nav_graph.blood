@@ -1,0 +1,884 @@
+/// D-pad cardinal navigation graph ported from
+/// `jpdict-core/src/nav_graph.rs` (materialised candidate enumerators; the
+/// k-d index is an optimisation that preserves identical output).
+namespace jp.core
+
+const NAV_W: f32 = 10.0
+const NAV_W2: f32 = 1.5
+const NAV_LOCAL_DIST: f32 = 0.05
+const NAV_CONE45: f32 = 1.0
+const NAV_TOP_K: u64 = 5u64
+
+priv fn nav_torus_dx(x1: f32, x2: f32) -> f32 {
+    let raw = std.f32.abs(x1 - x2)
+    std.f32.min(raw, 1.0 - raw)
+}
+
+priv fn nav_torus_dy(y1: f32, y2: f32) -> f32 {
+    let raw = std.f32.abs(y1 - y2)
+    std.f32.min(raw, 1.0 - raw)
+}
+
+priv fn nav_cmp_f32(a: f32, b: f32) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn nav_in_region(
+    phase: u8,
+    dir: u8,
+    xi: f32,
+    yi: f32,
+    xj: f32,
+    yj: f32,
+    euc: f32,
+) -> bool {
+    let xd = std.f32.abs(xi - xj)
+    let yd = std.f32.abs(yi - yj)
+    if phase == 1u8 {
+        if euc > NAV_LOCAL_DIST { return false }
+        if dir == 0u8 { return yj < yi && xd <= NAV_CONE45 * (yi - yj) }
+        if dir == 1u8 { return yj > yi && xd <= NAV_CONE45 * (yj - yi) }
+        if dir == 2u8 { return xj > xi && yd <= NAV_CONE45 * (xj - xi) }
+        return xj < xi && yd <= NAV_CONE45 * (xi - xj)
+    }
+    if phase == 2u8 {
+        if dir == 0u8 { return yj < yi && xd <= NAV_CONE45 * (yi - yj) }
+        if dir == 1u8 { return yj > yi && xd <= NAV_CONE45 * (yj - yi) }
+        if dir == 2u8 { return xj > xi && yd <= NAV_CONE45 * (xj - xi) }
+        return xj < xi && yd <= NAV_CONE45 * (xi - xj)
+    }
+    if dir == 0u8 {
+        if yj <= yi { return false }
+        let dy = (yi - yj + 1.0) % 1.0
+        return xd <= NAV_CONE45 * dy
+    }
+    if dir == 1u8 {
+        if yj >= yi { return false }
+        let dy = (yj - yi + 1.0) % 1.0
+        return xd <= NAV_CONE45 * dy
+    }
+    if dir == 2u8 {
+        if xj >= xi { return false }
+        let dx = (xj - xi + 1.0) % 1.0
+        return yd <= NAV_CONE45 * dx
+    }
+    if xj <= xi { return false }
+    let dx = (xi - xj + 1.0) % 1.0
+    yd <= NAV_CONE45 * dx
+}
+
+priv fn nav_cost_of(phase: u8, dir: u8, xi: f32, yi: f32, xj: f32, yj: f32) -> (f32, f32) {
+    let xd = std.f32.abs(xi - xj)
+    let yd = std.f32.abs(yi - yj)
+    let euc = std.f32.sqrt(xd * xd + yd * yd)
+    if phase == 1u8 {
+        let c = if dir == 0u8 { (yi - yj) + NAV_W * xd }
+            else if dir == 1u8 { (yj - yi) + NAV_W * xd }
+            else if dir == 2u8 { (xj - xi) + NAV_W * yd }
+            else { (xi - xj) + NAV_W * yd }
+        return (c, euc)
+    }
+    if phase == 2u8 {
+        let c = if dir == 0u8 { (yi - yj) + NAV_W2 * xd }
+            else if dir == 1u8 { (yj - yi) + NAV_W2 * xd }
+            else if dir == 2u8 { (xj - xi) + NAV_W2 * yd }
+            else { (xi - xj) + NAV_W2 * yd }
+        return (c, euc)
+    }
+    let tx = nav_torus_dx(xi, xj)
+    let ty = nav_torus_dy(yi, yj)
+    let c = if dir == 0u8 { ((yi - yj + 1.0) % 1.0) + NAV_W2 * tx }
+        else if dir == 1u8 { ((yj - yi + 1.0) % 1.0) + NAV_W2 * tx }
+        else if dir == 2u8 { ((xj - xi + 1.0) % 1.0) + NAV_W2 * ty }
+        else { ((xi - xj + 1.0) % 1.0) + NAV_W2 * ty }
+    (c, euc)
+}
+
+pub struct NavIndex {
+    priv pos: Vec<(f32, f32)>
+}
+
+pub fn NavIndex.new(pos: [(f32, f32)]) -> NavIndex {
+    let copy: Vec<(f32, f32)> = []
+    for p in pos { copy.push(p) }
+    NavIndex { pos: copy }
+}
+
+pub fn NavIndex.position(idx: NavIndex, i: u64) -> (f32, f32) {
+    idx.pos[i]
+}
+
+pub fn NavIndex.top_k(
+    idx: NavIndex,
+    i: u64,
+    phase: u8,
+    dir: u8,
+    excluded: [u64],
+    k: u64,
+) -> Vec<u64> {
+    let n = idx.pos.len()
+    if k == 0u64 || n == 0u64 { return [] }
+    let (xi, yi) = idx.pos[i]
+    let found: Vec<(u64, f32, f32)> = []
+    let j: u64 = 0u64
+    while j < n {
+        if j != i {
+            let skip = false
+            for e in excluded { if e == j { skip = true; break } }
+            if !skip {
+                let (xj, yj) = idx.pos[j]
+                let xd = std.f32.abs(xi - xj)
+                let yd = std.f32.abs(yi - yj)
+                let euc = std.f32.sqrt(xd * xd + yd * yd)
+                if nav_in_region(phase, dir, xi, yi, xj, yj, euc) {
+                    let (c, ec) = nav_cost_of(phase, dir, xi, yi, xj, yj)
+                    found.push((j, c, ec))
+                }
+            }
+        }
+        j += 1u64
+    }
+    found.sort_by(|a: (u64, f32, f32), b: (u64, f32, f32)| -> std.Ordering {
+        let r = nav_cmp_f32(a.1, b.1)
+        let r = if phase == 1u8 { r.then(nav_cmp_f32(a.2, b.2)) } else { r }
+        r.then(a.0.cmp(b.0))
+    })
+    let out: Vec<u64> = []
+    let take = if found.len() < k { found.len() } else { k }
+    let t: u64 = 0u64
+    while t < take {
+        out.push(found[t].0)
+        t += 1u64
+    }
+    out
+}
+
+pub fn NavIndex.count(idx: NavIndex, i: u64, phase: u8, dir: u8) -> u64 {
+    let n = idx.pos.len()
+    let (xi, yi) = idx.pos[i]
+    let total: u64 = 0u64
+    let j: u64 = 0u64
+    while j < n {
+        if j != i {
+            let (xj, yj) = idx.pos[j]
+            let xd = std.f32.abs(xi - xj)
+            let yd = std.f32.abs(yi - yj)
+            let euc = std.f32.sqrt(xd * xd + yd * yd)
+            if nav_in_region(phase, dir, xi, yi, xj, yj, euc) { total += 1u64 }
+        }
+        j += 1u64
+    }
+    total
+}
+
+pub struct NavGraph {
+    pub edges: Vec<[u64; 4]>
+    pub initial_edges: Vec<[u64; 4]>
+    pub positions: Vec<(f32, f32)>
+    pub n: u64
+}
+
+priv fn nav_greedy_assignment_indexed(i: u64, n: u64, idx: NavIndex) -> [u64; 4] {
+    let result: [u64; 4] = [n, n, n, n]
+    let empty: [u64; 0] = []
+    for d in 0..4u64 {
+        let cands = idx.top_k(i, 1u8, d.to_u8(), empty, NAV_TOP_K)
+        if cands.len() > 0u64 { result[d] = cands[0] }
+    }
+    let has_conflict: bool = true
+    while has_conflict {
+        has_conflict = false
+        let used = std.Set.new<u64>()
+        let clean = true
+        for d in 0..4u64 {
+            if result[d] == n || !used.insert(result[d]) { clean = false }
+        }
+        if clean { break }
+        let used2 = std.Set.new<u64>()
+        for d in 0..4u64 {
+            if result[d] == n || !used2.insert(result[d]) {
+                let original = result[d]
+                let used_vec = used2.items()
+                let cands = idx.top_k(i, 1u8, d.to_u8(), used_vec.view_of(), NAV_TOP_K)
+                if cands.len() > 0u64 {
+                    result[d] = cands[0]
+                    let _ = used2.insert(cands[0])
+                    has_conflict = true
+                } else if original != n {
+                    for j in 0..n {
+                        if !used2.contains(j) {
+                            result[d] = j
+                            let _ = used2.insert(j)
+                            has_conflict = true
+                            break
+                        }
+                    }
+                }
+                break
+            }
+        }
+    }
+    result
+}
+
+priv fn nav_fill_phase(
+    mut edges: Vec<[u64; 4]>,
+    n: u64,
+    idx: NavIndex,
+    phase: u8,
+) -> Vec<[u64; 4]> {
+    let i: u64 = 0u64
+    while i < n {
+        let occupied0 = edges[i]
+        let occ_set: Vec<u64> = []
+        for v in occupied0 {
+            if v < n && !occ_set.contains(v) { occ_set.push(v) }
+        }
+        let unfilled: Vec<u64> = []
+        for d in 0..4u64 {
+            if occupied0[d] >= n { unfilled.push(d) }
+        }
+        let counts: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+        for d in unfilled {
+            let c = idx.count(i, phase, d.to_u8())
+            let (xi, yi) = idx.position(i)
+            for v in occ_set {
+                let (xj, yj) = idx.position(v)
+                let xd = std.f32.abs(xi - xj)
+                let yd = std.f32.abs(yi - yj)
+                let euc = std.f32.sqrt(xd * xd + yd * yd)
+                if nav_in_region(phase, d.to_u8(), xi, yi, xj, yj, euc) {
+                    if c > 0u64 { c -= 1u64 }
+                }
+            }
+            counts[d] = c
+        }
+        unfilled.sort_by(|a: u64, b: u64| -> std.Ordering {
+            counts[a].cmp(counts[b]).then(a.cmp(b))
+        })
+        let occupied = occupied0
+        for d in unfilled {
+            let excl: Vec<u64> = []
+            for v in occupied {
+                if v < n { excl.push(v) }
+            }
+            let cands = idx.top_k(i, phase, d.to_u8(), excl.view_of(), NAV_TOP_K)
+            if cands.len() > 0u64 {
+                let chosen = cands[0]
+                occupied[d] = chosen
+                let row = edges[i]
+                row[d] = chosen
+                edges[i] = row
+            }
+        }
+        i += 1u64
+    }
+    edges.clone()
+}
+
+priv fn nav_reverse_adjacency(edges: Vec<[u64; 4]>, n: u64) -> Vec<Vec<u64>> {
+    let radj: Vec<Vec<u64>> = []
+    let i: u64 = 0u64
+    while i < n {
+        radj.push([])
+        i += 1u64
+    }
+    let u: u64 = 0u64
+    while u < n {
+        let row = edges[u]
+        for d in 0..4u64 {
+            let v = row[d]
+            if v < n { radj[v].push(u) }
+        }
+        u += 1u64
+    }
+    radj
+}
+
+pub fn nav_is_strongly_connected(edges: Vec<[u64; 4]>, n: u64) -> bool {
+    if n == 0u64 { return true }
+    let visited: Vec<bool> = []
+    for _ in 0..n { visited.push(false) }
+    let stack: Vec<u64> = [0u64]
+    visited[0] = true
+    while stack.len() > 0u64 {
+        let u = stack.pop() ?? 0u64
+        let row = edges[u]
+        for d in 0..4u64 {
+            let v = row[d]
+            if v < n && !visited[v] { visited[v] = true; stack.push(v) }
+        }
+    }
+    for v in visited { if !v { return false } }
+    let radj = nav_reverse_adjacency(edges, n)
+    let rev_visited: Vec<bool> = []
+    for _ in 0..n { rev_visited.push(false) }
+    let rev_stack: Vec<u64> = [0u64]
+    rev_visited[0] = true
+    while rev_stack.len() > 0u64 {
+        let v = rev_stack.pop() ?? 0u64
+        for u in radj[v] {
+            if !rev_visited[u] { rev_visited[u] = true; rev_stack.push(u) }
+        }
+    }
+    for v in rev_visited { if !v { return false } }
+    true
+}
+
+priv fn nav_torus_off(a: f32, b: f32) -> f32 {
+    let d = b - a
+    if d > 0.5 { d - 1.0 } else if d < -0.5 { d + 1.0 } else { d }
+}
+
+priv fn nav_suggested_dir(from: u64, to: u64, positions: Vec<(f32, f32)>) -> u64 {
+    let (xf, yf) = positions[from]
+    let (xt, yt) = positions[to]
+    let dx = nav_torus_off(xf, xt)
+    let dy = nav_torus_off(yf, yt)
+    if std.f32.abs(dy) >= std.f32.abs(dx) {
+        if dy < 0.0 { 0u64 } else { 1u64 }
+    } else if dx > 0.0 { 2u64 } else { 3u64 }
+}
+
+priv fn nav_place_edge(
+    mut edges: Vec<[u64; 4]>,
+    from: u64,
+    to: u64,
+    n: u64,
+    positions: Vec<(f32, f32)>,
+) -> bool {
+    let best = nav_suggested_dir(from, to, positions)
+    let row = edges[from]
+    if row[best] >= n {
+        row[best] = to
+        edges[from] = row
+        return true
+    }
+    for d in 0..4u64 {
+        if row[d] >= n {
+            row[d] = to
+            edges[from] = row
+            return true
+        }
+    }
+    let (xf, yf) = positions[from]
+    let worst: u64 = 0u64
+    let worst_d: f32 = std.f32.NEG_INFINITY
+    for d in 0..4u64 {
+        let v = row[d]
+        if v >= n { continue }
+        let (xv, yv) = positions[v]
+        let dx = nav_torus_off(xf, xv)
+        let dy = nav_torus_off(yf, yv)
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        if dist > worst_d { worst_d = dist; worst = d }
+    }
+    row[worst] = to
+    edges[from] = row
+    false
+}
+
+priv fn nav_scc_of(edges: Vec<[u64; 4]>, radj: Vec<Vec<u64>>, n: u64) -> Vec<u64> {
+    let visited: Vec<bool> = []
+    for _ in 0..n { visited.push(false) }
+    let order: Vec<u64> = []
+    for s in 0..n {
+        if visited[s] { continue }
+        visited[s] = true
+        let stack: Vec<(u64, u64)> = [(s, 0u64)]
+        while stack.len() > 0u64 {
+            let top = stack[stack.len() - 1u64]
+            let u = top.0
+            let d = top.1
+            if d < 4u64 {
+                stack[stack.len() - 1u64] = (u, d + 1u64)
+                let v = edges[u][d]
+                if v < n && !visited[v] {
+                    visited[v] = true
+                    stack.push((v, 0u64))
+                }
+            } else {
+                order.push(u)
+                let _ = stack.pop() ?? (0u64, 0u64)
+            }
+        }
+    }
+    let comp: Vec<u64> = []
+    for _ in 0..n { comp.push(std.u64.MAX) }
+    let num: u64 = 0u64
+    let idx_rev = order.len()
+    while idx_rev > 0u64 {
+        idx_rev -= 1u64
+        let s = order[idx_rev]
+        if comp[s] != std.u64.MAX { continue }
+        comp[s] = num
+        let stack: Vec<u64> = [s]
+        while stack.len() > 0u64 {
+            let u = stack.pop() ?? 0u64
+            for w in radj[u] {
+                if comp[w] == std.u64.MAX {
+                    comp[w] = num
+                    stack.push(w)
+                }
+            }
+        }
+        num += 1u64
+    }
+    comp
+}
+
+pub fn nav_enforce_connectivity(
+    mut edges: Vec<[u64; 4]>,
+    n: u64,
+    positions: Vec<(f32, f32)>,
+) -> Vec<[u64; 4]> {
+    if n == 0u64 || nav_is_strongly_connected(edges, n) { return edges.clone() }
+    let radj = nav_reverse_adjacency(edges, n)
+    let comp = nav_scc_of(edges, radj, n)
+    let num: u64 = 0u64
+    for c in comp { if c > num { num = c + 1u64 } }
+    if num <= 1u64 { return edges.clone() }
+
+    let cadj: Vec<Vec<u64>> = []
+    for _ in 0..num { cadj.push([]) }
+    let u: u64 = 0u64
+    while u < n {
+        for d in 0..4u64 {
+            let v = edges[u][d]
+            if v < n && comp[u] != comp[v] { cadj[comp[u]].push(comp[v]) }
+        }
+        u += 1u64
+    }
+
+    let rep: Vec<u64> = []
+    let rep_empty: Vec<u64> = []
+    for _ in 0..num { rep.push(std.u64.MAX); rep_empty.push(std.u64.MAX) }
+    let u2: u64 = 0u64
+    while u2 < n {
+        let c = comp[u2]
+        if rep[c] == std.u64.MAX { rep[c] = u2 }
+        if rep_empty[c] == std.u64.MAX {
+            let row = edges[u2]
+            let has_empty = false
+            for d in 0..4u64 { if row[d] >= n { has_empty = true } }
+            if has_empty { rep_empty[c] = u2 }
+        }
+        u2 += 1u64
+    }
+    for c in 0..num {
+        if rep_empty[c] == std.u64.MAX { rep_empty[c] = rep[c] }
+    }
+    let a: u64 = 0u64
+    while a < num {
+        let b = (a + 1u64) % num
+        if a != b {
+            let connected = false
+            for v in cadj[a] { if v == b { connected = true } }
+            if !connected {
+                let _ = nav_place_edge(mut edges, rep_empty[a], rep[b], n, positions)
+            }
+        }
+        a += 1u64
+    }
+    edges.clone()
+}
+
+pub fn NavGraph.build(boxes: [BoundingBox]) -> NavGraph {
+    let n = boxes.len
+    if n < 5u64 { return NavGraph.fallback(n) }
+    let positions: Vec<(f32, f32)> = []
+    let max_x: f32 = 0.0
+    let max_y: f32 = 0.0
+    for b in boxes {
+        let rx = b.right().to_f32()
+        let by = b.bottom().to_f32()
+        if rx > max_x { max_x = rx }
+        if by > max_y { max_y = by }
+    }
+    if max_x < 1.0 { max_x = 1.0 }
+    if max_y < 1.0 { max_y = 1.0 }
+    for b in boxes {
+        let cx = (b.left().to_f32() + b.w.to_f32() / 2.0) / max_x
+        let cy = (b.top().to_f32() + b.h.to_f32() / 2.0) / max_y
+        positions.push((cx, cy))
+    }
+    let idx = NavIndex.new(positions.view_of())
+    let edges: Vec<[u64; 4]> = []
+    for i in 0..n { edges.push([n, n, n, n]) }
+    let e: u64 = 0u64
+    while e < n {
+        edges[e] = nav_greedy_assignment_indexed(e, n, idx)
+        e += 1u64
+    }
+    let initial_edges = edges.clone()
+    let edges2 = nav_fill_phase(mut edges, n, idx, 2u8)
+    let edges3 = nav_enforce_connectivity(mut edges2, n, positions)
+    let edges4 = nav_fill_phase(mut edges3, n, idx, 3u8)
+    NavGraph { edges: edges4, initial_edges, positions, n }
+}
+
+pub fn NavGraph.fallback(n: u64) -> NavGraph {
+    let positions: Vec<(f32, f32)> = []
+    let edges: Vec<[u64; 4]> = []
+    for i in 0..n {
+        positions.push((0.0, 0.0))
+        edges.push([(i + 1u64) % n, (i + 2u64) % n, (i + 3u64) % n, (i + 4u64) % n])
+    }
+    let initial_edges = edges.clone()
+    NavGraph { edges, initial_edges, positions, n }
+}
+
+pub fn NavGraph.navigate(g: NavGraph, idx: u64, dir: u64) -> Option<u64> {
+    if idx >= g.n || dir >= 4u64 { return .None }
+    let target = g.edges[idx][dir]
+    if target >= g.n { return .None }
+    .Some(target)
+}
+
+priv fn ng_bb(x: i32, y: i32, w: i32, h: i32) -> BoundingBox {
+    BoundingBox.new(x, y, w, h, 1.0)
+}
+
+priv fn ng_h_lines() -> Vec<BoundingBox> {
+    let out: Vec<BoundingBox> = []
+    for r in 0..2i32 {
+        for c in 0..6i32 {
+            out.push(ng_bb(100 + c * 32, 100 + r * 80, 24, 24))
+        }
+    }
+    out
+}
+
+priv fn ng_v_cols() -> Vec<BoundingBox> {
+    let out: Vec<BoundingBox> = []
+    for x in [380i32, 300i32] {
+        for r in 0..6i32 {
+            out.push(ng_bb(x, 100 + r * 32, 24, 24))
+        }
+    }
+    out
+}
+
+priv fn ng_nav(boxes: [BoundingBox], idx: u64, dir: u64) -> Option<u64> {
+    let g = NavGraph.build(boxes)
+    g.navigate(idx, dir)
+}
+
+priv fn ng_check_edge(edges: [[u64; 4]], i: u64, want: [u64; 4]) {
+    assert edges[i][0] == want[0]
+    assert edges[i][1] == want[1]
+    assert edges[i][2] == want[2]
+    assert edges[i][3] == want[3]
+}
+
+priv fn ng_check_nav(boxes: [BoundingBox], idx: u64, dir: u64, want: Option<u64>) {
+    let got = ng_nav(boxes, idx, dir)
+    match want {
+        .Some(v) => match got {
+            .Some(g) => assert g == v,
+            .None => assert false,
+        },
+        .None => assert got is .None,
+    }
+}
+
+test "nav graph 01 horizontal lines" {
+    let boxes = ng_h_lines()
+    let g = NavGraph.build(boxes.view_of())
+    assert g.n == 12u64
+    let i: u64 = 0u64
+    while i < 12u64 {
+        let e = g.initial_edges[i]
+        assert e[0] == 12u64 && e[1] == 12u64 && e[2] == 12u64 && e[3] == 12u64
+        i += 1u64
+    }
+    let expect: [[u64; 4]; 12] = [
+        [7, 6, 1, 5],
+        [6, 7, 2, 0],
+        [9, 8, 3, 1],
+        [8, 9, 4, 2],
+        [9, 10, 5, 3],
+        [10, 11, 0, 4],
+        [0, 1, 7, 11],
+        [1, 0, 8, 6],
+        [2, 3, 9, 7],
+        [3, 2, 10, 8],
+        [4, 3, 11, 9],
+        [5, 4, 6, 10],
+    ]
+    let j: u64 = 0u64
+    while j < 12u64 {
+        ng_check_edge(g.edges.view_of(), j, expect[j])
+        j += 1u64
+    }
+    ng_check_nav(boxes.view_of(), 0u64, 2u64, .Some(1u64))
+    ng_check_nav(boxes.view_of(), 4u64, 2u64, .Some(5u64))
+    ng_check_nav(boxes.view_of(), 5u64, 2u64, .Some(0u64))
+    ng_check_nav(boxes.view_of(), 6u64, 3u64, .Some(11u64))
+    ng_check_nav(boxes.view_of(), 7u64, 3u64, .Some(6u64))
+    ng_check_nav(boxes.view_of(), 0u64, 1u64, .Some(6u64))
+    ng_check_nav(boxes.view_of(), 6u64, 0u64, .Some(0u64))
+    ng_check_nav(boxes.view_of(), 3u64, 1u64, .Some(9u64))
+    ng_check_nav(boxes.view_of(), 9u64, 0u64, .Some(3u64))
+    ng_check_nav(boxes.view_of(), 1u64, 0u64, .Some(6u64))
+    ng_check_nav(boxes.view_of(), 6u64, 1u64, .Some(1u64))
+    ng_check_nav(boxes.view_of(), 2u64, 0u64, .Some(9u64))
+    ng_check_nav(boxes.view_of(), 4u64, 0u64, .Some(9u64))
+}
+
+test "nav graph 02 vertical columns" {
+    let boxes = ng_v_cols()
+    let g = NavGraph.build(boxes.view_of())
+    assert g.n == 12u64
+    let expect: [[u64; 4]; 12] = [
+        [5, 1, 7, 6],
+        [0, 2, 6, 7],
+        [1, 3, 9, 8],
+        [2, 4, 8, 9],
+        [3, 5, 9, 10],
+        [4, 0, 10, 11],
+        [11, 7, 0, 1],
+        [6, 8, 1, 0],
+        [7, 9, 2, 3],
+        [8, 10, 3, 2],
+        [9, 11, 4, 3],
+        [10, 6, 5, 4],
+    ]
+    let j: u64 = 0u64
+    while j < 12u64 {
+        ng_check_edge(g.edges.view_of(), j, expect[j])
+        j += 1u64
+    }
+    ng_check_nav(boxes.view_of(), 0u64, 1u64, .Some(1u64))
+    ng_check_nav(boxes.view_of(), 4u64, 1u64, .Some(5u64))
+    ng_check_nav(boxes.view_of(), 5u64, 1u64, .Some(0u64))
+    ng_check_nav(boxes.view_of(), 5u64, 0u64, .Some(4u64))
+    ng_check_nav(boxes.view_of(), 0u64, 0u64, .Some(5u64))
+    ng_check_nav(boxes.view_of(), 0u64, 3u64, .Some(6u64))
+    ng_check_nav(boxes.view_of(), 3u64, 3u64, .Some(9u64))
+    ng_check_nav(boxes.view_of(), 6u64, 2u64, .Some(0u64))
+    ng_check_nav(boxes.view_of(), 1u64, 3u64, .Some(7u64))
+}
+
+test "nav graph 03 single line has no vertical neighbours" {
+    let boxes: Vec<BoundingBox> = []
+    for c in 0..6i32 {
+        boxes.push(ng_bb(100 + c * 32, 100, 24, 24))
+    }
+    let g = NavGraph.build(boxes.view_of())
+    let expect: [[u64; 4]; 6] = [
+        [6, 6, 1, 5],
+        [6, 6, 2, 0],
+        [6, 6, 3, 1],
+        [6, 6, 4, 2],
+        [6, 6, 5, 3],
+        [6, 6, 0, 4],
+    ]
+    let j: u64 = 0u64
+    while j < 6u64 {
+        ng_check_edge(g.edges.view_of(), j, expect[j])
+        j += 1u64
+    }
+    let i: u64 = 0u64
+    while i < 6u64 {
+        ng_check_nav(boxes.view_of(), i, 0u64, .None)
+        ng_check_nav(boxes.view_of(), i, 1u64, .None)
+        i += 1u64
+    }
+    ng_check_nav(boxes.view_of(), 0u64, 2u64, .Some(1u64))
+    ng_check_nav(boxes.view_of(), 5u64, 2u64, .Some(0u64))
+    ng_check_nav(boxes.view_of(), 0u64, 3u64, .Some(5u64))
+}
+
+test "nav graph 03b long row links phase1 local" {
+    let boxes: Vec<BoundingBox> = []
+    for c in 0..25i32 {
+        boxes.push(ng_bb(100 + c * 32, 100, 24, 24))
+    }
+    let g = NavGraph.build(boxes.view_of())
+    assert g.n == 25u64
+    ng_check_edge(g.initial_edges.view_of(), 12u64, [25, 25, 13, 11])
+    ng_check_edge(g.initial_edges.view_of(), 1u64, [25, 25, 2, 0])
+    assert g.initial_edges[0u64][3] == 25u64
+    assert g.initial_edges[24u64][2] == 25u64
+    let i: u64 = 0u64
+    while i < 25u64 {
+        assert g.edges[i][2] == (i + 1u64) % 25u64
+        assert g.edges[i][3] == (i + 24u64) % 25u64
+        assert g.edges[i][0] == 25u64
+        assert g.edges[i][1] == 25u64
+        i += 1u64
+    }
+    ng_check_nav(boxes.view_of(), 24u64, 2u64, .Some(0u64))
+    ng_check_nav(boxes.view_of(), 0u64, 3u64, .Some(24u64))
+    ng_check_nav(boxes.view_of(), 12u64, 0u64, .None)
+}
+
+test "nav graph 04 small inputs take fallback ring" {
+    let empty: Vec<BoundingBox> = []
+    let g0 = NavGraph.build(empty.view_of())
+    assert g0.n == 0u64 && g0.edges.len() == 0u64
+    match g0.navigate(0u64, 0u64) { .None => (), .Some(_) => assert false }
+
+    let one: [BoundingBox; 1] = [ng_bb(100, 100, 24, 24)]
+    let g1 = NavGraph.build(one)
+    ng_check_edge(g1.edges.view_of(), 0u64, [0, 0, 0, 0])
+    for dir in 0..4u64 {
+        match g1.navigate(0u64, dir) { .Some(v) => assert v == 0u64, .None => assert false }
+    }
+
+    let two: Vec<BoundingBox> = [ng_bb(100, 100, 24, 24), ng_bb(132, 100, 24, 24)]
+    let g2 = NavGraph.build(two.view_of())
+    ng_check_edge(g2.edges.view_of(), 0u64, [1, 0, 1, 0])
+    ng_check_edge(g2.edges.view_of(), 1u64, [0, 1, 0, 1])
+    match g2.navigate(0u64, 2u64) { .Some(v) => assert v == 1u64, .None => assert false }
+    match g2.navigate(1u64, 3u64) { .Some(v) => assert v == 1u64, .None => assert false }
+
+    let four: Vec<BoundingBox> = []
+    for c in 0..4i32 { four.push(ng_bb(100 + c * 32, 100, 24, 24)) }
+    let g4 = NavGraph.build(four.view_of())
+    ng_check_edge(g4.edges.view_of(), 0u64, [1, 2, 3, 0])
+    ng_check_edge(g4.edges.view_of(), 1u64, [2, 3, 0, 1])
+    ng_check_edge(g4.edges.view_of(), 2u64, [3, 0, 1, 2])
+    ng_check_edge(g4.edges.view_of(), 3u64, [0, 1, 2, 3])
+    match g4.navigate(3u64, 0u64) { .Some(v) => assert v == 0u64, .None => assert false }
+}
+
+test "nav graph 05 mixed orientation page" {
+    let boxes: Vec<BoundingBox> = []
+    for c in 0..3i32 { boxes.push(ng_bb(100 + c * 32, 100, 24, 24)) }
+    for r in 0..3i32 { boxes.push(ng_bb(400, 100 + r * 32, 24, 24)) }
+    let g = NavGraph.build(boxes.view_of())
+    assert g.n == 6u64
+    let expect: [[u64; 4]; 6] = [
+        [4, 6, 1, 3],
+        [5, 6, 2, 0],
+        [5, 6, 3, 1],
+        [5, 4, 0, 2],
+        [3, 5, 0, 2],
+        [4, 3, 1, 2],
+    ]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        ng_check_edge(g.edges.view_of(), i, expect[i])
+        i += 1u64
+    }
+    ng_check_nav(boxes.view_of(), 2u64, 2u64, .Some(3u64))
+    ng_check_nav(boxes.view_of(), 3u64, 3u64, .Some(2u64))
+    ng_check_nav(boxes.view_of(), 3u64, 1u64, .Some(4u64))
+    ng_check_nav(boxes.view_of(), 5u64, 0u64, .Some(4u64))
+    ng_check_nav(boxes.view_of(), 4u64, 1u64, .Some(5u64))
+    ng_check_nav(boxes.view_of(), 0u64, 1u64, .None)
+    ng_check_nav(boxes.view_of(), 2u64, 1u64, .None)
+    ng_check_nav(boxes.view_of(), 4u64, 2u64, .Some(0u64))
+}
+
+test "nav graph 06 near-square box navigates with its line" {
+    assert !RotatedBox.new(0.0, 0.0, 40.0, 40.0, 0.0, 1.0).is_vertical()
+    assert !RotatedBox.new(0.0, 0.0, 40.0, 44.0, 0.0, 1.0).is_vertical()
+    assert RotatedBox.new(0.0, 0.0, 32.0, 40.0, 0.0, 1.0).is_vertical()
+    let boxes: Vec<BoundingBox> = []
+    for c in 0..6i32 {
+        if c == 2 {
+            boxes.push(ng_bb(100 + c * 32 - 8, 92, 40, 40))
+        } else {
+            boxes.push(ng_bb(100 + c * 32, 100, 24, 24))
+        }
+    }
+    let g = NavGraph.build(boxes.view_of())
+    let expect: [[u64; 4]; 6] = [
+        [6, 6, 1, 5],
+        [6, 6, 2, 0],
+        [6, 6, 3, 1],
+        [6, 6, 4, 2],
+        [6, 6, 5, 3],
+        [6, 6, 0, 4],
+    ]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        ng_check_edge(g.edges.view_of(), i, expect[i])
+        i += 1u64
+    }
+    ng_check_nav(boxes.view_of(), 1u64, 2u64, .Some(2u64))
+    ng_check_nav(boxes.view_of(), 3u64, 3u64, .Some(2u64))
+    ng_check_nav(boxes.view_of(), 2u64, 2u64, .Some(3u64))
+    ng_check_nav(boxes.view_of(), 2u64, 3u64, .Some(1u64))
+}
+
+test "nav graph 07 corpus mixed geometry in reading order" {
+    let boxes: [BoundingBox; 5] = [
+        ng_bb(10, 10, 200, 30),
+        ng_bb(10, 100, 200, 30),
+        ng_bb(10, 200, 40, 40),
+        ng_bb(300, 10, 30, 200),
+        ng_bb(100, 10, 30, 200),
+    ]
+    assert !RotatedBox.new(0.0, 0.0, 40.0, 40.0, 0.0, 1.0).is_vertical()
+    assert RotatedBox.new(0.0, 0.0, 30.0, 200.0, 0.0, 1.0).is_vertical()
+    let g = NavGraph.build(boxes)
+    assert g.n == 5u64
+    let expect: [[u64; 4]; 5] = [
+        [4, 1, 3, 5],
+        [4, 2, 3, 5],
+        [1, 4, 3, 5],
+        [1, 0, 5, 4],
+        [0, 1, 3, 5],
+    ]
+    let i: u64 = 0u64
+    while i < 5u64 {
+        ng_check_edge(g.edges.view_of(), i, expect[i])
+        i += 1u64
+    }
+    ng_check_nav(boxes, 0u64, 1u64, .Some(1u64))
+    ng_check_nav(boxes, 1u64, 1u64, .Some(2u64))
+    ng_check_nav(boxes, 2u64, 0u64, .Some(1u64))
+    ng_check_nav(boxes, 0u64, 2u64, .Some(3u64))
+    ng_check_nav(boxes, 4u64, 2u64, .Some(3u64))
+    ng_check_nav(boxes, 3u64, 3u64, .Some(4u64))
+    ng_check_nav(boxes, 0u64, 3u64, .None)
+    ng_check_nav(boxes, 3u64, 2u64, .None)
+}
+
+test "nav graph 08 navigate bounds" {
+    let boxes: Vec<BoundingBox> = []
+    for c in 0..6i32 { boxes.push(ng_bb(100 + c * 32, 100, 24, 24)) }
+    let g = NavGraph.build(boxes.view_of())
+    match g.navigate(0u64, 0u64) { .None => (), .Some(_) => assert false }
+    match g.navigate(6u64, 0u64) { .None => (), .Some(_) => assert false }
+    match g.navigate(99u64, 2u64) { .None => (), .Some(_) => assert false }
+    match g.navigate(0u64, 4u64) { .None => (), .Some(_) => assert false }
+    match g.navigate(0u64, 99u64) { .None => (), .Some(_) => assert false }
+    let empty: Vec<BoundingBox> = []
+    let g0 = NavGraph.build(empty.view_of())
+    match g0.navigate(0u64, 0u64) { .None => (), .Some(_) => assert false }
+}
+
+test "nav graph builds are strongly connected" {
+    let layouts: Vec<Vec<BoundingBox>> = []
+    layouts.push(ng_h_lines())
+    layouts.push(ng_v_cols())
+    let single: Vec<BoundingBox> = []
+    for c in 0..6i32 { single.push(ng_bb(100 + c * 32, 100, 24, 24)) }
+    layouts.push(single)
+    let long: Vec<BoundingBox> = []
+    for c in 0..25i32 { long.push(ng_bb(100 + c * 32, 100, 24, 24)) }
+    layouts.push(long)
+    let mixed: Vec<BoundingBox> = []
+    for c in 0..3i32 { mixed.push(ng_bb(100 + c * 32, 100, 24, 24)) }
+    for r in 0..3i32 { mixed.push(ng_bb(400, 100 + r * 32, 24, 24)) }
+    layouts.push(mixed)
+    let grid: Vec<BoundingBox> = []
+    for k in 0..49i32 {
+        grid.push(ng_bb(50 + (k % 7) * 30, 50 + (k / 7) * 30, 24, 24))
+    }
+    layouts.push(grid)
+    let dupes: Vec<BoundingBox> = []
+    for _ in 0..40i32 { dupes.push(ng_bb(100, 100, 24, 24)) }
+    layouts.push(dupes)
+    let i: u64 = 0u64
+    while i < layouts.len() {
+        let g = NavGraph.build(layouts[i].view_of())
+        assert nav_is_strongly_connected(g.edges.clone(), g.n)
+        i += 1u64
+    }
+}

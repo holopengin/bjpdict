@@ -117,6 +117,12 @@ fixture tests using `std.sys.SystemFs`):
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
+- `nav_graph.blood`: D-pad cardinal `NavGraph` over normalized char-box
+  centres with list-backed exact `NavIndex` top-k/count emission, greedy
+  Phase 1, Phase 2/3 fill with fewest-available-first ordering, SCC
+  connectivity repair, fallback ring and `navigate` bounds; ports the
+  horizontal/vertical/single-row/long-row/mixed/corpus/near-square tests and
+  strong-connectivity checks.
 - `packages/core/conformance_core_tests.blood` runs the committed
   `tests/conformance/cases` geometry, normalize, deinflection, furigana, gap,
   ruby_style and char_lm fixtures against the Blood ports.
@@ -128,7 +134,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 202 workspace tests (core 130, data 69, other package skeletons 3).
+- Tests now 212 workspace tests (core 140, data 69, other package skeletons 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -159,10 +165,9 @@ Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
   English-gloss search.
 - `pkg/bsqlite` and `pkg/zip` dependencies resolved through pinned Blood lock.
 
-Next Stage 1 slices: continue pure core port (deinflection, char LM, kanji
-variants/components, romaji, models, lookup/definition formatting, overlay
-session), then `jp.data` schema/import/catalog/bookmarks/settings and the
-headless conformance runner.
+Next Stage 1 slices: port the remaining pure overlay/session layer
+(`overlay_session`, `screen_text` as needed), add the HTTP transport seam for
+verified downloads, and extend conformance runners as Stage 2 OCR FFI lands.
 
 ## Stage 2+ — not started
 
