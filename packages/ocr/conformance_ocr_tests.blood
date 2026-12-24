@@ -1,0 +1,380 @@
+/// Stage 2 OCR conformance cases from `tests/conformance/cases`.
+namespace jp.ocr
+
+priv fn oc_get_str(v: std.json.Value) -> str {
+    v.as_str() ?? ""
+}
+
+priv fn oc_get_i64(v: std.json.Value) -> i64 {
+    v.as_i64() ?? 0i64
+}
+
+priv fn oc_get_f64(v: std.json.Value) -> f64 {
+    v.as_f64() ?? 0.0
+}
+
+priv fn oc_field_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => oc_get_str(x),
+        .None => "",
+    }
+}
+
+priv fn oc_field_i64(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => oc_get_i64(x),
+        .None => 0i64,
+    }
+}
+
+priv fn oc_field_f64(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) {
+        .Some(x) => oc_get_f64(x),
+        .None => 0.0,
+    }
+}
+
+priv fn oc_is_kind(v: std.json.Value, kind: str) -> bool {
+    oc_field_str(v, "kind") == kind
+}
+
+priv fn oc_case_ids(kind: str) -> Vec<(str, std.json.Value)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let out: Vec<(str, std.json.Value)> = []
+    let entries = std.sys.Fs.list("tests/conformance/cases")?
+    for entry in entries {
+        if !entry.name.ends_with(".json") { continue }
+        let text = std.sys.Fs.read_text("tests/conformance/cases/${entry.name}")?
+        let v = std.json.Value.parse(text)?
+        if oc_is_kind(v, kind) {
+            let id = oc_field_str(v, "id")
+            assert "${id}.json" == entry.name
+            out.push((id, v.clone()))
+        }
+    }
+    out
+}
+
+test "ocr conformance: reading order" {
+    provide { std.sys.SystemFs } {
+        let cases = oc_case_ids("reading_order")?
+        assert cases.len() == 1u64
+        for pair in cases {
+            let id = pair.0
+            let v = pair.1
+            let case = match v.get_view("case") {
+                .Some(c) => c,
+                .None => { assert false; return },
+            }
+            let boxes_json = match case.get_view("boxes") {
+                .Some(b) => b,
+                .None => { assert false; return },
+            }
+            let pairs: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+            match boxes_json {
+                .List { items } => {
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        let b = items.get(i)
+                        let arr = match b.get_view("box") {
+                            .Some(x) => x,
+                            .None => { assert false; return },
+                        }
+                        let vals: [i32; 4] = [0i32, 0i32, 0i32, 0i32]
+                        match arr {
+                            .List { items: parts } => {
+                                let k: u64 = 0u64
+                                while k < 4u64 {
+                                    vals[k] = oc_get_i64(parts.get(k)).to_i32()
+                                    k += 1u64
+                                }
+                            }
+                            _ => { assert false; return },
+                        }
+                        let bb = jp.core.BoundingBox.new(vals[0], vals[1], vals[2], vals[3], i.to_f32())
+                        let wl = oc_field_f64(b, "w_local").to_f32()
+                        let hl = oc_field_f64(b, "h_local").to_f32()
+                        let q = jp.core.RotatedBox.new(
+                            bb.x.to_f32() + bb.w.to_f32() / 2.0,
+                            bb.y.to_f32() + bb.h.to_f32() / 2.0,
+                            wl,
+                            hl,
+                            0.0,
+                            i.to_f32(),
+                        )
+                        pairs.push((bb, q))
+                        i += 1u64
+                    }
+                }
+                _ => { assert false; return },
+            }
+            let sorted = sort_detected_boxes(pairs.view_of())
+            let got: Vec<u64> = []
+            for p in sorted { got.push(p.1.confidence.to_u64()) }
+            let expect_json = match case.get_view("expect_order") {
+                .Some(e) => e,
+                .None => { assert false; return },
+            }
+            let expect: Vec<u64> = []
+            match expect_json {
+                .List { items } => {
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        expect.push(oc_get_i64(items.get(i)).to_u64())
+                        i += 1u64
+                    }
+                }
+                _ => { assert false; return },
+            }
+            assert got == expect
+        }
+    }
+}
+
+priv fn oc_field_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn oc_gap_line(c: std.json.Value) -> jp.core.LineResult {
+    let line = jp.core.LineResult {}
+    let text = oc_field_str(c, "text")
+    line.text = text.clone()
+    for ch: u32 in text.chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        line.alternatives.push(pair)
+    }
+    line.is_vertical = oc_field_bool(c, "is_vertical")
+    line.crop_w = oc_field_i64(c, "crop_w").to_i32()
+    line.crop_h = oc_field_i64(c, "crop_h").to_i32()
+    line.seq_len_total = oc_field_i64(c, "seq_len_total").to_i32()
+    if c.get_view("char_boxes") is .Some(boxes_val) {
+        if boxes_val is .List { items } {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let b = items.get(i)
+                if b is .List { items: parts } {
+                    let x = oc_get_i64(parts.get(0u64)).to_i32()
+                    let y = oc_get_i64(parts.get(1u64)).to_i32()
+                    let w = oc_get_i64(parts.get(2u64)).to_i32()
+                    let h = oc_get_i64(parts.get(3u64)).to_i32()
+                    line.char_boxes.push(jp.core.BoundingBox.new(x, y, w, h, 1.0))
+                }
+                i += 1u64
+            }
+        }
+    }
+    if c.get_view("char_cols") is .Some(cols_val) {
+        if cols_val is .List { items } {
+            let i: u64 = 0u64
+            while i < items.len() {
+                line.char_cols.push(oc_get_f64(items.get(i)).to_f32())
+                i += 1u64
+            }
+        }
+    }
+    if c.get_view("raw_alternatives") is .Some(raw_val) {
+        if raw_val is .List { items } {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let step = items.get(i)
+                let pair_list: Vec<(u32, f32)> = []
+                if step is .List { items: entries } {
+                    let k: u64 = 0u64
+                    while k < entries.len() {
+                        let e = entries.get(k)
+                        if e is .List { items: pair } {
+                            let s = oc_get_str(pair.get(0u64))
+                            let ch = std.text.scalar_at(s, 0u64)
+                            let score = oc_get_f64(pair.get(1u64)).to_f32()
+                            pair_list.push((ch, score))
+                        }
+                        k += 1u64
+                    }
+                }
+                line.raw_alternatives.push(pair_list)
+                i += 1u64
+            }
+        }
+    }
+    line
+}
+
+test "ocr conformance: gap detection" {
+    provide { std.sys.SystemFs } {
+        let cases = oc_case_ids("gap_detection")?
+        assert cases.len() == 5u64
+        for pair in cases {
+            let id = pair.0
+            let v = pair.1
+            let case = match v.get_view("case") {
+                .Some(c) => c,
+                .None => { assert false; return },
+            }
+            let lines_val = match case.get_view("lines") {
+                .Some(l) => l,
+                .None => { assert false; return },
+            }
+            let lines = match lines_val {
+                .List { items } => items,
+                _ => { assert false; return },
+            }
+            let detector = GapDetector {}
+            let li: u64 = 0u64
+            while li < lines.len() {
+                let probe = lines.get(li)
+                let line = oc_gap_line(probe)
+                let got = match probe.get_view("threshold") {
+                    .Some(t) => detector.detect_with(line, oc_get_f64(t).to_f32()),
+                    .None => detector.detect(line),
+                }
+                let expect_val = match probe.get_view("expect") {
+                    .Some(e) => e,
+                    .None => { assert false; return },
+                }
+                let expect = match expect_val {
+                    .List { items } => items,
+                    _ => { assert false; return },
+                }
+                assert got.len() == expect.len()
+                let k: u64 = 0u64
+                while k < expect.len() {
+                    let e = expect.get(k)
+                    let g = got[k]
+                    assert g.insert_at == oc_field_i64(e, "insert_at").to_u64()
+                    let want_ratio = oc_field_f64(e, "ratio").to_f32()
+                    let tol_ratio = std.f32.abs(want_ratio) * 1e-4 + 1e-6
+                    assert std.f32.abs(g.ratio - want_ratio) <= tol_ratio
+                    let want_span = oc_field_f64(e, "span_px").to_f32()
+                    let tol_span = std.f32.abs(want_span) * 1e-4 + 1e-6
+                    assert std.f32.abs(g.span_px - want_span) <= tol_span
+                    k += 1u64
+                }
+                li += 1u64
+            }
+            let _ = id
+        }
+    }
+}
+
+test "ocr conformance: kana size encoder and policy" {
+    provide { std.sys.SystemFs } {
+        let cases = oc_case_ids("kana")?
+        assert cases.len() == 3u64
+        for pair in cases {
+            let id = pair.0
+            let v = pair.1
+            let case = match v.get_view("case") {
+                .Some(c) => c,
+                .None => { assert false; return },
+            }
+            match case.get_view("encoder") {
+                .Some(enc_val) => match enc_val {
+                    .List { items } => {
+                        let i: u64 = 0u64
+                        while i < items.len() {
+                            let e = items.get(i)
+                            let text = oc_field_str(e, "text")
+                            let index = oc_field_i64(e, "index").to_u64()
+                            let got = window(text, index)
+                            assert got.len() == WINDOW_BYTES
+                            let head_val = match e.get_view("expect_window_head") {
+                                .Some(h) => h,
+                                .None => { assert false; return },
+                            }
+                            let head = match head_val {
+                                .List { items } => items,
+                                _ => { assert false; return },
+                            }
+                            let k: u64 = 0u64
+                            while k < head.len() {
+                                assert got[k].to_i64() == oc_get_i64(head.get(k))
+                                k += 1u64
+                            }
+                            i += 1u64
+                        }
+                    }
+                    _ => assert false,
+                },
+                .None => (),
+            }
+            match case.get_view("policy") {
+                .Some(policy) => {
+                    let lines_json = match policy.get_view("lines") {
+                        .Some(l) => l,
+                        .None => { assert false; return },
+                    }
+                    let lines: Vec<jp.core.LineResult> = []
+                    match lines_json {
+                        .List { items } => {
+                            let i: u64 = 0u64
+                            while i < items.len() {
+                                let line = jp.core.LineResult {}
+                                line.text = oc_get_str(items.get(i))
+                                lines.push(line)
+                                i += 1u64
+                            }
+                        }
+                        _ => { assert false; return },
+                    }
+                    let logits_json = match policy.get_view("logits") {
+                        .Some(l) => l,
+                        .None => { assert false; return },
+                    }
+                    let logits: Vec<f32> = []
+                    match logits_json {
+                        .List { items } => {
+                            let i: u64 = 0u64
+                            while i < items.len() {
+                                logits.push(oc_get_f64(items.get(i)).to_f32())
+                                i += 1u64
+                            }
+                        }
+                        _ => { assert false; return },
+                    }
+                    let epsilon = oc_field_f64(policy, "epsilon").to_f32()
+                    let correction = correct_lines_from_logits(lines.view_of(), .Some(logits), epsilon)
+                    let expect_text_val = match policy.get_view("expect_text") {
+                        .Some(t) => t,
+                        .None => { assert false; return },
+                    }
+                    let expect_text = match expect_text_val {
+                        .List { items } => items,
+                        _ => { assert false; return },
+                    }
+                    assert correction.lines.len() == expect_text.len()
+                    let i: u64 = 0u64
+                    while i < correction.lines.len() {
+                        assert correction.lines[i].text == oc_get_str(expect_text.get(i))
+                        i += 1u64
+                    }
+                    let expect_flips_val = match policy.get_view("expect_flips") {
+                        .Some(f) => f,
+                        .None => { assert false; return },
+                    }
+                    let expect_flips = match expect_flips_val {
+                        .List { items } => items,
+                        _ => { assert false; return },
+                    }
+                    assert correction.flips.len() == expect_flips.len()
+                    let k: u64 = 0u64
+                    while k < expect_flips.len() {
+                        let ef = expect_flips.get(k)
+                        let gf = correction.flips[k]
+                        assert gf.line == oc_field_i64(ef, "line").to_u64()
+                        assert gf.index == oc_field_i64(ef, "index").to_u64()
+                        let from_s = oc_field_str(ef, "from")
+                        let to_s = oc_field_str(ef, "to")
+                        assert gf.from == std.text.scalar_at(from_s, 0u64)
+                        assert gf.to == std.text.scalar_at(to_s, 0u64)
+                        k += 1u64
+                    }
+                }
+                .None => (),
+            }
+            let _ = id
+        }
+    }
+}

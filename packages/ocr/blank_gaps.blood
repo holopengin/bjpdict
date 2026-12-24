@@ -1,0 +1,413 @@
+/// Blank-gap spacing detection and placeholder materialisation ported from
+/// `jpdict-core/src/blank_gaps.rs`.
+namespace jp.ocr
+
+pub const DEFAULT_VERTICAL_RATIO: f32 = 1.6
+pub const DEFAULT_HORIZONTAL_RATIO: f32 = 1.8
+pub const DEFAULT_TIMESTEP_STRIDE_PX: f32 = 8.0
+pub const MIN_EMITTED_CHARS: u64 = 2u64
+pub const TIMESTEP_BLANK_CHAR: u32 = 0x3000u32
+pub const BLANK_GAP_RATIO: f32 = DEFAULT_VERTICAL_RATIO
+
+@derive(Copy)
+pub struct Gap {
+    pub insert_at: u64
+    pub ratio: f32
+    pub span_px: f32
+}
+
+pub fn Gap.pitch_ratio(g: Gap) -> f32 {
+    g.ratio
+}
+
+@derive(Copy)
+pub struct GapDetector {
+    pub vertical_threshold: f32 = DEFAULT_VERTICAL_RATIO
+    pub horizontal_threshold: f32 = DEFAULT_HORIZONTAL_RATIO
+}
+
+pub fn GapDetector.new(vertical_threshold: f32, horizontal_threshold: f32) -> GapDetector {
+    GapDetector { vertical_threshold, horizontal_threshold }
+}
+
+pub fn GapDetector.threshold_for(d: GapDetector, is_vertical: bool) -> f32 {
+    if is_vertical { d.vertical_threshold } else { d.horizontal_threshold }
+}
+
+pub fn GapDetector.detect(d: GapDetector, line: jp.core.LineResult) -> Vec<Gap> {
+    d.detect_with(line, d.threshold_for(line.is_vertical))
+}
+
+pub fn GapDetector.detect_with(d: GapDetector, line: jp.core.LineResult, threshold: f32) -> Vec<Gap> {
+    let n = std.text.char_count(line.text)
+    if n < MIN_EMITTED_CHARS { return [] }
+    let geom = geometry_of(line.clone())
+    let Some(g) = geom else { return [] }
+    let centres = g.0
+    let px_per_unit = g.1
+    if centres.len() != n { return [] }
+    let spacings: Vec<f32> = []
+    let i: u64 = 0u64
+    while i + 1u64 < centres.len() {
+        spacings.push(std.f32.abs(centres[i + 1u64] - centres[i]))
+        i += 1u64
+    }
+    let pitch = median_of(spacings.view_of())
+    if pitch <= 0.0 { return [] }
+    let out: Vec<Gap> = []
+    let k: u64 = 0u64
+    while k < spacings.len() {
+        let ratio = spacings[k] / pitch
+        if ratio >= threshold {
+            out.push(Gap {
+                insert_at: k + 1u64,
+                ratio,
+                span_px: spacings[k] * px_per_unit,
+            })
+        }
+        k += 1u64
+    }
+    out
+}
+
+priv fn bg_char_contains(text: str, ch: u32) -> bool {
+    for c: u32 in text.chars() {
+        if c == ch { return true }
+    }
+    false
+}
+
+priv fn geometry_of(line: jp.core.LineResult) -> Option<(Vec<f32>, f32)> {
+    let n = std.text.char_count(line.text)
+    if n == 0u64 { return .None }
+    if line.char_boxes.len() >= n {
+        let centres: Vec<f32> = []
+        let i: u64 = 0u64
+        while i < n {
+            let b = line.char_boxes[i]
+            if line.is_vertical {
+                centres.push((b.y + b.h / 2i32).to_f32())
+            } else {
+                centres.push((b.x + b.w / 2i32).to_f32())
+            }
+            i += 1u64
+        }
+        return .Some((centres, 1.0))
+    }
+    let px_per_timestep = pixel_per_timestep(line.clone())
+    if line.char_cols.len() == n {
+        return .Some((line.char_cols.clone(), px_per_timestep))
+    }
+    if needs_raw_alternatives(line.text.clone(), line.char_boxes.len(), line.char_cols.len()) {
+        let derived = timestep_columns(line.raw_alternatives.view_of())
+        if derived.len() == n {
+            return .Some((derived, px_per_timestep))
+        }
+    }
+    .None
+}
+
+pub fn needs_raw_alternatives(text: str, char_boxes_len: u64, char_cols_len: u64) -> bool {
+    let n = std.text.char_count(text)
+    n > 0u64 && char_boxes_len < n && char_cols_len != n
+}
+
+priv fn pixel_per_timestep(line: jp.core.LineResult) -> f32 {
+    let len = if line.is_vertical { line.crop_h } else { line.crop_w }
+    if len > 0 && line.seq_len_total > 0 {
+        len.to_f32() / line.seq_len_total.to_f32()
+    } else {
+        DEFAULT_TIMESTEP_STRIDE_PX
+    }
+}
+
+pub fn timestep_columns(raw: [Vec<(u32, f32)>]) -> Vec<f32> {
+    let cols: Vec<f32> = []
+    let prev: Option<u32> = .None
+    let t: u64 = 0u64
+    for alts in raw {
+        if alts.len() > 0u64 {
+            let ch = alts[0u64].0
+            if ch == TIMESTEP_BLANK_CHAR {
+                prev = .None
+            } else {
+                let same = match prev {
+                    .Some(p) => p == ch,
+                    .None => false,
+                }
+                if !same {
+                    cols.push(t.to_f32())
+                    prev = .Some(ch)
+                }
+            }
+        }
+        t += 1u64
+    }
+    cols
+}
+
+pub fn median_of(values: [f32]) -> f32 {
+    if values.len == 0u64 { return 0.0 }
+    let sorted: Vec<f32> = []
+    for v in values { sorted.push(v) }
+    std.slice.sort_f32(mut sorted.view_of_mut())
+    let mid = sorted.len() / 2u64
+    if sorted.len() % 2u64 == 1u64 {
+        sorted[mid]
+    } else {
+        (sorted[mid - 1u64] + sorted[mid]) / 2.0
+    }
+}
+
+priv fn bg_min_i32(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+priv fn bg_max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+pub fn interpolate_gap_box(
+    boxes: [jp.core.BoundingBox],
+    index: u64,
+    is_vertical: bool,
+) -> jp.core.BoundingBox {
+    let before_opt: Option<jp.core.BoundingBox> = if index > 0u64 && index - 1u64 < boxes.len {
+        .Some(boxes[index - 1u64])
+    } else {
+        .None
+    }
+    let after_opt: Option<jp.core.BoundingBox> = if index < boxes.len { .Some(boxes[index]) } else { .None }
+    match before_opt {
+        .Some(before) => match after_opt {
+            .Some(after) => {
+                let bl = before.left(); let bt = before.top(); let br = before.right(); let bb = before.bottom()
+                let al = after.left(); let at = after.top(); let ar = after.right(); let ab = after.bottom()
+                if is_vertical {
+                    let centre_y = ((bt + bb) / 2i32 + (at + ab) / 2i32) / 2i32
+                    let height = bg_max_i32((bb - bt + (ab - at)) / 2i32, 1i32)
+                    let x = bg_min_i32(bl, al)
+                    jp.core.BoundingBox.new(
+                        x,
+                        centre_y - height / 2i32,
+                        bg_max_i32(br, ar) - x,
+                        height,
+                        before.confidence,
+                    )
+                } else {
+                    let centre_x = ((bl + br) / 2i32 + (al + ar) / 2i32) / 2i32
+                    let width = bg_max_i32((br - bl + (ar - al)) / 2i32, 1i32)
+                    let y = bg_min_i32(bt, at)
+                    jp.core.BoundingBox.new(
+                        centre_x - width / 2i32,
+                        y,
+                        width,
+                        bg_max_i32(bb, ab) - y,
+                        before.confidence,
+                    )
+                }
+            }
+            .None => before.clone(),
+        },
+        .None => match after_opt {
+            .Some(after) => after.clone(),
+            .None => jp.core.BoundingBox.new(0, 0, 0, 0, 1.0),
+        },
+    }
+}
+
+pub fn column_for(line: jp.core.LineResult, insert_at: u64) -> f32 {
+    let cols = line.char_cols.clone()
+    if cols.len() == 0u64 || cols.len() != std.text.char_count(line.text) {
+        return 0.0
+    }
+    let before_opt: Option<f32> = if insert_at > 0u64 && insert_at - 1u64 < cols.len() {
+        .Some(cols[insert_at - 1u64])
+    } else {
+        .None
+    }
+    let after_opt: Option<f32> = if insert_at < cols.len() { .Some(cols[insert_at]) } else { .None }
+    match before_opt {
+        .Some(b) => match after_opt {
+            .Some(a) => (b + a) / 2.0,
+            .None => b,
+        },
+        .None => match after_opt {
+            .Some(a) => a,
+            .None => 0.0,
+        },
+    }
+}
+
+pub struct GapInsertion {
+    pub index: u64
+    pub column: f32
+    pub placeholder_box: jp.core.BoundingBox
+    pub ratio: f32
+    pub span_px: f32
+    pub gap_alternatives: Option<Vec<(u32, f32)>>
+}
+
+pub struct GapPlan {
+    pub insertions: Vec<GapInsertion>
+    pub grows_char_boxes: bool
+    pub grows_alternatives: bool
+    pub grows_char_cols: bool
+}
+
+pub fn GapPlan.none() -> GapPlan {
+    GapPlan {
+        insertions: [],
+        grows_char_boxes: false,
+        grows_alternatives: false,
+        grows_char_cols: false,
+    }
+}
+
+priv fn single_gap_plan(line: jp.core.LineResult, n: u64, insertion: GapInsertion) -> GapPlan {
+    GapPlan {
+        insertions: [insertion.clone()],
+        grows_char_boxes: line.char_boxes.len() == n && line.char_boxes.len() > 0u64,
+        grows_alternatives: line.alternatives.len() == n && line.alternatives.len() > 0u64,
+        grows_char_cols: line.char_cols.len() > 0u64 && line.char_cols.len() == n,
+    }
+}
+
+pub fn with_gap_char_at(
+    line: jp.core.LineResult,
+    index: u64,
+    column: f32,
+    gap_alternatives: Option<Vec<(u32, f32)>>,
+) -> jp.core.LineResult {
+    let n = std.text.char_count(line.text)
+    if index > n { return line.clone() }
+    let insertion = GapInsertion {
+        index,
+        column,
+        placeholder_box: interpolate_gap_box(line.char_boxes.view_of(), index, line.is_vertical),
+        ratio: 0.0,
+        span_px: 0.0,
+        gap_alternatives: gap_alternatives.clone(),
+    }
+    let plan = single_gap_plan(line.clone(), n, insertion)
+    materialise_gap_plan(line, plan)
+}
+
+pub fn with_gap_at(line: jp.core.LineResult, index: u64, column: f32) -> jp.core.LineResult {
+    with_gap_char_at(line, index, column, .None)
+}
+
+pub fn with_gap_char(line: jp.core.LineResult, index: u64) -> jp.core.LineResult {
+    with_gap_char_at(line, index, 0.0, .None)
+}
+
+pub fn blank_gap_plan(line: jp.core.LineResult) -> GapPlan {
+    blank_gap_plan_against(line.clone(), line.alternatives.len())
+}
+
+pub fn blank_gap_plan_against(line: jp.core.LineResult, alternatives_len: u64) -> GapPlan {
+    if !line.is_vertical || bg_char_contains(line.text.clone(), jp.core.GAP_CHAR) {
+        return GapPlan.none()
+    }
+    let detector = GapDetector {}
+    let gaps = detector.detect(line.clone())
+    if gaps.len() == 0u64 { return GapPlan.none() }
+    let n = std.text.char_count(line.text)
+    let insertions: Vec<GapInsertion> = []
+    for g in gaps {
+        insertions.push(GapInsertion {
+            index: g.insert_at,
+            column: column_for(line.clone(), g.insert_at),
+            placeholder_box: interpolate_gap_box(line.char_boxes.view_of(), g.insert_at, line.is_vertical),
+            ratio: g.ratio,
+            span_px: g.span_px,
+            gap_alternatives: .None,
+        })
+    }
+    GapPlan {
+        insertions,
+        grows_char_boxes: line.char_boxes.len() == n && line.char_boxes.len() > 0u64,
+        grows_alternatives: alternatives_len == n && alternatives_len > 0u64,
+        grows_char_cols: line.char_cols.len() > 0u64 && line.char_cols.len() == n,
+    }
+}
+
+pub fn materialise_gap_plan(line: jp.core.LineResult, plan: GapPlan) -> jp.core.LineResult {
+    if plan.insertions.len() == 0u64 { return line.clone() }
+    let out = line.clone()
+    let pi = plan.insertions.len()
+    while pi > 0u64 {
+        pi -= 1u64
+        let insertion = plan.insertions[pi].clone()
+        let chars: Vec<u32> = []
+        for ch: u32 in out.text.chars() { chars.push(ch) }
+        let index = if insertion.index < chars.len() { insertion.index } else { chars.len() }
+        let text = ""
+        let k: u64 = 0u64
+        while k < index { text.push_scalar(chars[k]); k += 1u64 }
+        text.push_scalar(jp.core.GAP_CHAR)
+        let k2 = index
+        while k2 < chars.len() { text.push_scalar(chars[k2]); k2 += 1u64 }
+        out.text = text
+
+        if plan.grows_char_boxes {
+            let new_boxes: Vec<jp.core.BoundingBox> = []
+            let old = out.char_boxes.clone()
+            let i: u64 = 0u64
+            while i < old.len() {
+                if i == index { new_boxes.push(insertion.placeholder_box) }
+                new_boxes.push(old[i])
+                i += 1u64
+            }
+            if index >= old.len() { new_boxes.push(insertion.placeholder_box) }
+            out.char_boxes = new_boxes
+        }
+        if plan.grows_alternatives {
+            let new_alts: Vec<Vec<(u32, f32)>> = []
+            let old = out.alternatives.clone()
+            let gap_alts = match insertion.gap_alternatives {
+                .Some(v) => v,
+                .None => {
+                    let def: Vec<(u32, f32)> = [(jp.core.GAP_CHAR, 0.0)]
+                    def
+                }
+            }
+            let i: u64 = 0u64
+            while i < old.len() {
+                if i == index { new_alts.push(gap_alts.clone()) }
+                new_alts.push(old[i].clone())
+                i += 1u64
+            }
+            if index >= old.len() { new_alts.push(gap_alts) }
+            out.alternatives = new_alts
+        }
+        if plan.grows_char_cols {
+            let new_cols: Vec<f32> = []
+            let old = out.char_cols.clone()
+            let i: u64 = 0u64
+            while i < old.len() {
+                if i == index { new_cols.push(insertion.column) }
+                new_cols.push(old[i])
+                i += 1u64
+            }
+            if index >= old.len() { new_cols.push(insertion.column) }
+            out.char_cols = new_cols
+        }
+        let overrides: std.Map<i32, (u32, f32)> = std.Map.new<i32, (u32, f32)>()
+        let entries = out.overrides.entries()
+        for pair in entries {
+            let k = if pair.0 >= index.to_i32() { pair.0 + 1i32 } else { pair.0 }
+            overrides.insert(k, pair.1)
+        }
+        out.overrides = overrides
+    }
+    out
+}
+
+pub fn apply_blank_gaps(line: jp.core.LineResult) -> jp.core.LineResult {
+    let plan = blank_gap_plan(line.clone())
+    materialise_gap_plan(line, plan)
+}
+
+pub fn blank_gap_positions(line: jp.core.LineResult) -> Vec<u64> {
+    if !line.is_vertical { return [] }
+    let out: Vec<u64> = []
+    let detector = GapDetector {}
+    for g in detector.detect(line) { out.push(g.insert_at) }
+    out
+}

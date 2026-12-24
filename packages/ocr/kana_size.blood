@@ -1,0 +1,296 @@
+/// Kana small/large correction ported from `jpdict-core/src/kana_size.rs`
+/// (pure window encoder and epsilon policy; native nb_all model lives behind
+/// the OCR C ABI).
+namespace jp.ocr
+
+pub const EPSILON: f32 = 0.01
+pub const BASE_ORDER: [u32; 20] = [
+    0x3042u32, 0x3044u32, 0x3046u32, 0x3048u32, 0x304Au32,
+    0x3064u32, 0x3084u32, 0x3086u32, 0x3088u32, 0x308Fu32,
+    0x30A2u32, 0x30A4u32, 0x30A6u32, 0x30A8u32, 0x30AAu32,
+    0x30C4u32, 0x30E4u32, 0x30E6u32, 0x30E8u32, 0x30EFu32,
+]
+pub const RADIUS: u64 = 5u64
+pub const CELL: u64 = 4u64
+pub const WINDOW_BYTES: u64 = 2u64 * RADIUS * CELL
+pub const BOUNDARY: [u32; 2] = [0x3002u32, 10u32]
+pub const SMALL_TO_BIG_PAIRS: [(u32, u32); 20] = [
+    (0x3041u32, 0x3042u32), (0x3043u32, 0x3044u32), (0x3045u32, 0x3046u32),
+    (0x3047u32, 0x3048u32), (0x3049u32, 0x304Au32), (0x308Eu32, 0x308Fu32),
+    (0x3063u32, 0x3064u32), (0x3083u32, 0x3084u32), (0x3085u32, 0x3086u32),
+    (0x3087u32, 0x3088u32), (0x30A1u32, 0x30A2u32), (0x30A3u32, 0x30A4u32),
+    (0x30A5u32, 0x30A6u32), (0x30A7u32, 0x30A8u32), (0x30A9u32, 0x30AAu32),
+    (0x30EEu32, 0x30EFu32), (0x30C3u32, 0x30C4u32), (0x30E3u32, 0x30E4u32),
+    (0x30E5u32, 0x30E6u32), (0x30E7u32, 0x30E8u32),
+]
+
+pub fn prob_big(logit: f32) -> f32 {
+    1.0 / (1.0 + std.f32.exp(-logit))
+}
+
+priv fn ks_boundary(ch: u32) -> bool {
+    ch == BOUNDARY[0u64] || ch == BOUNDARY[1u64]
+}
+
+priv fn small_to_big(ch: u32) -> Option<u32> {
+    for pair in SMALL_TO_BIG_PAIRS {
+        if pair.0 == ch { return .Some(pair.1) }
+    }
+    .None
+}
+
+priv fn small_of(ch: u32) -> Option<u32> {
+    for pair in SMALL_TO_BIG_PAIRS {
+        if pair.1 == ch { return .Some(pair.0) }
+    }
+    .None
+}
+
+priv fn base_position(ch: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < 20u64 {
+        if BASE_ORDER[i] == ch { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn big_form_of(ch: u32) -> Option<u32> {
+    match small_to_big(ch) {
+        .Some(big) => .Some(big),
+        .None => match base_position(ch) {
+            .Some(_) => .Some(ch),
+            .None => .None,
+        },
+    }
+}
+
+pub fn base_index_of(ch: u32) -> Option<u64> {
+    match big_form_of(ch) {
+        .Some(big) => base_position(big),
+        .None => .None,
+    }
+}
+
+pub fn is_small(ch: u32) -> bool {
+    small_to_big(ch) is .Some(_)
+}
+
+priv fn cell_bytes(ch: Option<u32>) -> [i32; 4] {
+    let vals: [i32; 4] = [0i32, 0i32, 0i32, 0i32]
+    match ch {
+        .Some(c) => {
+            let s = ""
+            s.push_scalar(c)
+            let n = s.len
+            let i: u64 = 0u64
+            while i < n && i < 4u64 {
+                vals[i] = s.byte(i).to_i32()
+                i += 1u64
+            }
+        }
+        .None => (),
+    }
+    vals
+}
+
+pub fn window(text: str, index: u64) -> Vec<i32> {
+    let chars: Vec<u32> = []
+    for ch: u32 in text.chars() { chars.push(ch) }
+    let idx = if index < chars.len() { index } else { chars.len() }
+    let left: u64 = 0u64
+    let j: i64 = idx.to_i64() - 1i64
+    while j >= 0i64 && left < RADIUS && !ks_boundary(chars[j.to_u64()]) {
+        left += 1u64
+        j -= 1i64
+    }
+    let right: u64 = 0u64
+    let jr: u64 = idx + 1u64
+    while jr < chars.len() && right < RADIUS && !ks_boundary(chars[jr]) {
+        right += 1u64
+        jr += 1u64
+    }
+    let out: Vec<i32> = []
+    let off: u64 = RADIUS
+    while off > 0u64 {
+        let src: Option<u32> = if off <= left { .Some(chars[idx - off]) } else { .None }
+        let cell = cell_bytes(src)
+        let c: u64 = 0u64
+        while c < 4u64 { out.push(cell[c]); c += 1u64 }
+        off -= 1u64
+    }
+    let roff: u64 = 1u64
+    while roff <= RADIUS {
+        let src: Option<u32> = if roff <= right { .Some(chars[idx + roff]) } else { .None }
+        let cell = cell_bytes(src)
+        let c: u64 = 0u64
+        while c < 4u64 { out.push(cell[c]); c += 1u64 }
+        roff += 1u64
+    }
+    out
+}
+
+pub struct Flip {
+    pub line: u64
+    pub index: u64
+    pub from: u32
+    pub to: u32
+    pub p_big: f32
+}
+
+pub struct Declined {
+    pub line: u64
+    pub index: u64
+    pub ch: u32
+    pub confidence: f32
+}
+
+pub struct Correction {
+    pub lines: Vec<jp.core.LineResult>
+    pub flips: Vec<Flip>
+    pub declined: Vec<Declined>
+}
+
+priv fn ks_fmt3(v: f32) -> str {
+    let scaled = jp.core.round_to_i32(v * 1000.0)
+    if scaled < 0i32 { return "0.000" }
+    let whole = scaled / 1000i32
+    let frac = scaled % 1000i32
+    let fs = ""
+    if frac < 100i32 { fs.push("0") }
+    if frac < 10i32 { fs.push("0") }
+    fs.push("${frac}")
+    "${whole}.${fs}"
+}
+
+pub fn Correction.declined_summary(c: Correction) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i < c.declined.len() && i < 5u64 {
+        if i > 0u64 { out.push(" / ") }
+        let d = c.declined[i]
+        let chs = ""
+        chs.push_scalar(d.ch)
+        out.push("L${d.line}@${d.index} ${chs} p=${ks_fmt3(d.confidence)}")
+        i += 1u64
+    }
+    out
+}
+
+priv fn ks_same_line(x: jp.core.LineResult, y: jp.core.LineResult) -> bool {
+    x.text == y.text && x.is_vertical == y.is_vertical && x.char_boxes.len() == y.char_boxes.len()
+}
+
+pub fn kana_inputs(lines: [jp.core.LineResult]) -> (Vec<i32>, Vec<i32>) {
+    let wins: Vec<i32> = []
+    let bases: Vec<i32> = []
+    for line in lines {
+        let chars: Vec<u32> = []
+        for ch: u32 in line.text.chars() { chars.push(ch) }
+        let i: u64 = 0u64
+        while i < chars.len() {
+            match base_index_of(chars[i]) {
+                .Some(base) => {
+                    let w = window(line.text.clone(), i)
+                    for v in w { wins.push(v) }
+                    bases.push(base.to_i32())
+                }
+                .None => (),
+            }
+            i += 1u64
+        }
+    }
+    (wins, bases)
+}
+
+pub fn correct_lines_from_logits(
+    lines: [jp.core.LineResult],
+    logits_opt: Option<Vec<f32>>,
+    epsilon: f32,
+) -> Correction {
+    let cand_lines: Vec<u64> = []
+    let cand_index: Vec<u64> = []
+    let cand_ch: Vec<u32> = []
+    let cand_base: Vec<u64> = []
+    let li: u64 = 0u64
+    while li < lines.len {
+        let text = lines[li].text.clone()
+        let ci: u64 = 0u64
+        for ch: u32 in text.chars() {
+            match base_index_of(ch) {
+                .Some(base) => {
+                    cand_lines.push(li)
+                    cand_index.push(ci)
+                    cand_ch.push(ch)
+                    cand_base.push(base)
+                }
+                .None => (),
+            }
+            ci += 1u64
+        }
+        li += 1u64
+    }
+    let _ = cand_base
+    let unchanged: Vec<jp.core.LineResult> = []
+    for line in lines { unchanged.push(line.clone()) }
+    if cand_lines.len() == 0u64 {
+        return Correction { lines: unchanged, flips: [], declined: [] }
+    }
+    let Some(logits) = logits_opt else {
+        return Correction { lines: unchanged, flips: [], declined: [] }
+    }
+    if logits.len() != cand_lines.len() {
+        return Correction { lines: unchanged, flips: [], declined: [] }
+    }
+    let flips: Vec<Flip> = []
+    let declined: Vec<Declined> = []
+    let k: u64 = 0u64
+    while k < cand_lines.len() {
+        let p = prob_big(logits[k])
+        let ch = cand_ch[k]
+        let small = is_small(ch)
+        let target_opt = if small { big_form_of(ch) } else { small_of(ch) }
+        match target_opt {
+            .Some(target) => {
+                let flips_it = if small { p > 1.0 - epsilon } else { p < epsilon }
+                if !flips_it {
+                    declined.push(Declined {
+                        line: cand_lines[k],
+                        index: cand_index[k],
+                        ch,
+                        confidence: if small { 1.0 - p } else { p },
+                    })
+                } else {
+                    flips.push(Flip {
+                        line: cand_lines[k],
+                        index: cand_index[k],
+                        from: ch,
+                        to: target,
+                        p_big: p,
+                    })
+                }
+            }
+            .None => (),
+        }
+        k += 1u64
+    }
+    declined.sort_by(|a: Declined, b: Declined| -> std.Ordering {
+        if a.confidence < b.confidence { .Less } else if a.confidence > b.confidence { .Greater } else { .Equal }
+    })
+    if flips.len() == 0u64 {
+        return Correction { lines: unchanged, flips, declined }
+    }
+    let out: Vec<jp.core.LineResult> = []
+    for line in lines { out.push(line.clone()) }
+    for f in flips.clone() {
+        let chars: Vec<u32> = []
+        for ch: u32 in out[f.line].text.chars() { chars.push(ch) }
+        if f.index < chars.len() {
+            chars[f.index] = f.to
+            let text = ""
+            for ch in chars { text.push_scalar(ch) }
+            out[f.line].text = text
+        }
+    }
+    Correction { lines: out, flips, declined }
+}

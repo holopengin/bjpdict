@@ -1,0 +1,57 @@
+/// Reading-order sorting ported from `jpdict-core/src/ocr_engine.rs`
+/// (`sort_detected_boxes`) and `char_boxes.rs` (`sort_order`).
+namespace jp.ocr
+
+/// Sort `(box, quad)` pairs: horizontals first top-to-bottom/left-to-right,
+/// then verticals right-edge-to-left/top-to-bottom. Orientation comes from the
+/// rotated frame's own local sizes.
+pub fn sort_detected_boxes(
+    pairs: [(jp.core.BoundingBox, jp.core.RotatedBox)],
+) -> Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> {
+    let horizontal: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+    let vertical: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+    for pair in pairs {
+        if pair.1.is_vertical() {
+            vertical.push(pair)
+        } else {
+            horizontal.push(pair)
+        }
+    }
+    horizontal.sort_by(|a: (jp.core.BoundingBox, jp.core.RotatedBox), b: (jp.core.BoundingBox, jp.core.RotatedBox)| -> std.Ordering {
+        a.0.y.cmp(b.0.y).then(a.0.x.cmp(b.0.x))
+    })
+    vertical.sort_by(|a: (jp.core.BoundingBox, jp.core.RotatedBox), b: (jp.core.BoundingBox, jp.core.RotatedBox)| -> std.Ordering {
+        (b.0.x + b.0.w).cmp(a.0.x + a.0.w).then(a.0.y.cmp(b.0.y))
+    })
+    let out: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+    for pair in horizontal { out.push(pair) }
+    for pair in vertical { out.push(pair) }
+    out
+}
+
+/// Reading-order permutation for axis-aligned boxes: horizontals
+/// top-to-bottom/left-to-right, then verticals right-edge-to-left/top-to-bottom.
+/// Orientation comes from the box's own sizes (near-square counts horizontal).
+pub fn sort_order(boxes: [jp.core.BoundingBox]) -> Vec<u64> {
+    let horizontal: Vec<u64> = []
+    let vertical: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < boxes.len {
+        if jp.core.is_vertical_box(boxes[i]) {
+            vertical.push(i)
+        } else {
+            horizontal.push(i)
+        }
+        i += 1u64
+    }
+    horizontal.sort_by(|a: u64, b: u64| -> std.Ordering {
+        boxes[a].y.cmp(boxes[b].y).then(boxes[a].x.cmp(boxes[b].x))
+    })
+    vertical.sort_by(|a: u64, b: u64| -> std.Ordering {
+        (boxes[b].x + boxes[b].w).cmp(boxes[a].x + boxes[a].w).then(boxes[a].y.cmp(boxes[b].y))
+    })
+    let out: Vec<u64> = []
+    for idx in horizontal { out.push(idx) }
+    for idx in vertical { out.push(idx) }
+    out
+}
