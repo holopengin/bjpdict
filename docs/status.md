@@ -48,7 +48,8 @@ reevaluate per ADR 0001.
 
 ## Stage 1 — Core/data/dictionary vertical slice: started
 
-Ported to `packages/core` with tests (22 workspace tests passing):
+Ported to `packages/core` with tests (43 workspace tests passing; core
+`test_caps: [.Fs]` for real-asset fixture tests using `std.sys.SystemFs`):
 
 - `geometry.blood`: `BoundingBox`, `RotatedBox`, constants/axes/corners,
   alignment/inset/contains helpers.
@@ -56,6 +57,16 @@ Ported to `packages/core` with tests (22 workspace tests passing):
 - `double_tap.blood`: `ZoomState`, toggle/toggle_to math and clamps.
 - `furigana.blood`: vertical/horizontal ruby rules + page filter.
 - `pitch.blood`: Gson-semantics pitch payload parser/reading via `std.json.Cursor`.
+- `char_lm.blood`: packed CLM1 character n-gram prior (`from_bytes`, `count`,
+  `log_prob` back-off/ranking), toy and shipped Aozora-model tests.
+- `kanji_variants.blood`: variant→canonical map + reverse candidates,
+  asset parser, chain/cycle and multi-candidate tests.
+- `component_table.blood`: KRADFILE components, inverted posting index,
+  IDF and strict `kanji_with` filter; committed 12,156-entry asset test.
+- `romaji.blood`: Hepburn/alternative romaji to kana, sokuon/hatsuon,
+  katakana conversion and loanword long-vowel variants.
+- `deinflector.blood`: JSON-object/array rule loading, deinflection chain
+  reasons/types, single-character guard; committed rules asset test.
 
 Data probe in `packages/data`:
 

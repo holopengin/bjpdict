@@ -1,0 +1,157 @@
+/// Kanji variant table ported from `jpdict-core/src/util/kanji_variants.rs`.
+/// `variant -> canonical`, parsed from `assets/variants/kanji_variants.txt`.
+namespace jp.core
+
+pub struct KanjiVariantTable {
+    priv canonical_by_variant: std.Map<u32, u32>
+    priv canonicals_by_variant: std.Map<u32, Vec<u32>>
+    priv variants_by_canonical: std.Map<u32, Vec<u32>>
+}
+
+pub fn KanjiVariantTable.empty() -> KanjiVariantTable {
+    KanjiVariantTable {
+        canonical_by_variant: std.Map.new<u32, u32>(),
+        canonicals_by_variant: std.Map.new<u32, Vec<u32>>(),
+        variants_by_canonical: std.Map.new<u32, Vec<u32>>(),
+    }
+}
+
+priv fn single_bmp(token: str) -> Option<u32> {
+    let count: u64 = 0
+    let only: u32 = 0
+    for c: u32 in token.chars() {
+        count += 1u64
+        if count > 1u64 { return .None }
+        only = c
+    }
+    if count != 1u64 || only > 0xFFFFu32 { .None } else { .Some(only) }
+}
+
+pub fn KanjiVariantTable.parse(text: str) -> KanjiVariantTable {
+    let t = KanjiVariantTable.empty()
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.len == 0u64 || line.starts_with("#") { continue }
+        let parts: Vec<str> = line.split("\t")
+        if parts.len() != 2u64 { continue }
+        let Some(variant) = single_bmp(parts[0]) else { continue }
+        let Some(canonical) = single_bmp(parts[1]) else { continue }
+        if variant == canonical { continue }
+        if !t.canonical_by_variant.contains(variant) {
+            t.canonical_by_variant.insert(variant, canonical)
+        }
+        t.canonicals_by_variant.push_entry(variant, canonical)
+        t.variants_by_canonical.push_entry(canonical, variant)
+    }
+    t.canonicals_by_variant.for_each_mut(|_k: u32, mut v: Vec<u32>| {
+        v.sort()
+        v.dedup()
+    })
+    t.variants_by_canonical.for_each_mut(|_k: u32, mut v: Vec<u32>| {
+        v.sort()
+        v.dedup()
+    })
+    t
+}
+
+pub fn KanjiVariantTable.entry_count(t: KanjiVariantTable) -> u64 {
+    t.canonical_by_variant.len()
+}
+
+pub fn KanjiVariantTable.canonical(t: KanjiVariantTable, ch: u32) -> u32 {
+    match t.canonical_by_variant.lookup(ch) {
+        .Some(c) => c,
+        .None => ch,
+    }
+}
+
+pub fn KanjiVariantTable.canonicals_of(t: KanjiVariantTable, ch: u32) -> Vec<u32> {
+    match t.canonicals_by_variant.get_cloned(ch) {
+        .Some(v) => v,
+        .None => [],
+    }
+}
+
+pub fn KanjiVariantTable.obsolete_forms_of(t: KanjiVariantTable, ch: u32) -> Vec<u32> {
+    match t.variants_by_canonical.get_cloned(ch) {
+        .Some(v) => v,
+        .None => [],
+    }
+}
+
+priv fn load_variants() -> Option<KanjiVariantTable> needs { std.sys.Fs } {
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text("assets/variants/kanji_variants.txt")?)
+    } catch {
+        _ => .None
+    }
+    match text {
+        .Some(s) => .Some(KanjiVariantTable.parse(s)),
+        .None => .None,
+    }
+}
+
+test "parses committed variants asset" {
+    provide { std.sys.SystemFs } {
+    let Some(t) = load_variants() else { return }
+    assert t.entry_count() == 600u64
+    assert t.canonical('摑') == '掴'
+    assert t.canonical('國') == '国'
+    assert t.canonical('會') == '会'
+    assert t.canonical('燈') == '灯'
+    assert t.canonical('當') == '当'
+    assert t.canonical('誌') == '誌'
+    assert t.canonical('製') == '製'
+    assert t.canonical('長') == '長'
+    assert t.canonical('階') == '階'
+    }
+}
+
+test "chains and genuine cycles remain deterministic" {
+    provide { std.sys.SystemFs } {
+    let Some(t) = load_variants() else { return }
+    assert t.canonical('写') == '写'
+    assert t.canonical('写') == '写'
+    assert t.canonical('冩') == '写'
+    assert t.canonical('寫') == '写'
+    assert t.canonical('乾') == '干'
+    assert t.canonical('干') == '乾'
+    }
+}
+
+test "variants fold and multi candidates are kept sorted" {
+    provide { std.sys.SystemFs } {
+    let Some(t) = load_variants() else { return }
+    assert t.canonical('囘') == '回'
+    assert t.canonical('欝') == '鬱'
+    assert t.canonical('壜') == '罈'
+    assert t.canonical('迯') == '逃'
+    assert t.canonical('噐') == '器'
+    assert t.canonical('慙') == '慚'
+    let gai = t.canonicals_of('葢')
+    assert gai.len() == 2u64 && gai[0] == '盖' && gai[1] == '蓋'
+    assert t.canonical('葢') == '盖'
+    assert t.canonical('冫') == '冰'
+    let koori = t.canonicals_of('冫')
+    assert koori.len() == 2u64 && koori[0] == '冰' && koori[1] == '氷'
+    assert t.canonicals_of('あ').len() == 0u64
+    assert t.canonical('漢') == '漢'
+    assert t.canonical('あ') == 'あ'
+    assert t.obsolete_forms_of('罈').len() == 2u64
+    }
+}
+
+test "reverse direction, empty table and malformed lines" {
+    let empty = KanjiVariantTable.parse("")
+    assert empty.entry_count() == 0u64
+    assert empty.canonical('囘') == '囘'
+    assert empty.obsolete_forms_of('回').len() == 0u64
+
+    let t = KanjiVariantTable.parse("# comment\n你\t你\n囘\t回\n囘\t囬\n囘\t回\textra\n囘回\n回\t回\n")
+    assert t.entry_count() == 1u64
+    assert t.canonical('囘') == '回'
+    let cs = t.canonicals_of('囘')
+    assert cs.len() == 2u64 && cs[0] == '回' && cs[1] == '囬'
+    let forms = t.obsolete_forms_of('回')
+    assert forms.len() == 1u64 && forms[0] == '囘'
+}

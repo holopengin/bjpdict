@@ -1,0 +1,215 @@
+/// Hepburn-style romaji to kana for manual lookup, ported from
+/// `jpdict-core/src/util/romaji.rs`.
+namespace jp.core
+
+const ROMAJI_CONSONANTS: str = "bcdfghjklmnpqrstvwxyz"
+const KATAKANA_VOWELS: [u32; 5] = [0x30A2u32, 0x30A4u32, 0x30A6u32, 0x30A8u32, 0x30AAu32]
+
+priv fn romaji_table() -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = [
+        ("a", "あ"), ("i", "い"), ("u", "う"), ("e", "え"), ("o", "お"),
+        ("xa", "ぁ"), ("xi", "ぃ"), ("xu", "ぅ"), ("xe", "ぇ"), ("xo", "ぉ"),
+        ("la", "ぁ"), ("li", "ぃ"), ("lu", "ぅ"), ("le", "ぇ"), ("lo", "ぉ"),
+        ("xya", "ゃ"), ("xyu", "ゅ"), ("xyo", "ょ"),
+        ("lya", "ゃ"), ("lyu", "ゅ"), ("lyo", "ょ"),
+        ("xtu", "っ"), ("xtsu", "っ"), ("ltu", "っ"), ("ltsu", "っ"),
+        ("xwa", "ゎ"), ("lwa", "ゎ"),
+        ("ka", "か"), ("ki", "き"), ("ku", "く"), ("ke", "け"), ("ko", "こ"),
+        ("kya", "きゃ"), ("kyu", "きゅ"), ("kyo", "きょ"),
+        ("kwa", "くぁ"), ("kwi", "くぃ"), ("kwu", "くぅ"), ("kwe", "くぇ"), ("kwo", "くぉ"),
+        ("sa", "さ"), ("shi", "し"), ("si", "し"), ("su", "す"), ("se", "せ"), ("so", "そ"),
+        ("sha", "しゃ"), ("shu", "しゅ"), ("sho", "しょ"),
+        ("sya", "しゃ"), ("syu", "しゅ"), ("syo", "しょ"), ("she", "しぇ"),
+        ("ta", "た"), ("chi", "ち"), ("ti", "ち"), ("tsu", "つ"), ("tu", "つ"),
+        ("te", "て"), ("to", "と"),
+        ("cha", "ちゃ"), ("chu", "ちゅ"), ("cho", "ちょ"),
+        ("tya", "ちゃ"), ("tyu", "ちゅ"), ("tyo", "ちょ"), ("che", "ちぇ"),
+        ("thi", "てぃ"), ("dhi", "でぃ"),
+        ("na", "な"), ("ni", "に"), ("nu", "ぬ"), ("ne", "ね"), ("no", "の"),
+        ("nya", "にゃ"), ("nyu", "にゅ"), ("nyo", "にょ"),
+        ("ha", "は"), ("hi", "ひ"), ("fu", "ふ"), ("hu", "ふ"), ("he", "へ"), ("ho", "ほ"),
+        ("hya", "ひゃ"), ("hyu", "ひゅ"), ("hyo", "ひょ"),
+        ("fa", "ふぁ"), ("fi", "ふぃ"), ("fe", "ふぇ"), ("fo", "ふぉ"), ("fyu", "ふゅ"),
+        ("ma", "ま"), ("mi", "み"), ("mu", "む"), ("me", "め"), ("mo", "も"),
+        ("mya", "みゃ"), ("myu", "みゅ"), ("myo", "みょ"),
+        ("ya", "や"), ("yu", "ゆ"), ("yo", "よ"),
+        ("ra", "ら"), ("ri", "り"), ("ru", "る"), ("re", "れ"), ("ro", "ろ"),
+        ("rya", "りゃ"), ("ryu", "りゅ"), ("ryo", "りょ"),
+        ("wa", "わ"), ("wo", "を"), ("wi", "うぃ"), ("we", "うぇ"),
+        ("ga", "が"), ("gi", "ぎ"), ("gu", "ぐ"), ("ge", "げ"), ("go", "ご"),
+        ("gya", "ぎゃ"), ("gyu", "ぎゅ"), ("gyo", "ぎょ"),
+        ("za", "ざ"), ("ji", "じ"), ("zi", "じ"), ("zu", "ず"), ("ze", "ぜ"), ("zo", "ぞ"),
+        ("ja", "じゃ"), ("ju", "じゅ"), ("jo", "じょ"),
+        ("jya", "じゃ"), ("jyu", "じゅ"), ("jyo", "じょ"),
+        ("zya", "じゃ"), ("zyu", "じゅ"), ("zyo", "じょ"),
+        ("da", "だ"), ("di", "ぢ"), ("du", "づ"), ("de", "で"), ("do", "ど"),
+        ("dya", "ぢゃ"), ("dyu", "ぢゅ"), ("dyo", "ぢょ"),
+        ("ba", "ば"), ("bi", "び"), ("bu", "ぶ"), ("be", "べ"), ("bo", "ぼ"),
+        ("bya", "びゃ"), ("byu", "びゅ"), ("byo", "びょ"),
+        ("pa", "ぱ"), ("pi", "ぴ"), ("pu", "ぷ"), ("pe", "ぺ"), ("po", "ぽ"),
+        ("pya", "ぴゃ"), ("pyu", "ぴゅ"), ("pyo", "ぴょ"),
+        ("va", "ゔぁ"), ("vi", "ゔぃ"), ("vu", "ゔ"), ("ve", "ゔぇ"), ("vo", "ゔぉ"),
+    ]
+    rows.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering { b.0.len.cmp(a.0.len) })
+    rows
+}
+
+priv fn normalize_macrons(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        match c {
+            0x101u32 => out.push("aa"),
+            0x12Bu32 => out.push("ii"),
+            0x16Bu32 => out.push("uu"),
+            0x113u32 => out.push("ee"),
+            0x14Du32 => out.push("ou"),
+            _ => out.push_scalar(c),
+        }
+    }
+    out
+}
+
+pub fn to_kana(input: str) -> str {
+    let text = normalize_macrons(std.text.lower(input.clone()))
+    if text.len == 0u64 { return text }
+    let table = romaji_table()
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < text.len {
+        let cp = std.text.scalar_at(text, i)
+        let c_len = std.text.scalar_len(text.byte(i))
+        let next_at = i + c_len
+        let next_cp: u32 = if next_at < text.len { std.text.scalar_at(text, next_at) } else { 0u32 }
+        let next_is_vowel = next_cp == 'a' || next_cp == 'i' || next_cp == 'u'
+            || next_cp == 'e' || next_cp == 'o'
+        if cp == 'n' && (next_at >= text.len || next_cp == '\'' || !next_is_vowel) {
+            out.push_scalar('ん')
+            if next_cp == '\'' { i += c_len + 1u64 } else { i += c_len }
+            continue
+        }
+        if cp == 'm' && (next_cp == 'b' || next_cp == 'p' || next_cp == 'm') {
+            out.push_scalar('ん')
+            i += c_len
+            continue
+        }
+        // doubled consonant (sokuon), including tch
+        let ascii_lowercase = cp >= 'a' && cp <= 'z'
+        let doubled = cp == 't' && next_cp == 'c'
+            || next_cp == cp && ascii_lowercase
+        if ascii_lowercase && cp != 'n' && doubled {
+            let is_cons: bool = std.text.contains(ROMAJI_CONSONANTS, std.text.from_scalar(cp))
+            if is_cons {
+                out.push_scalar('っ')
+                i += c_len
+                continue
+            }
+        }
+        if cp == '\'' || cp == '-' {
+            i += c_len
+            continue
+        }
+        // Longest-match table lookup (rows sorted longest first).
+        let matched: bool = false
+        for row in table {
+            if std.text.matches_at(text, i, row.0) {
+                out.push(row.1)
+                i += row.0.len
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            out.push_scalar(cp)
+            i += c_len
+        }
+    }
+    out
+}
+
+pub fn to_katakana(kana: str) -> str {
+    let out: str = ""
+    for c: u32 in kana.chars() {
+        if c >= 0x3041u32 && c <= 0x3096u32 {
+            out.push_scalar(c + 0x60u32)
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out
+}
+
+pub fn katakana_variants(hiragana: str) -> Vec<str> {
+    let direct = to_katakana(hiragana)
+    let chars: Vec<u32> = []
+    for c: u32 in direct.chars() { chars.push(c) }
+    let long_vowels: str = ""
+    let i: u64 = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        let is_vowel: bool = c == 0x30A2u32 || c == 0x30A4u32 || c == 0x30A6u32
+            || c == 0x30A8u32 || c == 0x30AAu32
+        let after_cons: bool = false
+        if i > 0u64 {
+            let p = chars[i - 1u64]
+            let p_is_vowel: bool = p == 0x30A2u32 || p == 0x30A4u32 || p == 0x30A6u32
+                || p == 0x30A8u32 || p == 0x30AAu32
+            after_cons = p >= 0x30A1u32 && p <= 0x30FAu32 && !p_is_vowel && p != 0x30F3u32
+        }
+        if is_vowel && after_cons {
+            long_vowels.push_scalar(0x30FCu32)
+        } else {
+            long_vowels.push_scalar(c)
+        }
+        i += 1u64
+    }
+    if direct == long_vowels { [direct] } else { [direct, long_vowels] }
+}
+
+test "hepburn words become kana" {
+    assert to_kana("neko") == "ねこ"
+    assert to_kana("taberu") == "たべる"
+    assert to_kana("shinjuku") == "しんじゅく"
+    assert to_kana("tori") == "とり"
+    assert to_kana("toukyou") == "とうきょう"
+    assert to_kana("oosaka") == "おおさか"
+    assert to_kana("tōkyō") == "とうきょう"
+}
+
+test "alternative spellings and small kana" {
+    assert to_kana("si") == "し" && to_kana("shi") == "し"
+    assert to_kana("tu") == "つ" && to_kana("tsu") == "つ"
+    assert to_kana("zi") == "じ" && to_kana("ji") == "じ"
+    assert to_kana("hu") == "ふ" && to_kana("fu") == "ふ"
+    assert to_kana("ti") == "ち" && to_kana("chi") == "ち"
+    assert to_kana("xtu") == "っ" && to_kana("xya") == "ゃ" && to_kana("la") == "ぁ"
+}
+
+test "sokuon and hatsuon handling" {
+    assert to_kana("gakkou") == "がっこう"
+    assert to_kana("matcha") == "まっちゃ"
+    assert to_kana("kitte") == "きって"
+    assert to_kana("zasshi") == "ざっし"
+    assert to_kana("shimbun") == "しんぶん"
+    assert to_kana("kanpai") == "かんぱい"
+    assert to_kana("genki") == "げんき"
+    assert to_kana("onna") == "おんな"
+    assert to_kana("n") == "ん"
+    assert to_kana("kin'youbi") == "きんようび"
+}
+
+test "already-japanese and uppercase input" {
+    assert to_kana("ねこ") == "ねこ"
+    assert to_kana("猫") == "猫"
+    assert to_kana("") == ""
+    assert to_kana("NEKO") == "ねこ"
+}
+
+test "katakana variants cover loanword long vowels" {
+    assert to_katakana("てすと") == "テスト"
+    let v = katakana_variants("びいる")
+    assert v.len() == 2u64 && v[0] == "ビイル" && v[1] == "ビール"
+    let v2 = katakana_variants("こおひい")
+    assert v2.len() == 2u64 && v2[0] == "コオヒイ" && v2[1] == "コーヒー"
+    let v3 = katakana_variants("テスト")
+    assert v3.len() == 1u64 && v3[0] == "テスト"
+}

@@ -1,0 +1,205 @@
+/// KRADFILE kanji component table ported from
+/// `jpdict-core/src/util/component_table.rs`.
+namespace jp.core
+
+pub struct ComponentTable {
+    priv components: std.Map<u32, Vec<u32>>
+    priv inverted: std.Map<u32, Vec<u32>>
+    priv idf: std.Map<u32, f32>
+    priv entry_count: u32
+    priv kanji_count: u32
+}
+
+priv fn is_kanji_cp(c: u32) -> bool {
+    (c >= 0x3400u32 && c <= 0x4DBFu32)
+        || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+        || (c >= 0xF900u32 && c <= 0xFAFFu32)
+}
+
+pub fn ComponentTable.parse(text: str) -> ComponentTable {
+    let table: std.Map<u32, Vec<u32>> = std.Map.new()
+    for line in text.split("\n") {
+        if line.len < 3u64 { continue }
+        let key_cp = std.text.scalar_at(line, 0u64)
+        let key_len = std.text.scalar_len(line.byte(0u64))
+        if key_len >= line.len || line.byte(key_len) != ':' { continue }
+        if table.contains(key_cp) { continue }
+        let comps: Vec<u32> = []
+        let rest = line[key_len + 1u64..line.len].clone()
+        for tok in rest.split(" ") {
+            let count: u64 = 0
+            let only: u32 = 0
+            for c: u32 in tok.chars() {
+                count += 1u64
+                if count > 1u64 { break }
+                only = c
+            }
+            if count == 1u64 {
+                let present: bool = false
+                for existing in comps.view_of() {
+                    if existing == only { present = true; break }
+                }
+                if !present { comps.push(only) }
+            }
+        }
+        if comps.len() > 0u64 { table.insert(key_cp, move comps) }
+    }
+
+    let kanji_count: u32 = 0u32
+    for k: u32 in table.keys_view() {
+        if is_kanji_cp(k) { kanji_count += 1u32 }
+    }
+
+    let posting: std.Map<u32, Vec<u32>> = std.Map.new()
+    for k: u32 in table.keys_view() {
+        if !is_kanji_cp(k) { continue }
+        let Some(comps) = table.get_cloned(k) else { continue }
+        for c in comps {
+            posting.push_entry(c, k)
+        }
+    }
+
+    let inverted: std.Map<u32, Vec<u32>> = std.Map.new()
+    let idf: std.Map<u32, f32> = std.Map.new()
+    for c: u32 in posting.keys_view() {
+        let Some(carriers) = posting.get_cloned(c) else { continue }
+        carriers.sort()
+        if kanji_count > 0u32 {
+            let idf_val = std.f32.ln(kanji_count.to_f32() / carriers.len().to_f32())
+            idf.insert(c, idf_val)
+        }
+        inverted.insert(c, move carriers)
+    }
+
+    ComponentTable {
+        components: table,
+        inverted,
+        idf,
+        entry_count: table.len().to_u32(),
+        kanji_count,
+    }
+}
+
+pub fn ComponentTable.entry_count(t: ComponentTable) -> u64 { t.entry_count.to_u64() }
+pub fn ComponentTable.kanji_count(t: ComponentTable) -> u64 { t.kanji_count.to_u64() }
+
+pub fn ComponentTable.components_of(t: ComponentTable, ch: u32) -> Vec<u32> {
+    match t.components.get_cloned(ch) {
+        .Some(v) => v,
+        .None => [],
+    }
+}
+
+pub fn ComponentTable.has_components(t: ComponentTable, ch: u32) -> bool {
+    t.components.contains(ch)
+}
+
+/// Every kanji carrying all of `all` (strict AND); empty requirement returns nothing.
+pub fn ComponentTable.kanji_with(t: ComponentTable, all: [u32]) -> Vec<u32> {
+    if all.len == 0u64 { return [] }
+    let best: Vec<u32> = []
+    let found_any: bool = false
+    for need in all {
+        let Some(posting) = t.inverted.get_cloned(need) else { return [] }
+        if posting.len() == 0u64 { return [] }
+        if !found_any || posting.len() < best.len() {
+            best = posting
+            found_any = true
+        }
+    }
+    let out: Vec<u32> = []
+    if found_any {
+        for k in best {
+            let Some(comps) = t.components.get_cloned(k) else { continue }
+            let ok: bool = true
+            for need in all {
+                let present: bool = false
+                for comp in comps {
+                    if comp == need { present = true; break }
+                }
+                if !present { ok = false; break }
+            }
+            if ok { out.push(k) }
+        }
+    }
+    out
+}
+
+pub fn ComponentTable.idf_of(t: ComponentTable, component: u32) -> f32 {
+    match t.idf.lookup(component) {
+        .Some(v) => v,
+        .None => 0.0,
+    }
+}
+
+priv fn load_components() -> Option<ComponentTable> needs { std.sys.Fs } {
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text("assets/components/krad_components.txt")?)
+    } catch {
+        _ => .None
+    }
+    match text {
+        .Some(s) => .Some(ComponentTable.parse(s)),
+        .None => .None,
+    }
+}
+
+priv fn count_u64(v: Vec<u32>, x: u32) -> u64 {
+    let n: u64 = 0
+    for c in v { if c == x { n += 1 } }
+    n
+}
+priv fn has_u32(v: Vec<u32>, x: u32) -> bool { count_u64(v, x) > 0u64 }
+
+test "committed component asset entries and fukan decomposition" {
+    provide { std.sys.SystemFs } {
+    let Some(t) = load_components() else { return }
+    assert t.entry_count() == 12156u64
+    assert t.kanji_count() == 12156u64
+    let fukan = t.components_of('呟')
+    assert fukan.len() == 4u64
+    assert has_u32(fukan, '亠') && has_u32(fukan, '口') && has_u32(fukan, '幺') && has_u32(fukan, '玄')
+    }
+}
+
+test "kanji_with uses inverted index and requires every component" {
+    provide { std.sys.SystemFs } {
+    let Some(t) = load_components() else { return }
+    let both = t.kanji_with(['口', '亠'])
+    assert has_u32(both, '呟')
+    assert both.len() > 2u64 && both.len() < t.kanji_count()
+    let sorted: Vec<u32> = []
+    for x in both { sorted.push(x) }
+    sorted.sort()
+    assert both == sorted
+    assert t.kanji_with(['口', '亠', '口']) == both
+    assert t.kanji_with([]).len() == 0u64
+    assert t.kanji_with(['口', 0xE000u32]).len() == 0u64
+    }
+}
+
+test "idf weights rare components above common ones" {
+    provide { std.sys.SystemFs } {
+    let Some(t) = load_components() else { return }
+    assert t.idf_of('車') > t.idf_of('一')
+    assert t.idf_of('一') > 0.0
+    assert t.idf_of(0xE000u32) == 0.0
+    }
+}
+
+test "component parser skips malformed lines, dedupes and keeps first entry" {
+    let t = ComponentTable.parse("一:一 一\n丁:一 亅\nnot a line\n :口\nニ:一 二\n一:口 亅\n")
+    assert t.components_of('一').len() == 1u64
+    assert t.components_of('一')[0] == '一'
+    let ding = t.components_of('丁')
+    assert ding.len() == 2u64 && ding[0] == '一' && ding[1] == '亅'
+    assert t.entry_count() == 4u64
+    assert t.kanji_count() == 2u64
+    let with_one = t.kanji_with(['一'])
+    assert with_one.len() == 2u64 && with_one[0] == '一' && with_one[1] == '丁'
+    assert t.kanji_with(['口']).len() == 0u64
+    assert std.f32.abs(t.idf_of('亅') - 0.6931472) < 1e-5
+    assert std.f32.abs(t.idf_of('一')) < 1e-6
+    assert !t.has_components(0xE000u32)
+    assert t.components_of(0xE000u32).len() == 0u64
+}

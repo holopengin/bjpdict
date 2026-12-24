@@ -1,0 +1,232 @@
+/// Character n-gram prior ported from `jpdict-core/src/util/char_lm.rs`.
+///
+/// File format (`assets/lm/char_lm.bin`): 16-byte header `"CLM1"`, entry
+/// count u32, max order u32, unigram mass u32 (little-endian), then 10-byte
+/// records: up to 4 UTF-16 code units zero-padded then a u16 count.
+namespace jp.core
+
+pub const CHAR_LM_MAX_ORDER: u64 = 4
+const CHAR_LM_HEADER: u64 = 16
+const CHAR_LM_RECORD: u64 = 10
+const CHAR_LM_MAGIC: u32 = 0x314D4C43
+const CHAR_LM_UNSEEN: f32 = -30.0
+
+pub struct CharLm {
+    priv data: Vec<u8>
+    priv entries: u64
+    priv unigram_mass: u32
+}
+
+pub fn CharLm.from_bytes(move data: Vec<u8>) -> Option<CharLm> {
+    if data.len() < CHAR_LM_HEADER { return .None }
+    let magic = std.bytes.load_u32_le(data, 0)
+    let count = std.bytes.load_u32_le(data, 4).to_u64()
+    let order = std.bytes.load_u32_le(data, 8)
+    let mass = std.bytes.load_u32_le(data, 12)
+    if magic != CHAR_LM_MAGIC || order < 1u32 || order > 4u32 || count == 0u64 || mass == 0u32 {
+        return .None
+    }
+    if data.len() < CHAR_LM_HEADER + count * CHAR_LM_RECORD { return .None }
+    .Some(CharLm { data, entries: count, unigram_mass: mass })
+}
+
+pub fn CharLm.entries(lm: CharLm) -> u64 { lm.entries }
+
+/// Occurrences of `ngram`, or 0 when unknown or longer than the model order.
+pub fn CharLm.count(lm: CharLm, ngram: [u32]) -> u32 {
+    if ngram.len == 0 || ngram.len > CHAR_LM_MAX_ORDER { return 0u32 }
+    let wanted: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
+    let i: u64 = 0
+    while i < ngram.len {
+        let cp = ngram[i]
+        if cp > 0xFFFFu32 { return 0u32 }
+        wanted[i] = cp.to_u16()
+        i += 1
+    }
+    let lo: u64 = 0
+    let hi: u64 = lm.entries - 1u64
+    loop {
+        let mid = (lo + hi) / 2u64
+        let base = CHAR_LM_HEADER + mid * CHAR_LM_RECORD
+        let cmp: std.Ordering = .Equal
+        let k: u64 = 0
+        while k < CHAR_LM_MAX_ORDER {
+            let got = std.bytes.load_u16_le(lm.data, base + k * 2u64)
+            if got < wanted[k] { cmp = .Less; break }
+            if got > wanted[k] { cmp = .Greater; break }
+            k += 1
+        }
+        match cmp {
+            .Less => {
+                if mid == hi { break }
+                lo = mid + 1u64
+            }
+            .Greater => {
+                if mid == 0u64 { break }
+                hi = mid - 1u64
+            }
+            .Equal => return std.bytes.load_u16_le(lm.data, base + 8u64).to_u32(),
+        }
+    }
+    0u32
+}
+
+/// `log P(ch | context)`: longest known context backed off one character at a
+/// time, then unigram prior; unknown characters score -30.
+pub fn CharLm.log_prob(lm: CharLm, context: [u32], ch: u32) -> f32 {
+    let max_ctx: u64 = CHAR_LM_MAX_ORDER - 1u64
+    let ctx_len = context.len
+    let start = if ctx_len > max_ctx { ctx_len - max_ctx } else { 0u64 }
+    let ctx = context[start..ctx_len]
+    let len = ctx.len
+    while len > 0u64 {
+        let joint: Vec<u32> = Vec.with_capacity(len + 1u64)
+        let j: u64 = 0
+        while j < len {
+            joint.push(ctx[ctx.len - len + j])
+            j += 1u64
+        }
+        joint.push(ch)
+        let joint_count = lm.count(joint.view_of())
+        if joint_count > 0u32 {
+            let denom = lm.count(ctx[ctx.len - len..ctx.len])
+            if denom > 0u32 {
+                return std.f32.ln(joint_count.to_f32() / denom.to_f32())
+            }
+        }
+        len -= 1u64
+    }
+    let uni = lm.count([ch])
+    if uni > 0u32 && lm.unigram_mass > 0u32 {
+        std.f32.ln(uni.to_f32() / lm.unigram_mass.to_f32())
+    } else {
+        CHAR_LM_UNSEEN
+    }
+}
+
+/// `candidates` ordered by how well `context` predicts them, best first;
+/// ties keep input order.
+pub fn CharLm.rank(lm: CharLm, context: [u32], candidates: [u32]) -> Vec<u32> {
+    let scored: Vec<(u64, u32, f32)> = Vec.with_capacity(candidates.len)
+    let i: u64 = 0
+    while i < candidates.len {
+        let c = candidates[i]
+        scored.push((i, c, lm.log_prob(context, c)))
+        i += 1u64
+    }
+    scored.sort_by(|a: (u64, u32, f32), b: (u64, u32, f32)| -> std.Ordering {
+        let p: std.Ordering = if a.2 > b.2 { .Less } else if a.2 < b.2 { .Greater } else { .Equal }
+        if p != .Equal { p } else { a.0.cmp(b.0) }
+    })
+    let out: Vec<u32> = Vec.with_capacity(scored.len())
+    for s in scored { out.push(s.1) }
+    out
+}
+
+priv fn toy_lm() -> CharLm {
+    // Entries (ngram, count), sorted by zero-padded UTF-16 code units at pack
+    // time: 私=100, の=200, を=50, は=30, 私の=40, 私を=5, のは=60, 私は=20.
+    let units: [[u32; 4]; 8] = [
+        [0x79C1, 0, 0, 0],
+        [0x306E, 0, 0, 0],
+        [0x3092, 0, 0, 0],
+        [0x306F, 0, 0, 0],
+        [0x79C1, 0x306E, 0, 0],
+        [0x79C1, 0x3092, 0, 0],
+        [0x306E, 0x306F, 0, 0],
+        [0x79C1, 0x306F, 0, 0],
+    ]
+    let counts: [u16; 8] = [100, 200, 50, 30, 40, 5, 60, 20]
+    let recs: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < 8u64 {
+        // sort key: first four u16 packed big-endian for numeric ordering
+        let key = units[i][0].to_u64() << 48u64
+            | units[i][1].to_u64() << 32u64
+            | units[i][2].to_u64() << 16u64
+            | units[i][3].to_u64()
+        recs.push((key, i))
+        i += 1u64
+    }
+    recs.sort_by(|a: (u64, u64), b: (u64, u64)| -> std.Ordering { a.0.cmp(b.0) })
+    let out: Vec<u8> = Vec.with_capacity(CHAR_LM_HEADER + 8 * CHAR_LM_RECORD)
+    out.push_u32_le(CHAR_LM_MAGIC)
+    out.push_u32_le(8u32)
+    out.push_u32_le(4u32)
+    out.push_u32_le(500u32)
+    for r in recs {
+        let ix = r.1
+        let k: u64 = 0
+        while k < 4u64 {
+            out.push_u16_le(units[ix][k].to_u16())
+            k += 1u64
+        }
+        out.push_u16_le(counts[ix])
+    }
+    CharLm.from_bytes(out) ?? CharLm { data: [], entries: 0u64, unigram_mass: 0u32 }
+}
+
+test "char_lm count finds every order and rejects empty/too-long/supplementary" {
+    let lm = toy_lm()
+    assert lm.entries() == 8u64
+    assert lm.count([0x79C1u32]) == 100u32
+    assert lm.count([0x79C1u32, 0x306Eu32]) == 40u32
+    assert lm.count([0x79C1u32, 0x306Eu32, 0x306Fu32]) == 0u32
+    assert lm.count([]) == 0u32
+    assert lm.count([0x79C1u32, 0x306Eu32, 0x306Fu32, 0x3092u32, 0x306Bu32]) == 0u32
+    assert lm.count([0x10437u32]) == 0u32
+}
+
+test "char_lm log_prob backs off from known context to unigram and unseen" {
+    let lm = toy_lm()
+    let bigram = lm.log_prob([0x79C1u32], 0x306Eu32)
+    let unigram = lm.log_prob([0x8AB0u32], 0x306Eu32)
+    assert std.f32.abs(bigram - std.f32.ln(40.0 / 100.0)) < 1e-6
+    assert std.f32.abs(unigram - std.f32.ln(200.0 / 500.0)) < 1e-6
+    assert lm.log_prob([0x8AB0u32], 0x6F22u32) <= CHAR_LM_UNSEEN + 1e-6
+}
+
+test "char_lm rank prefers context prediction and keeps input order for ties" {
+    let lm = toy_lm()
+    let ranked = lm.rank([0x79C1u32], [0x3092u32, 0x306Eu32])
+    assert ranked.len() == 2 && ranked[0] == 0x306Eu32 && ranked[1] == 0x3092u32
+    let uni = lm.rank([], [0x306Eu32, 0x306Fu32])
+    assert uni.len() == 2 && uni[0] == 0x306Eu32 && uni[1] == 0x306Fu32
+}
+
+test "char_lm rejects malformed headers and accepts the shipped Aozora model" {
+    assert CharLm.from_bytes([]) is .None
+    let lm = toy_lm()
+    // toy length is valid; truncating by one record byte must be refused
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    // header + a partial record must be refused
+    while i < CHAR_LM_HEADER {
+        bytes.push(lm.data[i])
+        i += 1u64
+    }
+    bytes.push_u16_le(0u16)
+    assert CharLm.from_bytes(bytes) is .None
+
+    let path = "assets/lm/char_lm.bin"
+    provide { std.sys.SystemFs } {
+    let loaded: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        _ => .None
+    }
+    let Some(raw) = loaded else { return }
+    let Some(shipped) = CharLm.from_bytes(raw) else { assert false; return }
+    assert shipped.entries() > 1_000_000u64
+    assert shipped.count([0x306Eu32]) > 50_000u32
+    assert shipped.count([0x79C1u32]) > 1_000u32
+    assert shipped.count([0x10437u32]) == 0u32
+    assert shipped.log_prob([0x79C1u32], 0x306Eu32) > shipped.log_prob([0x79C1u32], 0x20B9Fu32)
+    let r1 = shipped.rank([0x4ECA32u32, 0x65E5u32], [0x3092u32, 0x306Fu32])
+    assert r1[0] == 0x306Fu32 && r1[1] == 0x3092u32
+    let r2 = shipped.rank([0x3060u32, 0x304Bu32, 0x3089u32], [0x3092u32, 0x3001u32])
+    assert r2[0] == 0x3001u32 && r2[1] == 0x3092u32
+    let r3 = shipped.rank([0x5B9Au32, 0x671Fu32, 0x8239u32], [0x3092u32, 0x306Eu32])
+    assert r3[0] == 0x306Eu32 && r3[1] == 0x3092u32
+    }
+}

@@ -1,0 +1,214 @@
+/// Japanese deinflection engine ported from
+/// `jpdict-core/src/util/deinflector.rs`.
+namespace jp.core
+
+pub struct DeinflectionRule {
+    pub kana_in: str
+    pub kana_out: str
+    pub rules_out: Vec<str>
+    pub reason: str
+}
+
+pub struct DeinflectionResult {
+    pub term: str
+    pub reasons: Vec<str>
+    pub rule_types: Vec<str>
+}
+
+pub struct Deinflector {
+    priv rules: Vec<DeinflectionRule>
+}
+
+pub fn Deinflector.empty() -> Deinflector {
+    Deinflector { rules: [] }
+}
+
+pub fn Deinflector.rule_count(d: Deinflector) -> u64 { d.rules.len() }
+
+priv fn json_str_field(obj: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    match obj.get_field(key)? {
+        .Some(c) => {
+            if c.kind()? is .Str {
+                .Some(c.as_str()?)
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn parse_rule(obj: std.json.Cursor, move reason: str) -> Option<DeinflectionRule> fails { std.json.Bad } {
+    if !(obj.kind()? is .Object) { return .None }
+    let kana_in_opt = json_str_field(obj, "kanaIn")?
+    let Some(kana_in) = kana_in_opt else { return .None }
+    let kana_out_opt = json_str_field(obj, "kanaOut")?
+    let Some(kana_out) = kana_out_opt else { return .None }
+    let rules_out_cursor = match obj.get_field("rulesOut")? {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    if !(rules_out_cursor.kind()? is .Array) { return .None }
+    let rules_out: Vec<str> = []
+    let cur = rules_out_cursor
+    loop {
+        match cur.next_elem()? {
+            .None => break,
+            .Some(elem) => {
+                if elem.kind()? is .Str { rules_out.push(elem.as_str()?) }
+            }
+        }
+    }
+    .Some(DeinflectionRule { kana_in, kana_out, rules_out, reason })
+}
+
+priv fn parse_impl(content: str) -> Option<Deinflector> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(content)
+    let rules: Vec<DeinflectionRule> = []
+    match root.kind()? {
+        .Array => {
+            let cur = root
+            loop {
+                match cur.next_elem()? {
+                    .None => break,
+                    .Some(elem) => match parse_rule(elem, "")? {
+                        .Some(r) => rules.push(r),
+                        .None => (),
+                    },
+                }
+            }
+        }
+        .Object => {
+            let cur = root
+            loop {
+                match cur.next_field()? {
+                    .None => break,
+                    .Some(field) => {
+                        let reason = field.key_str()?
+                        let value = field.value
+                        if !(value.kind()? is .Array) { continue }
+                        let arr = value
+                        loop {
+                            match arr.next_elem()? {
+                                .None => break,
+                                .Some(elem) => match parse_rule(elem, reason.clone())? {
+                                    .Some(r) => rules.push(r),
+                                    .None => (),
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => return .None,
+    }
+    .Some(Deinflector { rules })
+}
+
+/// Parse deinflection rules from JSON text; `.None` on malformed JSON.
+pub fn Deinflector.from_json_str(content: str) -> Option<Deinflector> {
+    try {
+        parse_impl(content)?
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn Deinflector.deinflect(d: Deinflector, text: str) -> Vec<DeinflectionResult> {
+    let results: Vec<DeinflectionResult> = []
+    results.push(DeinflectionResult { term: text.clone(), reasons: [], rule_types: [] })
+    let i: u64 = 0u64
+    while i < results.len() {
+        let current = results[i].clone()
+        if std.text.char_count(current.term) < 2u64 {
+            i += 1u64
+            continue
+        }
+        for rule in d.rules {
+            if std.text.ends_with(current.term, rule.kana_in) {
+                let cut = current.term.len - rule.kana_in.len
+                let root: str = current.term[0u64..cut].clone()
+                root.push(rule.kana_out)
+                if root.len > 0u64 {
+                    let reasons: Vec<str> = []
+                    for r in current.reasons { reasons.push(r.clone()) }
+                    if rule.reason.len > 0u64 { reasons.push(rule.reason.clone()) }
+                    let rule_types: Vec<str> = []
+                    for t in rule.rules_out { rule_types.push(t.clone()) }
+                    let exists: bool = false
+                    for existing in results {
+                        if existing.term == root { exists = true; break }
+                    }
+                    if !exists {
+                        results.push(DeinflectionResult { term: root, reasons, rule_types })
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    results
+}
+
+priv fn load_deinflect() -> Option<Deinflector> needs { std.sys.Fs } {
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text("assets/deinflect.json")?)
+    } catch {
+        _ => .None
+    }
+    match text {
+        .Some(s) => Deinflector.from_json_str(s),
+        .None => .None,
+    }
+}
+
+test "deinflection reasons carry group names and identity has none" {
+    provide { std.sys.SystemFs } {
+    let Some(d) = load_deinflect() else { return }
+    let results = d.deinflect("食べた")
+    let found: bool = false
+    let identity_ok: bool = false
+    for r in results {
+        if r.term == "食べる" {
+            found = true
+            assert r.reasons.len() == 1u64 && r.reasons[0] == "past"
+        }
+        if r.term == "食べた" {
+            identity_ok = r.reasons.len() == 0u64
+        }
+    }
+    assert found && identity_ok
+    }
+}
+
+test "single-character terms are not deinflected" {
+    provide { std.sys.SystemFs } {
+    let Some(d) = load_deinflect() else { return }
+    for surface in ["た", "て", "な", "あ"] {
+        let results = d.deinflect(surface)
+        assert results.len() == 1u64
+        assert results[0].term == surface
+        assert results[0].reasons.len() == 0u64
+    }
+    let taku = d.deinflect("たべ")
+    let hit: bool = false
+    for r in taku { if r.term == "たべる" { hit = true } }
+    assert hit
+    }
+}
+
+test "rules load and array JSON form parses" {
+    provide { std.sys.SystemFs } {
+    let Some(d) = load_deinflect() else { return }
+    assert d.rule_count() > 500u64
+    let arr = Deinflector.from_json_str("[{\"kanaIn\":\"た\",\"kanaOut\":\"る\",\"rulesIn\":[],\"rulesOut\":[\"v1\"]}]")
+    let Some(a) = arr else { assert false; return }
+    assert a.rule_count() == 1u64
+    let results = a.deinflect("食べた")
+    let found: bool = false
+    for r in results { if r.term == "食べる" { found = r.rule_types.len() == 1u64 && r.rule_types[0] == "v1" && r.reasons.len() == 0u64 } }
+    assert found
+    assert Deinflector.from_json_str("not json").is_none()
+    }
+}
