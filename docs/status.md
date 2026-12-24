@@ -92,13 +92,18 @@ fixture tests using `std.sys.SystemFs`):
 - `oov_suggestions.blood`: head/current dedup, capped component and variant
   groups, source tags and fixture coverage.
 - `japanese_text.blood`: halfwidth classification, vertical glyph forms,
-  `estimate_em`, kana-list split, katakana→hiragana, emphatic collapse,
-  morae and pitch contour helpers.
+  `estimate_em`, kana-list split (space/fullwidth-space, dash-stripped),
+  katakana→hiragana, emphatic collapse, morae and pitch contour helpers.
+- `japanese_norm.blood`: width conversion, lookup-variant fold with kana
+  iteration marks and the measured 165-entry Unihan table, combining-mark
+  normalization, `normalize`, vertical punctuation, furigana alignment,
+  pre-reform orthography and historical sound-change tables (parsed and
+  builtin) with asset drift and parity tests.
 - `glyph.blood` + `LineResult` model: glyph paint/text/fit sizing, padded
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
-- Tests now 104 workspace tests (core 92, data 9, other package skeletons 3).
+- Tests now 115 workspace tests (core 103, data 9, other package skeletons 3).
 
 Data module in `packages/data`:
 

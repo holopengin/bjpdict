@@ -71,9 +71,10 @@ pub fn estimate_em(text: str, centers: [f32]) -> f32 {
 
 pub fn split_kana_list(raw: str) -> Vec<str> {
     let out: Vec<str> = []
-    for piece in raw.split(" ") {
+    let spaced = std.text.replace(raw, "\u{3000}", " ")
+    for piece in spaced.split(" ") {
         let s = std.text.trim(piece)
-        if s.starts_with("-") { s = s[1u64..s.len].clone() }
+        while s.len > 0u64 && s.byte(0u64) == '-' { s = s[1u64..s.len].clone() }
         if s.len > 0u64 { out.push(s) }
     }
     out

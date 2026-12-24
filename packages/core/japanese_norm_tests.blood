@@ -1,0 +1,232 @@
+/// Tests for `japanese_norm.blood` ported from `util/japanese.rs`.
+namespace jp.core
+
+test "normalize applies width, variant fold and combining stages in order" {
+    assert normalize("？") == "?"
+    assert normalize("Ａ１") == "A1"
+    assert normalize("あ︙") == "あ…"
+    assert normalize("あ　い") == "あ い"
+    assert normalize("ｶヽ") == "カカ"
+    assert normalize("ｶﾞヾ") == "ガガ"
+    assert normalize("か\u{3099}ゞ") == "がゞ"
+    assert normalize("は\u{309A}") == "ぱ"
+    assert normalize("こゝろ") == "こころ"
+    assert normalize("たゞ") == "ただ"
+    assert normalize("Ⅶ") == "VII"
+    assert normalize("状况") == "状況"
+}
+
+test "fold expands hiragana, katakana and voiced iteration marks" {
+    assert fold_lookup_variants("こゝろ") == "こころ"
+    assert fold_lookup_variants("こゝ") == "ここ"
+    assert fold_lookup_variants("あゝ") == "ああ"
+    assert fold_lookup_variants("たゞ") == "ただ"
+    assert fold_lookup_variants("かゞ") == "かが"
+    assert fold_lookup_variants("はゞ") == "はば"
+    assert fold_lookup_variants("まゞ") == "まま"
+    assert fold_lookup_variants("がゞ") == "がが"
+    assert fold_lookup_variants("ナヾ") == "ナナ"
+    assert fold_lookup_variants("カヽ") == "カカ"
+    assert fold_lookup_variants("カヾ") == "カガ"
+    assert fold_lookup_variants("ハヾ") == "ハバ"
+    assert fold_lookup_variants("こゝゝ") == "こここ"
+    assert fold_lookup_variants("ゝあ") == "ゝあ"
+    assert fold_lookup_variants("日ゝ") == "日ゝ"
+    assert fold_lookup_variants("、ゝ") == "、ゝ"
+    assert fold_lookup_variants("。ヾ") == "。ヾ"
+    assert fold_lookup_variants("カゝ") == "カゝ"
+    assert fold_lookup_variants("あヽ") == "あヽ"
+}
+
+test "fold maps curated, obsolete, roman, compatibility and measured variants" {
+    assert fold_lookup_variants("こゑ") == "こえ"
+    assert fold_lookup_variants("ヰロ") == "イロ"
+    assert fold_lookup_variants("Ⅶ") == "VII"
+    assert fold_lookup_variants("Ⅷ") == "VIII"
+    assert fold_lookup_variants("第Ⅻ章") == "第XII章"
+    assert fold_lookup_variants("ⅸ") == "ix"
+    assert fold_lookup_variants("20℃") == "20°C"
+    assert fold_lookup_variants("状况") == "状況"
+    assert fold_lookup_variants("调查④") == "调査④"
+    assert fold_lookup_variants("调") == "调"
+    assert fold_lookup_variants("日々") == "日々"
+    assert normalize("日々") == "日々"
+    assert fold_lookup_variants("囘") == "回"
+    assert fold_lookup_variants("欝") == "鬱"
+    assert fold_lookup_variants("壜") == "壜"
+    assert fold_lookup_variants("劒") == "劍"
+    assert fold_lookup_variants("慙") == "慚"
+    assert fold_lookup_variants("囘想") == "回想"
+    assert fold_lookup_variants("欝々") == "鬱々"
+    assert fold_lookup_variants("慙愧") == "慚愧"
+    assert fold_lookup_variants("迯げる") == "逃げる"
+    assert fold_lookup_variants("噐械") == "器械"
+    assert fold_lookup_variants("迯") == "逃"
+    assert fold_lookup_variants("葢") == "蓋"
+    assert fold_lookup_variants("悋") == "吝"
+    assert fold_lookup_variants("冫") == "氷"
+    assert fold_lookup_variants("秇") == "藝"
+    assert fold_lookup_variants("﨑") == "崎"
+    assert fold_lookup_variants("回") == "回"
+    assert fold_lookup_variants("鬱") == "鬱"
+    assert fold_lookup_variants("蓋") == "蓋"
+    assert normalize("回想") == "回想"
+    assert fold_lookup_variants("摑") == "掴"
+    assert fold_lookup_variants("國") == "国"
+    assert fold_lookup_variants("會") == "会"
+    assert fold_lookup_variants("燈") == "灯"
+    assert fold_lookup_variants("掴") == "掴"
+    assert fold_lookup_variants("国") == "国"
+    assert fold_lookup_variants("冩") == "写"
+    assert fold_lookup_variants("坂") == "坂"
+}
+
+test "fold is idempotent and leaves plain text alone" {
+    let plain = "日本語のテキストです。"
+    assert fold_lookup_variants(plain) == plain
+    assert normalize(plain) == plain
+    let samples: [str; 7] = ["こゝろ", "たゞ", "Ⅶ", "状况", "カヾ", "囘想", "欝々"]
+    for s in samples { assert normalize(normalize(s)) == normalize(s) }
+    let samples2: [str; 7] = ["囘想", "欝々", "迯げる", "噐械", "壜", "﨑", "囘囘回"]
+    for s in samples2 { assert normalize(normalize(s)) == normalize(s) }
+}
+
+test "measured variant fold matches committed asset and stable order" {
+    provide { std.sys.SystemFs } {
+        let pairs = measured_variant_fold()
+        assert pairs.len() == 165u64
+        let text = std.sys.Fs.read_text("assets/variants/kanji_variants.txt")?
+        let t = KanjiVariantTable.parse(text)
+        assert t.entry_count() == 600u64
+        let i: u64 = 0u64
+        while i < pairs.len() {
+            if i > 0u64 { assert pairs[i - 1u64].0 < pairs[i].0 }
+            let cands = t.canonicals_of(pairs[i].0)
+            let found: bool = false
+            for c in cands { if c == std.text.scalar_at(pairs[i].1, 0u64) { found = true } }
+            assert found
+            i += 1u64
+        }
+    }
+}
+
+test "vertical punctuation maps question mark and horizontal ellipses" {
+    assert vertical_punctuation("なに?") == "なに？"
+    assert vertical_punctuation("あ…い‥") == "あ︙い︰"
+    assert vertical_punctuation_char(0x3Fu32) == 0xFF1Fu32
+    assert vertical_punctuation_char('あ') == 'あ'
+}
+
+test "furigana aligner covers kanji runs only" {
+    let a = align_furigana("食べる", "たべる") ?? []
+    assert a.len() == 2u64
+    assert a[0] == RubySegment { base: "食", ruby: .Some("た") }
+    assert a[1] == RubySegment { base: "べる", ruby: .None }
+
+    let b = align_furigana("大きい", "おおきい") ?? []
+    assert b.len() == 2u64
+    assert b[0] == RubySegment { base: "大", ruby: .Some("おお") }
+    assert b[1] == RubySegment { base: "きい", ruby: .None }
+
+    let c = align_furigana("申し込む", "もうしこむ") ?? []
+    assert c.len() == 4u64
+    assert c[0] == RubySegment { base: "申", ruby: .Some("もう") }
+    assert c[1] == RubySegment { base: "し", ruby: .None }
+    assert c[2] == RubySegment { base: "込", ruby: .Some("こ") }
+    assert c[3] == RubySegment { base: "む", ruby: .None }
+
+    let d = align_furigana("今日", "きょう") ?? []
+    assert d.len() == 1u64
+    assert d[0] == RubySegment { base: "今日", ruby: .Some("きょう") }
+    assert align_furigana("食べる", "たべ") is .None
+    let same = align_furigana("ねこ", "ねこ") ?? []
+    assert same.len() == 1u64 && same[0] == RubySegment { base: "ねこ", ruby: .None }
+}
+
+test "kana orthography normalises pre-reform forms" {
+    assert kana_orthography_modernise("いつしよ") == "いっしょ"
+    assert kana_orthography_modernise("しゆつぱつ") == "しゅっぱつ"
+    assert kana_orthography_modernise("ちよつと") == "ちょっと"
+    assert kana_orthography_modernise("きやう") == "きゃう"
+    assert kana_orthography_modernise("ゐる") == "いる"
+    assert kana_orthography_modernise("植ゑた") == "植えた"
+    assert kana_orthography_modernise("あづま") == "あずま"
+    assert kana_orthography_modernise("おのづから") == "おのずから"
+    assert kana_orthography_modernise("はなぢ") == "はなじ"
+    assert kana_orthography_modernise("ウヰスキー") == "ウイスキー"
+    assert kana_orthography_modernise("ヱビス") == "エビス"
+    assert kana_orthography_modernise("つづく") == "つづく"
+    assert kana_orthography_modernise("ちぢむ") == "ちぢむ"
+    assert kana_orthography_modernise("ツヅク") == "ツヅク"
+    assert kana_orthography_modernise("本を読む") == "本を読む"
+    assert kana_orthography_modernise("ヲタク") == "ヲタク"
+    assert kana_orthography_modernise("ああ") == "ああ"
+    assert kana_orthography_modernise("そうそう") == "そうそう"
+    assert kana_orthography_modernise("つかう") == "つかう"
+    assert kana_orthography_modernise("つくえ") == "つくえ"
+    assert kana_orthography_modernise("あつた") == "あった"
+    assert kana_orthography_modernise("いつて") == "いって"
+    assert kana_orthography_modernise("いつぱい") == "いっぱい"
+    let modern: [str; 7] = ["", "あ", "ABC", "日本語", "コーヒー", "12月", "、。"]
+    for m in modern { assert kana_orthography_modernise(m) == m }
+}
+
+test "kana orthography tables parse and stay consistent" {
+    let table = KanaOrthographyTable.parse("# a comment\nゐ\tい\nゐ\tゑ\nゐい\nい\tい\nゐ\tい\textra\n𝄞\tう\n")
+    assert table.entry_count() == 1u64
+    assert table.canonical('ゐ') == 'い'
+    let empty = KanaOrthographyTable.empty()
+    assert empty.entry_count() == 0u64
+    assert empty.canonical('ゐ') == 'ゐ'
+    assert empty.modernise("ゐる") == "ゐる"
+    let builtin = KanaOrthographyTable.builtin()
+    assert builtin.entry_count() == 16u64
+    assert builtin.canonical('ゐ') == 'い'
+    assert builtin.canonical('ツ') == 'ッ'
+    let custom = KanaOrthographyTable.parse("ゐ\tゑ\n")
+    assert custom.entry_count() == 1u64
+    assert custom.modernise("ゐる") == "ゑる"
+}
+
+test "kana sound changes normalise legacy grammar" {
+    let samples: [str; 37] = [
+        "やう", "きやう", "けふ", "てふ", "しやう", "でせう", "だらう",
+        "ありがたう", "たふとし", "といふのは", "思ふ", "思ふが", "思ふ人",
+        "思ひつ", "戦ひながら", "数へて", "言へば", "添へた", "言はず",
+        "思はぬ", "思はば", "ふね", "吹く", "ふうふ", "ひる", "へや", "本は",
+        "はな", "あう", "まう", "おほ", "本を読む", "つくえ", "にっぽん",
+        "がっこう", "コーヒー", "買う",
+    ]
+    let expected: [str; 37] = [
+        "よう", "きょう", "きょう", "ちょう", "しょう", "でしょう", "だろう",
+        "ありがとう", "とうとし", "というのは", "思う", "思うが", "思う人",
+        "思いつ", "戦いながら", "数えて", "言えば", "添えた", "言わず",
+        "思わぬ", "思わば", "ふね", "吹く", "ふうふ", "ひる", "へや", "本は",
+        "はな", "あう", "まう", "おほ", "本を読む", "つくえ", "にっぽん",
+        "がっこう", "コーヒー", "買う",
+    ]
+    for i in 0..samples.len() {
+        let q = kana_sound_changes_modernise(kana_orthography_modernise(samples[i]))
+        assert q == expected[i]
+    }
+    let identity: [str; 8] = ["", "あ", "ABC", "日本語", "12月", "、。", "つづく", "ちぢむ"]
+    for m in identity { assert kana_sound_changes_modernise(kana_orthography_modernise(m)) == m }
+}
+
+test "kana sound tables parse, builtin counts and custom overrides" {
+    let table = KanaSoundTable.parse("# c\nふ\tう\tha\nふ\tひ\tha\nふう\nう\tう\tha\nふ\tう\tha\textra\nふう\tう\tha\nけ\tきょ\teu\nけ\tきょう\teu\nけ\tきょ\tunknown-row\n")
+    assert table.entry_count() == 2u64
+    assert table.ha('ふ') == .Some('う')
+    assert table.eu('け') == .Some("きょ")
+    let empty = KanaSoundTable.empty()
+    assert empty.entry_count() == 0u64
+    assert empty.modernise("けふ") == "けふ"
+    let builtin = KanaSoundTable.builtin()
+    assert builtin.entry_count() == 31u64
+    assert builtin.ha('ほ') is .None
+    assert builtin.au('あ') is .None
+    assert builtin.au('ま') is .None
+    let custom = KanaSoundTable.parse("い\tよ\teu\n")
+    assert custom.modernise("いう") == "よう"
+    assert builtin.modernise("いう") == "いう"
+}

@@ -1,0 +1,976 @@
+/// Japanese normalization, lookup-variant fold, pre-reform orthography,
+/// historical sound changes and furigana alignment, ported from
+/// `jpdict-core/src/util/japanese.rs` (continuing `japanese_text.blood`).
+namespace jp.core
+
+// ---------------------------------------------------------------------------
+// Width conversion + lookup-variant fold
+// ---------------------------------------------------------------------------
+
+priv fn norm_halfwidth_kana(c: u32) -> Option<u32> {
+    match c {
+        65377u32 => .Some(12290u32)
+        65378u32 => .Some(12300u32)
+        65379u32 => .Some(12301u32)
+        65380u32 => .Some(12289u32)
+        65381u32 => .Some(12539u32)
+        65382u32 => .Some(12530u32)
+        65383u32 => .Some(12449u32)
+        65384u32 => .Some(12451u32)
+        65385u32 => .Some(12453u32)
+        65386u32 => .Some(12455u32)
+        65387u32 => .Some(12457u32)
+        65388u32 => .Some(12515u32)
+        65389u32 => .Some(12517u32)
+        65390u32 => .Some(12519u32)
+        65391u32 => .Some(12483u32)
+        65392u32 => .Some(12540u32)
+        65393u32 => .Some(12450u32)
+        65394u32 => .Some(12452u32)
+        65395u32 => .Some(12454u32)
+        65396u32 => .Some(12456u32)
+        65397u32 => .Some(12458u32)
+        65398u32 => .Some(12459u32)
+        65399u32 => .Some(12461u32)
+        65400u32 => .Some(12463u32)
+        65401u32 => .Some(12465u32)
+        65402u32 => .Some(12467u32)
+        65403u32 => .Some(12469u32)
+        65404u32 => .Some(12471u32)
+        65405u32 => .Some(12473u32)
+        65406u32 => .Some(12475u32)
+        65407u32 => .Some(12477u32)
+        65408u32 => .Some(12479u32)
+        65409u32 => .Some(12481u32)
+        65410u32 => .Some(12484u32)
+        65411u32 => .Some(12486u32)
+        65412u32 => .Some(12488u32)
+        65413u32 => .Some(12490u32)
+        65414u32 => .Some(12491u32)
+        65415u32 => .Some(12492u32)
+        65416u32 => .Some(12493u32)
+        65417u32 => .Some(12494u32)
+        65418u32 => .Some(12495u32)
+        65419u32 => .Some(12498u32)
+        65420u32 => .Some(12501u32)
+        65421u32 => .Some(12504u32)
+        65422u32 => .Some(12507u32)
+        65423u32 => .Some(12510u32)
+        65424u32 => .Some(12511u32)
+        65425u32 => .Some(12512u32)
+        65426u32 => .Some(12513u32)
+        65427u32 => .Some(12514u32)
+        65428u32 => .Some(12516u32)
+        65429u32 => .Some(12518u32)
+        65430u32 => .Some(12520u32)
+        65431u32 => .Some(12521u32)
+        65432u32 => .Some(12522u32)
+        65433u32 => .Some(12523u32)
+        65434u32 => .Some(12524u32)
+        65435u32 => .Some(12525u32)
+        65436u32 => .Some(12527u32)
+        65437u32 => .Some(12531u32)
+        _ => .None
+    }
+}
+
+priv fn norm_halfwidth_voiced(c: u32) -> Option<u32> {
+    match c {
+        65398u32 => .Some(12460u32)
+        65399u32 => .Some(12462u32)
+        65400u32 => .Some(12464u32)
+        65401u32 => .Some(12466u32)
+        65402u32 => .Some(12468u32)
+        65403u32 => .Some(12470u32)
+        65404u32 => .Some(12472u32)
+        65405u32 => .Some(12474u32)
+        65406u32 => .Some(12476u32)
+        65407u32 => .Some(12478u32)
+        65408u32 => .Some(12480u32)
+        65409u32 => .Some(12482u32)
+        65410u32 => .Some(12485u32)
+        65411u32 => .Some(12487u32)
+        65412u32 => .Some(12489u32)
+        65418u32 => .Some(12496u32)
+        65419u32 => .Some(12499u32)
+        65420u32 => .Some(12502u32)
+        65421u32 => .Some(12505u32)
+        65422u32 => .Some(12508u32)
+        65395u32 => .Some(12532u32)
+        _ => .None
+    }
+}
+
+priv fn norm_halfwidth_semi(c: u32) -> Option<u32> {
+    match c {
+        65418u32 => .Some(12497u32)
+        65419u32 => .Some(12500u32)
+        65420u32 => .Some(12503u32)
+        65421u32 => .Some(12506u32)
+        65422u32 => .Some(12509u32)
+        _ => .None
+    }
+}
+
+priv fn norm_hiragana_voiced(c: u32) -> Option<u32> {
+    match c {
+        12363u32 => .Some(12364u32)
+        12365u32 => .Some(12366u32)
+        12367u32 => .Some(12368u32)
+        12369u32 => .Some(12370u32)
+        12371u32 => .Some(12372u32)
+        12373u32 => .Some(12374u32)
+        12375u32 => .Some(12376u32)
+        12377u32 => .Some(12378u32)
+        12379u32 => .Some(12380u32)
+        12381u32 => .Some(12382u32)
+        12383u32 => .Some(12384u32)
+        12385u32 => .Some(12386u32)
+        12388u32 => .Some(12389u32)
+        12390u32 => .Some(12391u32)
+        12392u32 => .Some(12393u32)
+        12399u32 => .Some(12400u32)
+        12402u32 => .Some(12403u32)
+        12405u32 => .Some(12406u32)
+        12408u32 => .Some(12409u32)
+        12411u32 => .Some(12412u32)
+        12358u32 => .Some(12436u32)
+        _ => .None
+    }
+}
+
+priv fn norm_katakana_voiced(c: u32) -> Option<u32> {
+    match c {
+        12459u32 => .Some(12460u32)
+        12461u32 => .Some(12462u32)
+        12463u32 => .Some(12464u32)
+        12465u32 => .Some(12466u32)
+        12467u32 => .Some(12468u32)
+        12469u32 => .Some(12470u32)
+        12471u32 => .Some(12472u32)
+        12473u32 => .Some(12474u32)
+        12475u32 => .Some(12476u32)
+        12477u32 => .Some(12478u32)
+        12479u32 => .Some(12480u32)
+        12481u32 => .Some(12482u32)
+        12484u32 => .Some(12485u32)
+        12486u32 => .Some(12487u32)
+        12488u32 => .Some(12489u32)
+        12495u32 => .Some(12496u32)
+        12498u32 => .Some(12499u32)
+        12501u32 => .Some(12502u32)
+        12504u32 => .Some(12505u32)
+        12507u32 => .Some(12508u32)
+        12454u32 => .Some(12532u32)
+        _ => .None
+    }
+}
+
+priv fn norm_lookup_variant(c: u32) -> Option<str> {
+    match c {
+        8544u32 => .Some("I")
+        8545u32 => .Some("II")
+        8546u32 => .Some("III")
+        8547u32 => .Some("IV")
+        8548u32 => .Some("V")
+        8549u32 => .Some("VI")
+        8550u32 => .Some("VII")
+        8551u32 => .Some("VIII")
+        8552u32 => .Some("IX")
+        8553u32 => .Some("X")
+        8554u32 => .Some("XI")
+        8555u32 => .Some("XII")
+        8560u32 => .Some("i")
+        8561u32 => .Some("ii")
+        8562u32 => .Some("iii")
+        8563u32 => .Some("iv")
+        8564u32 => .Some("v")
+        8565u32 => .Some("vi")
+        8566u32 => .Some("vii")
+        8567u32 => .Some("viii")
+        8568u32 => .Some("ix")
+        8569u32 => .Some("x")
+        8451u32 => .Some("°C")
+        12433u32 => .Some("え")
+        12528u32 => .Some("イ")
+        20917u32 => .Some("況")
+        26597u32 => .Some("査")
+        13662u32 => .Some("刷")
+        13829u32 => .Some("啣")
+        14197u32 => .Some("碍")
+        17823u32 => .Some("蝱")
+        18013u32 => .Some("褻")
+        19218u32 => .Some("颼")
+        19451u32 => .Some("髻")
+        19479u32 => .Some("鬮")
+        20094u32 => .Some("干")
+        20155u32 => .Some("人")
+        20358u32 => .Some("来")
+        20448u32 => .Some("侠")
+        20876u32 => .Some("冊")
+        20905u32 => .Some("写")
+        20907u32 => .Some("氷")
+        20934u32 => .Some("準")
+        20937u32 => .Some("涼")
+        20980u32 => .Some("憑")
+        20990u32 => .Some("函")
+        21003u32 => .Some("刊")
+        21085u32 => .Some("剥")
+        21138u32 => .Some("劍")
+        21241u32 => .Some("包")
+        21299u32 => .Some("奩")
+        21301u32 => .Some("櫝")
+        21357u32 => .Some("卬")
+        21430u32 => .Some("某")
+        21518u32 => .Some("後")
+        22096u32 => .Some("器")
+        22099u32 => .Some("嘘")
+        22190u32 => .Some("向")
+        22225u32 => .Some("嘱")
+        22232u32 => .Some("回")
+        22283u32 => .Some("国")
+        22573u32 => .Some("隍")
+        22781u32 => .Some("寿")
+        23084u32 => .Some("嫵")
+        23416u32 => .Some("学")
+        23531u32 => .Some("写")
+        23542u32 => .Some("宝")
+        23559u32 => .Some("将")
+        23608u32 => .Some("屍")
+        23622u32 => .Some("届")
+        23660u32 => .Some("属")
+        23805u32 => .Some("峡")
+        24036u32 => .Some("鬣")
+        24075u32 => .Some("紙")
+        24082u32 => .Some("袋")
+        24182u32 => .Some("併")
+        24396u32 => .Some("弥")
+        24715u32 => .Some("吝")
+        24921u32 => .Some("慚")
+        25052u32 => .Some("懵")
+        25088u32 => .Some("恋")
+        25406u32 => .Some("挟")
+        25452u32 => .Some("撫")
+        25681u32 => .Some("掴")
+        26080u32 => .Some("無")
+        26205u32 => .Some("昼")
+        26371u32 => .Some("会")
+        26393u32 => .Some("明")
+        26646u32 => .Some("棲")
+        27155u32 => .Some("楼")
+        27191u32 => .Some("叢")
+        27192u32 => .Some("朴")
+        27421u32 => .Some("鬱")
+        27701u32 => .Some("水")
+        28086u32 => .Some("唾")
+        28170u32 => .Some("淵")
+        28507u32 => .Some("潜")
+        28661u32 => .Some("濱")
+        28753u32 => .Some("洒")
+        28771u32 => .Some("湾")
+        28895u32 => .Some("煙")
+        29128u32 => .Some("灯")
+        29357u32 => .Some("犬")
+        29966u32 => .Some("磚")
+        29988u32 => .Some("蕤")
+        30020u32 => .Some("留")
+        30022u32 => .Some("畝")
+        30070u32 => .Some("当")
+        30306u32 => .Some("痒")
+        30339u32 => .Some("貌")
+        30478u32 => .Some("視")
+        30649u32 => .Some("曖")
+        30895u32 => .Some("瑙")
+        31007u32 => .Some("礮")
+        31103u32 => .Some("禄")
+        31104u32 => .Some("稟")
+        31142u32 => .Some("御")
+        31146u32 => .Some("禅")
+        31150u32 => .Some("礼")
+        31153u32 => .Some("祷")
+        31175u32 => .Some("藝")
+        31180u32 => .Some("秋")
+        31338u32 => .Some("稱")
+        31430u32 => .Some("窮")
+        31442u32 => .Some("奇")
+        31499u32 => .Some("筍")
+        31774u32 => .Some("箪")
+        31918u32 => .Some("糧")
+        31955u32 => .Some("穀")
+        32398u32 => .Some("纖")
+        32571u32 => .Some("缶")
+        32593u32 => .Some("網")
+        32686u32 => .Some("羹")
+        32827u32 => .Some("恥")
+        32828u32 => .Some("聃")
+        32882u32 => .Some("声")
+        33033u32 => .Some("脈")
+        33171u32 => .Some("腸")
+        33290u32 => .Some("旧")
+        33386u32 => .Some("櫓")
+        33506u32 => .Some("苡")
+        33686u32 => .Some("茎")
+        33836u32 => .Some("万")
+        33879u32 => .Some("着")
+        33890u32 => .Some("蓋")
+        34193u32 => .Some("姜")
+        34351u32 => .Some("蕩")
+        34399u32 => .Some("号")
+        34470u32 => .Some("蚺")
+        34617u32 => .Some("蚋")
+        34796u32 => .Some("蝉")
+        34802u32 => .Some("虫")
+        34870u32 => .Some("蚕")
+        35149u32 => .Some("雜")
+        35220u32 => .Some("覓")
+        35303u32 => .Some("解")
+        35387u32 => .Some("注")
+        35472u32 => .Some("哦")
+        36045u32 => .Some("贓")
+        36087u32 => .Some("齎")
+        36550u32 => .Some("体")
+        36627u32 => .Some("挽")
+        36790u32 => .Some("辵")
+        36847u32 => .Some("逃")
+        36857u32 => .Some("跡")
+        36937u32 => .Some("偵")
+        36953u32 => .Some("遥")
+        37328u32 => .Some("厘")
+        37739u32 => .Some("鍬")
+        37825u32 => .Some("鎖")
+        38297u32 => .Some("鬧")
+        38530u32 => .Some("陰")
+        38550u32 => .Some("塢")
+        38617u32 => .Some("双")
+        38947u32 => .Some("頤")
+        39089u32 => .Some("台")
+        39107u32 => .Some("飄")
+        39192u32 => .Some("余")
+        39390u32 => .Some("駝")
+        39639u32 => .Some("顱")
+        39657u32 => .Some("鬢")
+        39682u32 => .Some("鬢")
+        39847u32 => .Some("鯷")
+        40310u32 => .Some("鴉")
+        40381u32 => .Some("隼")
+        40462u32 => .Some("鶯")
+        40580u32 => .Some("粗")
+        40628u32 => .Some("麹")
+        40632u32 => .Some("麩")
+        40670u32 => .Some("点")
+        40773u32 => .Some("嗅")
+        64017u32 => .Some("崎")
+        _ => .None
+    }
+}
+
+/// The Unihan-derived fold table as owned data, for hosts that need the
+/// table itself. Ordered by code point for a stable boundary.
+pub fn measured_variant_fold() -> Vec<(u32, str)> {
+    let rows: Vec<(u32, str)> = [
+        (13662u32, "刷"), (13829u32, "啣"), (14197u32, "碍"), (17823u32, "蝱"),
+        (18013u32, "褻"), (19218u32, "颼"), (19451u32, "髻"), (19479u32, "鬮"),
+        (20094u32, "干"), (20155u32, "人"), (20358u32, "来"), (20448u32, "侠"),
+        (20876u32, "冊"), (20905u32, "写"), (20907u32, "氷"), (20934u32, "準"),
+        (20937u32, "涼"), (20980u32, "憑"), (20990u32, "函"), (21003u32, "刊"),
+        (21085u32, "剥"), (21138u32, "劍"), (21241u32, "包"), (21299u32, "奩"),
+        (21301u32, "櫝"), (21357u32, "卬"), (21430u32, "某"), (21518u32, "後"),
+        (22096u32, "器"), (22099u32, "嘘"), (22190u32, "向"), (22225u32, "嘱"),
+        (22232u32, "回"), (22283u32, "国"), (22573u32, "隍"), (22781u32, "寿"),
+        (23084u32, "嫵"), (23416u32, "学"), (23531u32, "写"), (23542u32, "宝"),
+        (23559u32, "将"), (23608u32, "屍"), (23622u32, "届"), (23660u32, "属"),
+        (23805u32, "峡"), (24036u32, "鬣"), (24075u32, "紙"), (24082u32, "袋"),
+        (24182u32, "併"), (24396u32, "弥"), (24715u32, "吝"), (24921u32, "慚"),
+        (25052u32, "懵"), (25088u32, "恋"), (25406u32, "挟"), (25452u32, "撫"),
+        (25681u32, "掴"), (26080u32, "無"), (26205u32, "昼"), (26371u32, "会"),
+        (26393u32, "明"), (26646u32, "棲"), (27155u32, "楼"), (27191u32, "叢"),
+        (27192u32, "朴"), (27421u32, "鬱"), (27701u32, "水"), (28086u32, "唾"),
+        (28170u32, "淵"), (28507u32, "潜"), (28661u32, "濱"), (28753u32, "洒"),
+        (28771u32, "湾"), (28895u32, "煙"), (29128u32, "灯"), (29357u32, "犬"),
+        (29966u32, "磚"), (29988u32, "蕤"), (30020u32, "留"), (30022u32, "畝"),
+        (30070u32, "当"), (30306u32, "痒"), (30339u32, "貌"), (30478u32, "視"),
+        (30649u32, "曖"), (30895u32, "瑙"), (31007u32, "礮"), (31103u32, "禄"),
+        (31104u32, "稟"), (31142u32, "御"), (31146u32, "禅"), (31150u32, "礼"),
+        (31153u32, "祷"), (31175u32, "藝"), (31180u32, "秋"), (31338u32, "稱"),
+        (31430u32, "窮"), (31442u32, "奇"), (31499u32, "筍"), (31774u32, "箪"),
+        (31918u32, "糧"), (31955u32, "穀"), (32398u32, "纖"), (32571u32, "缶"),
+        (32593u32, "網"), (32686u32, "羹"), (32827u32, "恥"), (32828u32, "聃"),
+        (32882u32, "声"), (33033u32, "脈"), (33171u32, "腸"), (33290u32, "旧"),
+        (33386u32, "櫓"), (33506u32, "苡"), (33686u32, "茎"), (33836u32, "万"),
+        (33879u32, "着"), (33890u32, "蓋"), (34193u32, "姜"), (34351u32, "蕩"),
+        (34399u32, "号"), (34470u32, "蚺"), (34617u32, "蚋"), (34796u32, "蝉"),
+        (34802u32, "虫"), (34870u32, "蚕"), (35149u32, "雜"), (35220u32, "覓"),
+        (35303u32, "解"), (35387u32, "注"), (35472u32, "哦"), (36045u32, "贓"),
+        (36087u32, "齎"), (36550u32, "体"), (36627u32, "挽"), (36790u32, "辵"),
+        (36847u32, "逃"), (36857u32, "跡"), (36937u32, "偵"), (36953u32, "遥"),
+        (37328u32, "厘"), (37739u32, "鍬"), (37825u32, "鎖"), (38297u32, "鬧"),
+        (38530u32, "陰"), (38550u32, "塢"), (38617u32, "双"), (38947u32, "頤"),
+        (39089u32, "台"), (39107u32, "飄"), (39192u32, "余"), (39390u32, "駝"),
+        (39639u32, "顱"), (39657u32, "鬢"), (39682u32, "鬢"), (39847u32, "鯷"),
+        (40310u32, "鴉"), (40381u32, "隼"), (40462u32, "鶯"), (40580u32, "粗"),
+        (40628u32, "麹"), (40632u32, "麩"), (40670u32, "点"), (40773u32, "嗅"),
+        (64017u32, "崎"),
+    ]
+    rows
+}
+
+priv fn norm_last_scalar(s: str) -> u32 {
+    let at: u64 = s.len - 1u64
+    while at > 0u64 && (s.byte(at) & 0xC0u8) == 0x80u8 { at -= 1u64 }
+    std.text.scalar_at(s, at)
+}
+
+priv fn norm_convert_width(text: str) -> str {
+    let chars: Vec<u32> = []
+    for c: u32 in text.chars() { chars.push(c) }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        let has_next = i + 1u64 < chars.len()
+        let next = if has_next { chars[i + 1u64] } else { 0u32 }
+        if next == 0xFF9Eu32 {
+            match norm_halfwidth_voiced(c) {
+                .Some(mapped) => { out.push_scalar(mapped); i += 2u64; continue },
+                .None => (),
+            }
+        }
+        if next == 0xFF9Fu32 {
+            match norm_halfwidth_semi(c) {
+                .Some(mapped) => { out.push_scalar(mapped); i += 2u64; continue },
+                .None => (),
+            }
+        }
+        match norm_halfwidth_kana(c) {
+            .Some(mapped) => { out.push_scalar(mapped); i += 1u64; continue },
+            .None => (),
+        }
+        if c >= 0xFF01u32 && c <= 0xFF5Eu32 {
+            out.push_scalar(c - 0xFEE0u32); i += 1u64; continue
+        }
+        if c == 0xFE19u32 { out.push_scalar(0x2026u32); i += 1u64; continue }
+        if c == 0xFE30u32 { out.push_scalar(0x2025u32); i += 1u64; continue }
+        if c == 0x3000u32 { out.push_scalar(' '); i += 1u64; continue }
+        out.push_scalar(c)
+        i += 1u64
+    }
+    out
+}
+
+priv fn norm_normalize_combining(text: str) -> str {
+    let out = std.text.replace(text, "か\u{3099}", "が")
+    out = std.text.replace(out, "き\u{3099}", "ぎ")
+    out = std.text.replace(out, "く\u{3099}", "ぐ")
+    out = std.text.replace(out, "け\u{3099}", "げ")
+    out = std.text.replace(out, "こ\u{3099}", "ご")
+    out = std.text.replace(out, "さ\u{3099}", "ざ")
+    out = std.text.replace(out, "し\u{3099}", "じ")
+    out = std.text.replace(out, "す\u{3099}", "ず")
+    out = std.text.replace(out, "せ\u{3099}", "ぜ")
+    out = std.text.replace(out, "そ\u{3099}", "ぞ")
+    out = std.text.replace(out, "た\u{3099}", "だ")
+    out = std.text.replace(out, "ち\u{3099}", "ぢ")
+    out = std.text.replace(out, "つ\u{3099}", "づ")
+    out = std.text.replace(out, "て\u{3099}", "で")
+    out = std.text.replace(out, "と\u{3099}", "ど")
+    out = std.text.replace(out, "は\u{3099}", "ば")
+    out = std.text.replace(out, "ひ\u{3099}", "び")
+    out = std.text.replace(out, "ふ\u{3099}", "ぶ")
+    out = std.text.replace(out, "へ\u{3099}", "べ")
+    out = std.text.replace(out, "ほ\u{3099}", "ぼ")
+    out = std.text.replace(out, "は\u{309A}", "ぱ")
+    out = std.text.replace(out, "ひ\u{309A}", "ぴ")
+    out = std.text.replace(out, "ふ\u{309A}", "ぷ")
+    out = std.text.replace(out, "へ\u{309A}", "ぺ")
+    out = std.text.replace(out, "ほ\u{309A}", "ぽ")
+    out
+}
+
+/// Fold variant characters and expand kana iteration marks; query-side only.
+pub fn fold_lookup_variants(text: str) -> str {
+    if text.len == 0u64 { return "" }
+    let out: str = ""
+    let has_last: bool = false
+    let last: u32 = 0u32
+    for c: u32 in text.chars() {
+        let is_hira = has_last && last >= 0x3041u32 && last <= 0x3096u32
+        let is_kata = has_last && last >= 0x30A1u32 && last <= 0x30F6u32
+        if c == 0x309Du32 {
+            let ch = if is_hira { last } else { c }
+            out.push_scalar(ch)
+            last = ch
+            has_last = true
+        } else if c == 0x309Eu32 {
+            let ch = if is_hira {
+                match norm_hiragana_voiced(last) { .Some(v) => v, .None => last }
+            } else { c }
+            out.push_scalar(ch)
+            last = ch
+            has_last = true
+        } else if c == 0x30FDu32 {
+            let ch = if is_kata { last } else { c }
+            out.push_scalar(ch)
+            last = ch
+            has_last = true
+        } else if c == 0x30FEu32 {
+            let ch = if is_kata {
+                match norm_katakana_voiced(last) { .Some(v) => v, .None => last }
+            } else { c }
+            out.push_scalar(ch)
+            last = ch
+            has_last = true
+        } else {
+            match norm_lookup_variant(c) {
+                .Some(mapped) => {
+                    out.push(mapped)
+                    last = norm_last_scalar(mapped)
+                    has_last = true
+                },
+                .None => {
+                    out.push_scalar(c)
+                    last = c
+                    has_last = true
+                },
+            }
+        }
+    }
+    out
+}
+
+/// Normalize Japanese text: width conversion, lookup-variant fold, then
+/// combining-character normalization.
+pub fn normalize(text: str) -> str {
+    norm_normalize_combining(fold_lookup_variants(norm_convert_width(text)))
+}
+
+/// Mobile `JapaneseUtil.verticalPunctuation`: ASCII `?` to fullwidth and
+/// horizontal ellipses to vertical presentation forms.
+pub fn vertical_punctuation(text: str) -> str {
+    let out: str = ""
+    for c: u32 in text.chars() { out.push_scalar(vertical_punctuation_char(c)) }
+    out
+}
+
+pub fn vertical_punctuation_char(c: u32) -> u32 {
+    match c {
+        0x3Fu32 => 0xFF1Fu32,
+        0x2026u32 => 0xFE19u32,
+        0x2025u32 => 0xFE30u32,
+        _ => c,
+    }
+}
+
+/// One furigana run: base surface text with optional ruby above it.
+@derive(std.Eq)
+pub struct RubySegment {
+    pub base: str
+    pub ruby: Option<str>
+}
+
+pub fn align_furigana(term: str, reading: str) -> Option<Vec<RubySegment>> {
+    if term.len == 0u64 || reading.len == 0u64 { return .None }
+    if term == reading {
+        return .Some([RubySegment { base: term.clone(), ruby: .None }])
+    }
+    let norm_reading = katakana_to_hiragana(reading)
+    let norm: Vec<u32> = []
+    for c: u32 in norm_reading.chars() { norm.push(c) }
+    let read: Vec<u32> = []
+    for c: u32 in reading.chars() { read.push(c) }
+    if norm.len() != read.len() { return .None }
+    let term_chars: Vec<u32> = []
+    for c: u32 in term.chars() { term_chars.push(c) }
+
+    let segments: Vec<RubySegment> = []
+    let ti: u64 = 0u64
+    let ri: u64 = 0u64
+    while ti < term_chars.len() {
+        let c = term_chars[ti]
+        if !is_kanji_char(c) {
+            if ri >= norm.len() { return .None }
+            let c_str: str = ""
+            c_str.push_scalar(c)
+            let c_hira = katakana_to_hiragana(c_str)
+            let c_hira_cp = std.text.scalar_at(c_hira, 0u64)
+            if c_hira_cp != norm[ri] { return .None }
+            let n = segments.len()
+            if n > 0u64 && segments[n - 1u64].ruby is .None {
+                let last_seg = segments.pop() ?? RubySegment { base: "", ruby: .None }
+                let base = last_seg.base.clone()
+                base.push_scalar(c)
+                segments.push(RubySegment { base, ruby: .None })
+            } else {
+                let base: str = ""
+                base.push_scalar(c)
+                segments.push(RubySegment { base, ruby: .None })
+            }
+            ti += 1u64
+            ri += 1u64
+        } else {
+            let tj: u64 = ti
+            while tj < term_chars.len() && is_kanji_char(term_chars[tj]) { tj += 1u64 }
+            let base: str = ""
+            for k in ti..tj { base.push_scalar(term_chars[k]) }
+            if tj < term_chars.len() {
+                let anchor_ch: str = ""
+                anchor_ch.push_scalar(term_chars[tj])
+                let anchor = katakana_to_hiragana(anchor_ch)
+                let anchor_cp = std.text.scalar_at(anchor, 0u64)
+                let found: bool = false
+                let idx: u64 = ri
+                let k: u64 = ri
+                while k < norm.len() {
+                    if norm[k] == anchor_cp { idx = k; found = true; break }
+                    k += 1u64
+                }
+                if !found { return .None }
+                if idx <= ri { return .None }
+                let ruby: str = ""
+                for k in ri..idx { ruby.push_scalar(read[k]) }
+                segments.push(RubySegment { base, ruby: .Some(ruby) })
+                ri = idx
+            } else {
+                if ri >= read.len() { return .None }
+                let ruby: str = ""
+                for k in ri..read.len() { ruby.push_scalar(read[k]) }
+                segments.push(RubySegment { base, ruby: .Some(ruby) })
+                ri = read.len()
+            }
+            ti = tj
+        }
+    }
+    if ri != norm.len() { return .None }
+    .Some(segments)
+}
+
+// ---------------------------------------------------------------------------
+// Pre-reform kana orthography (#75, #81)
+// ---------------------------------------------------------------------------
+
+priv fn norm_single_bmp(token: str) -> Option<u32> {
+    let count: u64 = 0u64
+    let only: u32 = 0u32
+    for c: u32 in token.chars() {
+        count += 1u64
+        if count > 1u64 { return .None }
+        only = c
+    }
+    if count != 1u64 || only > 0xFFFFu32 { .None } else { .Some(only) }
+}
+
+priv fn norm_utf16_len(token: str) -> u64 {
+    let n: u64 = 0u64
+    for c: u32 in token.chars() {
+        if c > 0xFFFFu32 { n += 2u64 } else { n += 1u64 }
+    }
+    n
+}
+
+/// Parsed pre-reform kana orthography table: `variant<TAB>canonical` pairs.
+pub struct KanaOrthographyTable {
+    priv canonical_by_variant: std.Map<u32, u32>
+}
+
+pub fn KanaOrthographyTable.empty() -> KanaOrthographyTable {
+    KanaOrthographyTable { canonical_by_variant: std.Map.new<u32, u32>() }
+}
+
+pub fn KanaOrthographyTable.builtin() -> KanaOrthographyTable {
+    let t = KanaOrthographyTable.empty()
+    let pairs: [(u32, u32); 16] = [
+        (12432u32, 12356u32),
+        (12433u32, 12360u32),
+        (12528u32, 12452u32),
+        (12529u32, 12456u32),
+        (12386u32, 12376u32),
+        (12389u32, 12378u32),
+        (12482u32, 12472u32),
+        (12485u32, 12474u32),
+        (12388u32, 12387u32),
+        (12484u32, 12483u32),
+        (12420u32, 12419u32),
+        (12422u32, 12421u32),
+        (12424u32, 12423u32),
+        (12516u32, 12515u32),
+        (12518u32, 12517u32),
+        (12520u32, 12519u32),
+    ]
+    for pair in pairs {
+        if !t.canonical_by_variant.contains(pair.0) {
+            t.canonical_by_variant.insert(pair.0, pair.1)
+        }
+    }
+    t
+}
+
+pub fn KanaOrthographyTable.parse(text: str) -> KanaOrthographyTable {
+    let t = KanaOrthographyTable.empty()
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.len == 0u64 || line.starts_with("#") { continue }
+        let parts: Vec<str> = line.split("\t")
+        if parts.len() != 2u64 { continue }
+        let Some(variant) = norm_single_bmp(parts[0]) else { continue }
+        let Some(canonical) = norm_single_bmp(parts[1]) else { continue }
+        if variant == canonical { continue }
+        if !t.canonical_by_variant.contains(variant) {
+            t.canonical_by_variant.insert(variant, canonical)
+        }
+    }
+    t
+}
+
+pub fn KanaOrthographyTable.entry_count(t: KanaOrthographyTable) -> u64 {
+    t.canonical_by_variant.len()
+}
+
+pub fn KanaOrthographyTable.canonical(t: KanaOrthographyTable, variant: u32) -> u32 {
+    match t.canonical_by_variant.lookup(variant) {
+        .Some(c) => c,
+        .None => variant,
+    }
+}
+
+pub fn KanaOrthographyTable.modernise(t: KanaOrthographyTable, query: str) -> str {
+    if query.len == 0u64 { return "" }
+    let chars: Vec<u32> = []
+    for c: u32 in query.chars() { chars.push(c) }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        let mapped = t.canonical(c)
+        if mapped == c { out.push_scalar(c); i += 1u64; continue }
+        let has_prev = i > 0u64
+        let prev = if has_prev { chars[i - 1u64] } else { 0u32 }
+        let has_next = i + 1u64 < chars.len()
+        let next = if has_next { chars[i + 1u64] } else { 0u32 }
+        out.push_scalar(if norm_orthography_applies(c, has_prev, prev, has_next, next) { mapped } else { c })
+        i += 1u64
+    }
+    out
+}
+
+priv fn norm_contains_scalar(s: str, c: u32) -> bool {
+    std.text.contains(s, std.text.from_scalar(c))
+}
+
+priv fn norm_orthography_applies(variant: u32, has_prev: bool, prev: u32, has_next: bool, next: u32) -> bool {
+    let wagyou: str = "ゐゑヰヱ"
+    let dakugyou: str = "ぢづヂヅ"
+    let sokuon: str = "つツ"
+    let yoon: str = "やゆよヤユヨ"
+    let dakuten_prev: str = "つちツチ"
+    let sokuon_triggers: str = "たちつてとさしすせそぱぴぷぺぽタチツテトサシスセソパピプペポ"
+    let yoon_base: str = "きしちにひみりぎじびぴキシチニヒミリギジビピ"
+    if norm_contains_scalar(wagyou, variant) { return true }
+    if norm_contains_scalar(dakugyou, variant) {
+        return !has_prev || !norm_contains_scalar(dakuten_prev, prev)
+    }
+    if norm_contains_scalar(sokuon, variant) {
+        return has_next && norm_contains_scalar(sokuon_triggers, next)
+    }
+    if norm_contains_scalar(yoon, variant) {
+        return has_prev && norm_contains_scalar(yoon_base, prev)
+    }
+    false
+}
+
+pub fn kana_orthography_modernise(query: str) -> str {
+    KanaOrthographyTable.builtin().modernise(query)
+}
+
+/// Parsed historical kana sound-change table (ハ行転呼, アウ->オウ, エウ->ヨウ).
+pub struct KanaSoundTable {
+    priv ha: std.Map<u32, u32>
+    priv au: std.Map<u32, u32>
+    priv eu: std.Map<u32, str>
+}
+
+pub fn KanaSoundTable.empty() -> KanaSoundTable {
+    KanaSoundTable {
+        ha: std.Map.new<u32, u32>(),
+        au: std.Map.new<u32, u32>(),
+        eu: std.Map.new<u32, str>(),
+    }
+}
+
+pub fn KanaSoundTable.builtin() -> KanaSoundTable {
+    let t = KanaSoundTable.empty()
+    let ha: [(u32, u32); 4] = [
+        (12399u32, 12431u32),
+        (12402u32, 12356u32),
+        (12405u32, 12358u32),
+        (12408u32, 12360u32),
+    ]
+    for pair in ha {
+        if !t.ha.contains(pair.0) { t.ha.insert(pair.0, pair.1) }
+    }
+    let au: [(u32, u32); 14] = [
+        (12363u32, 12371u32),
+        (12364u32, 12372u32),
+        (12373u32, 12381u32),
+        (12374u32, 12382u32),
+        (12383u32, 12392u32),
+        (12384u32, 12393u32),
+        (12394u32, 12398u32),
+        (12399u32, 12411u32),
+        (12400u32, 12412u32),
+        (12401u32, 12413u32),
+        (12419u32, 12423u32),
+        (12420u32, 12424u32),
+        (12425u32, 12429u32),
+        (12431u32, 12362u32),
+    ]
+    for pair in au {
+        if !t.au.contains(pair.0) { t.au.insert(pair.0, pair.1) }
+    }
+    let eu: [(u32, str); 13] = [
+        (12360u32, "よ"),
+        (12369u32, "きょ"),
+        (12370u32, "ぎょ"),
+        (12379u32, "しょ"),
+        (12380u32, "じょ"),
+        (12390u32, "ちょ"),
+        (12391u32, "じょ"),
+        (12397u32, "にょ"),
+        (12408u32, "ひょ"),
+        (12409u32, "びょ"),
+        (12410u32, "ぴょ"),
+        (12417u32, "みょ"),
+        (12428u32, "りょ"),
+    ]
+    for pair in eu {
+        if !t.eu.contains(pair.0) { t.eu.insert(pair.0, pair.1.clone()) }
+    }
+    t
+}
+
+pub fn KanaSoundTable.parse(text: str) -> KanaSoundTable {
+    let t = KanaSoundTable.empty()
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.len == 0u64 || line.starts_with("#") { continue }
+        let parts: Vec<str> = line.split("\t")
+        if parts.len() != 3u64 { continue }
+        let Some(variant) = norm_single_bmp(parts[0]) else { continue }
+        let modern = parts[1]
+        if modern.len == 0u64 { continue }
+        if modern == std.text.from_scalar(variant) { continue }
+        let row = parts[2]
+        if row == "ha" {
+            let Some(c) = norm_single_bmp(modern) else { continue }
+            if !t.ha.contains(variant) { t.ha.insert(variant, c) }
+        } else if row == "au" {
+            let Some(c) = norm_single_bmp(modern) else { continue }
+            if !t.au.contains(variant) { t.au.insert(variant, c) }
+        } else if row == "eu" {
+            let n = norm_utf16_len(modern)
+            if n >= 1u64 && n <= 2u64 {
+                if !t.eu.contains(variant) { t.eu.insert(variant, modern.clone()) }
+            }
+        }
+    }
+    t
+}
+
+pub fn KanaSoundTable.entry_count(t: KanaSoundTable) -> u64 {
+    t.ha.len() + t.au.len() + t.eu.len()
+}
+
+pub fn KanaSoundTable.ha(t: KanaSoundTable, variant: u32) -> Option<u32> {
+    t.ha.lookup(variant)
+}
+
+pub fn KanaSoundTable.au(t: KanaSoundTable, variant: u32) -> Option<u32> {
+    t.au.lookup(variant)
+}
+
+pub fn KanaSoundTable.eu(t: KanaSoundTable, variant: u32) -> Option<str> {
+    t.eu.get_cloned(variant)
+}
+
+pub fn KanaSoundTable.modernise(t: KanaSoundTable, query: str) -> str {
+    if query.len == 0u64 { return "" }
+    t.vowel_changes(t.ha_gyouten(query))
+}
+
+priv fn KanaSoundTable.ha_gyouten(t: KanaSoundTable, query: str) -> str {
+    let chars: Vec<u32> = []
+    for c: u32 in query.chars() { chars.push(c) }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        match t.ha(c) {
+            .None => { out.push_scalar(c); i += 1u64; continue },
+            .Some(mapped) => {
+                let has_prev = i > 0u64
+                let prev = if has_prev { chars[i - 1u64] } else { 0u32 }
+                let has_next = i + 1u64 < chars.len()
+                let next = if has_next { chars[i + 1u64] } else { 0u32 }
+                out.push_scalar(if norm_ha_gyouten_applies(c, has_prev, prev, has_next, next) { mapped } else { c })
+                i += 1u64
+            },
+        }
+    }
+    out
+}
+
+priv fn KanaSoundTable.vowel_changes(t: KanaSoundTable, query: str) -> str {
+    let chars: Vec<u32> = []
+    for c: u32 in query.chars() { chars.push(c) }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        let has_next = i + 1u64 < chars.len()
+        let next = if has_next { chars[i + 1u64] } else { 0u32 }
+        if next == 0x3046u32 {
+            match t.au(c) {
+                .Some(mapped) => {
+                    out.push_scalar(mapped)
+                    out.push_scalar(0x3046u32)
+                    i += 2u64
+                    continue
+                },
+                .None => (),
+            }
+            match t.eu(c) {
+                .Some(mapped) => {
+                    out.push(mapped)
+                    out.push_scalar(0x3046u32)
+                    i += 2u64
+                    continue
+                },
+                .None => (),
+            }
+        }
+        out.push_scalar(c)
+        i += 1u64
+    }
+    out
+}
+
+priv fn norm_is_kana_char(c: u32) -> bool {
+    (c >= 0x3041u32 && c <= 0x3096u32) || (c >= 0x30A1u32 && c <= 0x30F6u32)
+}
+
+priv fn norm_ha_gyouten_applies(variant: u32, has_prev: bool, prev: u32, has_next: bool, next: u32) -> bool {
+    let particles: str = "はがのにをともやかぞなよねだでどばへこそしかまでより"
+    let hi_suffix: str = "てつな"
+    let he_suffix: str = "したてばどきけるれりま"
+    let ha_suffix: str = "ずぬむば"
+    if variant == 0x3075u32 {
+        return has_prev && prev != 0x3046u32
+            && (!has_next || !norm_is_kana_char(next) || norm_contains_scalar(particles, next))
+    }
+    if variant == 0x3072u32 { return has_next && norm_contains_scalar(hi_suffix, next) }
+    if variant == 0x3078u32 { return has_next && norm_contains_scalar(he_suffix, next) }
+    if variant == 0x306Fu32 { return has_prev && has_next && norm_contains_scalar(ha_suffix, next) }
+    false
+}
+
+pub fn kana_sound_changes_modernise(query: str) -> str {
+    KanaSoundTable.builtin().modernise(query)
+}
