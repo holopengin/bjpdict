@@ -30,6 +30,7 @@ pub enum GamepadAction {
 
 /// A Jitendex/Yomitan example box: JMdict-shaped Japanese/English pair, parts,
 /// or generic structured content.
+@derive(std.Eq)
 pub struct ExampleNode {
     pub japanese: Option<str>
     pub english: Option<str>
@@ -37,6 +38,7 @@ pub struct ExampleNode {
     pub parts: Vec<Vec<DefinitionNode>>
 }
 
+@derive(std.Eq)
 pub enum DefinitionNode {
     Text(str)
     Ruby { term: str, reading: str }

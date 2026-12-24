@@ -99,11 +99,16 @@ fixture tests using `std.sys.SystemFs`):
   normalization, `normalize`, vertical punctuation, furigana alignment,
   pre-reform orthography and historical sound-change tables (parsed and
   builtin) with asset drift and parity tests.
+- `definition_format.blood`: structured-content walker (text normalization,
+  inline separators, ruby/form/tag/example/table/list/boxed-group/citation
+  nodes, deinflection-pair skipping, fail-open fallbacks), glossary sense-group
+  splitter, redirect target extraction with percent decoding, plain-text walker
+  and flat JSON boundary; Jitendex fixture parity tests.
 - `glyph.blood` + `LineResult` model: glyph paint/text/fit sizing, padded
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
-- Tests now 115 workspace tests (core 103, data 9, other package skeletons 3).
+- Tests now 125 workspace tests (core 113, data 9, other package skeletons 3).
 
 Data module in `packages/data`:
 

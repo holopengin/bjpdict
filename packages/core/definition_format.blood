@@ -1,0 +1,1054 @@
+/// Ungated Yomitan/Jitendex definition formatting ported from
+/// `jpdict-core/src/definition_format.rs`.
+///
+/// Owns the structured-content walker, sense-group glossary splitter, redirect
+/// extractor, plain-text walker and JSON projection. Pure data in, data out.
+namespace jp.core
+
+// ---------------------------------------------------------------------------
+// Structured-content walker
+// ---------------------------------------------------------------------------
+
+priv fn df_opt_str_eq(v: Option<str>, want: str) -> bool {
+    match v {
+        .Some(s) => s == want,
+        .None => false,
+    }
+}
+
+priv fn df_field_str(data: std.json.Value, key: str) -> Option<str> {
+    match data.get_view(key) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn df_field_is(data: std.json.Value, key: str, want: str) -> bool {
+    df_opt_str_eq(df_field_str(data, key), want)
+}
+
+priv fn df_get_attr(data: std.json.Value, key: str) -> Option<str> {
+    match data.get_view("data") {
+        .Some(d) => match d.get_view(key) {
+            .Some(v) => return v.as_str(),
+            .None => (),
+        },
+        .None => (),
+    }
+    let pref = "data-${key}"
+    match data.get_view(pref) {
+        .Some(v) => return v.as_str(),
+        .None => (),
+    }
+    match data.get_view(key) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn df_content_class(data: std.json.Value) -> Option<str> {
+    match data.get_view("data") {
+        .Some(d) => match d.get_view("content") {
+            .Some(v) => v.as_str(),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn df_content_of(data: std.json.Value) -> Option<view std.json.Value> {
+    match data.get_view("content") {
+        .Some(v) => .Some(v),
+        .None => data.get_view("list"),
+    }
+}
+
+priv fn df_value_to_json(v: std.json.Value) -> str {
+    std.json.encode(v)
+}
+
+priv fn df_is_citation(data: std.json.Value) -> bool {
+    df_opt_str_eq(df_content_class(data), "attribution")
+}
+
+priv fn df_is_example(data: std.json.Value) -> bool {
+    let sc_content = df_get_attr(data, "content")
+    let sc_class = df_get_attr(data, "class")
+    let typ = df_field_str(data, "type")
+    let has_japanese = match data.get_view("japanese") {
+        .Some(_) => true,
+        .None => false,
+    }
+    df_opt_str_eq(typ, "sentence")
+        || df_opt_str_eq(df_field_str(data, "type"), "example")
+        || has_japanese
+        || df_opt_str_eq(sc_content, "example-sentence")
+        || df_opt_str_eq(sc_content, "examples")
+        || match sc_class {
+            .Some(c) => c.contains("example"),
+            .None => false,
+        }
+}
+
+priv fn df_form_marker(cls: Option<str>) -> Option<str> {
+    match cls {
+        .Some(c) => {
+            if c == "form-valid" { .Some("◇") }
+            else if c == "form-rare" { .Some("▽") }
+            else if c == "form-pri" { .Some("★") }
+            else if c == "form-irr" { .Some("✕") }
+            else if c == "form-out" { .Some("古") }
+            else if c == "form-old" { .Some("旧") }
+            else { .None }
+        }
+        .None => .None,
+    }
+}
+
+priv fn df_is_inline_list_content(sc_content: Option<str>) -> bool {
+    match sc_content {
+        .Some(c) => c == "glossary" || c == "infoGlossary" || c == "sourceLanguages"
+            || c == "info-gloss" || c == "sense-note",
+        .None => false,
+    }
+}
+
+priv fn df_is_boxed_class(sc_content: Option<str>) -> bool {
+    match sc_content {
+        .Some(c) => c == "xref" || c == "antonym" || c == "related"
+            || c == "sense-note" || c == "info-gloss" || c == "lang-source",
+        .None => false,
+    }
+}
+
+priv fn df_is_block_class(cls: str) -> bool {
+    cls == "sense-groups" || cls == "sense-group" || cls == "sense"
+        || cls == "forms" || cls == "extra-info"
+        || cls == "example-sentence" || cls == "xref" || cls == "antonym" || cls == "related"
+        || cls == "sense-note" || cls == "info-gloss" || cls == "lang-source"
+        || cls == "attribution" || cls == "graphic"
+}
+
+priv fn df_is_deinflection_pair(value: std.json.Value) -> bool {
+    match value {
+        .List { items } => {
+            if items.len() != 2u64 { return false }
+            if !items.get(0u64).is_str() { return false }
+            match items.get(1u64) {
+                .List { items: rules } => {
+                    let i: u64 = 0u64
+                    while i < rules.len() {
+                        if !rules.get(i).is_str() { return false }
+                        i += 1u64
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+priv fn df_is_inline_node(node: DefinitionNode) -> bool {
+    match node {
+        .Text(_) | .Ruby { .. } | .Tag { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn df_node_is_ruby(node: DefinitionNode) -> bool {
+    match node {
+        .Ruby { .. } => true,
+        _ => false,
+    }
+}
+
+pub fn is_block(data: std.json.Value) -> bool {
+    match data {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                if is_block(items.get(i)) { return true }
+                i += 1u64
+            }
+            false
+        }
+        .Object { .. } => {
+            if df_is_example(data) { return true }
+            if df_field_is(data, "tag", "table") { return true }
+            let is_ul = df_field_is(data, "tag", "ul")
+            let is_ol = df_field_is(data, "tag", "ol")
+            let sc_content = df_get_attr(data, "content")
+            if is_ul || is_ol {
+                return !df_is_inline_list_content(sc_content)
+            }
+            match sc_content {
+                .Some(cls) => if df_is_block_class(cls) { return true },
+                .None => (),
+            }
+            match df_content_of(data) {
+                .Some(c) => is_block(c),
+                .None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+priv fn df_append_nodes(mut dst: Vec<DefinitionNode>, move src: Vec<DefinitionNode>) {
+    for n in move src { dst.push(n) }
+}
+
+pub fn parse_definition(data: std.json.Value, separator: str) -> Vec<DefinitionNode> {
+    let nodes: Vec<DefinitionNode> = []
+    df_parse_definition_into(data, separator, mut nodes)
+    nodes
+}
+
+priv fn df_parse_array(items: [std.json.Value], separator: str, mut nodes: Vec<DefinitionNode>) {
+    for item in items {
+        if df_is_deinflection_pair(item) { continue }
+        let item_nodes: Vec<DefinitionNode> = []
+        df_parse_definition_into(item, separator, mut item_nodes)
+        if item_nodes.len() == 0u64 { continue }
+        if nodes.len() > 0u64 && separator.len > 0u64 && !is_block(item) {
+            let n = nodes.len()
+            let last_is_inline = df_is_inline_node(nodes[n - 1u64])
+            let first_is_inline = df_is_inline_node(item_nodes[0u64])
+            if last_is_inline && first_is_inline {
+                let glue = if df_node_is_ruby(nodes[n - 1u64]) || df_node_is_ruby(item_nodes[0u64]) {
+                    ""
+                } else {
+                    separator.clone()
+                }
+                if glue.len > 0u64 {
+                    let last_idx = nodes.len() - 1u64
+                    let appended: Option<str> = match nodes[last_idx] {
+                        .Text(t) => .Some("${t}${glue}"),
+                        _ => .None,
+                    }
+                    match appended {
+                        .Some(s) => { nodes[last_idx] = DefinitionNode.Text(s) },
+                        .None => nodes.push(DefinitionNode.Text(glue)),
+                    }
+                }
+            }
+        }
+        for n in move item_nodes { nodes.push(n) }
+    }
+}
+
+priv fn df_join_whitespace(s: str) -> str {
+    std.text.join(std.text.split_whitespace(s), " ")
+}
+
+priv fn df_citation_walk(node: std.json.Value, mut parts: str) {
+    match node {
+        .Str { value } => parts.push(value),
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                df_citation_walk(items.get(i), mut parts)
+                i += 1u64
+            }
+        }
+        .Object { .. } => match node.get_view("content") {
+            .Some(c) => df_citation_walk(c, mut parts),
+            .None => (),
+        },
+        _ => (),
+    }
+}
+
+priv fn df_example_parts(content: std.json.Value) -> Option<Vec<Vec<DefinitionNode>>> {
+    match content {
+        .List { items } => {
+            let parts: Vec<Vec<DefinitionNode>> = []
+            let i: u64 = 0u64
+            while i < items.len() {
+                let child = items.get(i)
+                if child.is_object() {
+                    let attr = df_get_attr(child, "content")
+                    if df_opt_str_eq(attr, "example-sentence-a") || df_opt_str_eq(attr, "example-sentence-b") {
+                        match child.get_view("content") {
+                            .Some(c) => parts.push(parse_definition(c, "")),
+                            .None => parts.push(parse_definition(child, "")),
+                        }
+                    }
+                }
+                i += 1u64
+            }
+            if parts.len() == 0u64 { .None } else { .Some(parts) }
+        }
+        _ => .None,
+    }
+}
+
+priv fn df_tag_text(data: std.json.Value) -> str {
+    match df_content_of(data) {
+        .Some(c) => match c.as_str() {
+            .Some(s) => s,
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn df_table_row_cells(
+    target: std.json.Value,
+    separator: str,
+    mut cells: Vec<Vec<DefinitionNode>>,
+) {
+    match target {
+        .List { items } => {
+            let ci: u64 = 0u64
+            while ci < items.len() {
+                cells.push(parse_definition(items.get(ci), separator))
+                ci += 1u64
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn df_parse_definition_into(
+    data: std.json.Value,
+    separator: str,
+    mut nodes: Vec<DefinitionNode>,
+) {
+    match data {
+        .Str { value } => {
+            let replaced = std.text.replace(value, "\r\n", " ")
+            replaced = std.text.replace(replaced, "\n", " ")
+            replaced = std.text.replace(replaced, "\r", " ")
+            replaced = std.text.replace(replaced, ";", "; ")
+            replaced = std.text.replace(replaced, ";  ", "; ")
+            let trimmed = df_join_whitespace(replaced)
+            if trimmed.len > 0u64 { nodes.push(DefinitionNode.Text(trimmed)) }
+        }
+        .List { items } => df_parse_array(items.view_of(), separator, mut nodes),
+        .Object { .. } => {
+            let sc_content = df_get_attr(data, "content")
+            let sc_class = df_get_attr(data, "class")
+            if df_is_citation(data) {
+                let parts: str = ""
+                match df_content_of(data) {
+                    .Some(c) => df_citation_walk(c, mut parts),
+                    .None => (),
+                }
+                nodes.push(DefinitionNode.Citation(df_join_whitespace(parts)))
+            } else if df_is_example(data) {
+                let jp_field = df_field_str(data, "japanese")
+                let content_jp: Option<str> = match df_content_of(data) {
+                    .Some(c) => c.as_str(),
+                    .None => Option<str>.None,
+                }
+                let jp: Option<str> = match jp_field {
+                    .Some(s) => .Some(s),
+                    .None => content_jp,
+                }
+                let en = df_field_str(data, "english")
+                if jp is .Some(_) {
+                    nodes.push(DefinitionNode.Example(ExampleNode {
+                        japanese: jp,
+                        english: en,
+                        content: [],
+                        parts: [],
+                    }))
+                } else {
+                    let parts: Option<Vec<Vec<DefinitionNode>>> = match df_content_of(data) {
+                        .Some(c) => df_example_parts(c),
+                        .None => .None,
+                    }
+                    if parts is .Some(_) {
+                        nodes.push(DefinitionNode.Example(ExampleNode {
+                            japanese: .None,
+                            english: en,
+                            content: [],
+                            parts: match parts {
+                                .Some(p) => p,
+                                .None => [],
+                            },
+                        }))
+                    } else {
+                        let content_nodes = match df_content_of(data) {
+                            .Some(c) => parse_definition(c, "\n"),
+                            .None => [],
+                        }
+                        nodes.push(DefinitionNode.Example(ExampleNode {
+                            japanese: .None,
+                            english: en,
+                            content: content_nodes,
+                            parts: [],
+                        }))
+                    }
+                }
+            } else if df_form_marker(sc_class) is .Some(_) {
+                let glyph = match df_form_marker(sc_class) {
+                    .Some(g) => g,
+                    .None => "",
+                }
+                nodes.push(DefinitionNode.Text(glyph))
+            } else if df_opt_str_eq(sc_class, "tag") {
+                nodes.push(DefinitionNode.Tag { text: df_tag_text(data) })
+            } else if df_field_is(data, "tag", "span")
+                && match sc_content {
+                    .Some(c) => c.ends_with("-info"),
+                    .None => false,
+                }
+            {
+                let text: str = match df_content_of(data) {
+                    .Some(c) => match c.as_str() {
+                        .Some(s) => s,
+                        .None => df_value_to_json(c),
+                    },
+                    .None => "",
+                }
+                nodes.push(DefinitionNode.Tag { text })
+            } else if df_field_is(data, "tag", "ruby") {
+                match df_content_of(data) {
+                    .Some(c) => match c {
+                        .List { items } => {
+                            if items.len() >= 2u64 {
+                                let term = match items.get(0u64).as_str() {
+                                    .Some(s) => s,
+                                    .None => df_value_to_json(items.get(0u64)),
+                                }
+                                let reading = match items.get(1u64).get_view("content") {
+                                    .Some(inner) => match inner.as_str() {
+                                        .Some(s) => s,
+                                        .None => "",
+                                    },
+                                    .None => "",
+                                }
+                                nodes.push(DefinitionNode.Ruby { term, reading })
+                            } else {
+                                df_parse_definition_into(c, separator, mut nodes)
+                            }
+                        }
+                        _ => df_parse_definition_into(c, separator, mut nodes),
+                    },
+                    .None => (),
+                }
+            } else if df_field_is(data, "tag", "table") {
+                let rows: Vec<Vec<Vec<DefinitionNode>>> = []
+                match df_content_of(data) {
+                    .Some(content) => match content {
+                        .List { items } => {
+                            let r: u64 = 0u64
+                            while r < items.len() {
+                                let row = items.get(r)
+                                let cells: Vec<Vec<DefinitionNode>> = []
+                                match row.get_view("content") {
+                                    .Some(c) => df_table_row_cells(c, separator, mut cells),
+                                    .None => df_table_row_cells(row, separator, mut cells),
+                                }
+                                rows.push(cells)
+                                r += 1u64
+                            }
+                        }
+                        _ => (),
+                    },
+                    .None => (),
+                }
+                if rows.len() > 0u64 {
+                    nodes.push(DefinitionNode.Table { rows })
+                } else {
+                    match df_content_of(data) {
+                        .Some(c) => df_parse_definition_into(c, separator, mut nodes),
+                        .None => (),
+                    }
+                }
+            } else if df_field_is(data, "tag", "ul") || df_field_is(data, "tag", "ol") {
+                if df_is_inline_list_content(sc_content) {
+                    match df_content_of(data) {
+                        .Some(c) => df_parse_definition_into(c, separator, mut nodes),
+                        .None => (),
+                    }
+                } else {
+                    let list_items: Vec<Vec<DefinitionNode>> = []
+                    match df_content_of(data) {
+                        .Some(c) => match c {
+                            .List { items } => {
+                                let i: u64 = 0u64
+                                while i < items.len() {
+                                    list_items.push(parse_definition(items.get(i), separator))
+                                    i += 1u64
+                                }
+                            }
+                            _ => (),
+                        },
+                        .None => (),
+                    }
+                    if list_items.len() > 0u64 {
+                        nodes.push(DefinitionNode.ListBlock {
+                            items: list_items,
+                            list_type: sc_content,
+                        })
+                    } else {
+                        match df_content_of(data) {
+                            .Some(c) => df_parse_definition_into(c, separator, mut nodes),
+                            .None => (),
+                        }
+                    }
+                }
+            } else if df_is_boxed_class(sc_content) {
+                let inner: Vec<DefinitionNode> = match df_content_of(data) {
+                    .Some(c) => parse_definition(c, separator),
+                    .None => [],
+                }
+                if inner.len() > 0u64 {
+                    nodes.push(DefinitionNode.Group { nodes: inner, is_inline: false })
+                }
+            } else {
+                match df_content_of(data) {
+                    .Some(c) => df_parse_definition_into(c, separator, mut nodes),
+                    .None => (),
+                }
+            }
+        }
+        _ => (),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Glossary sense-group splitter
+// ---------------------------------------------------------------------------
+
+pub struct ParsedSenseGroup {
+    pub header: Vec<DefinitionNode>
+    pub senses: Vec<Vec<DefinitionNode>>
+    pub trailing: Vec<DefinitionNode>
+}
+
+pub struct ParsedGlossary {
+    pub structured: bool
+    pub groups: Vec<ParsedSenseGroup>
+    pub plain: Vec<DefinitionNode>
+    pub trailing: Vec<DefinitionNode>
+}
+
+priv fn df_glossary_walk(
+    node: std.json.Value,
+    mut groups: Vec<ParsedSenseGroup>,
+    mut trailing: Vec<DefinitionNode>,
+) {
+    if df_is_deinflection_pair(node) { return }
+    match node {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                df_glossary_walk(items.get(i), mut groups, mut trailing)
+                i += 1u64
+            }
+        }
+        .Object { .. } => match df_content_class(node) {
+            .Some("sense-group") => groups.push(df_split_sense_group(node)),
+            .Some("sense") => groups.push(ParsedSenseGroup {
+                header: [],
+                senses: [parse_definition(node, ", ")],
+                trailing: [],
+            }),
+            .Some("forms") | .Some("attribution") => {
+                df_append_nodes(mut trailing, move parse_definition(node, ", "));
+            }
+            _ => match node.get_view("content") {
+                .Some(c) => df_glossary_walk(c, mut groups, mut trailing),
+                .None => (),
+            },
+        },
+        _ => (),
+    }
+}
+
+priv fn df_split_sense_walk(
+    node: std.json.Value,
+    mut header: Vec<DefinitionNode>,
+    mut senses: Vec<Vec<DefinitionNode>>,
+    mut trailing: Vec<DefinitionNode>,
+) {
+    match node {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                df_split_sense_walk(items.get(i), mut header, mut senses, mut trailing)
+                i += 1u64
+            }
+        }
+        .Object { .. } => match df_content_class(node) {
+            .Some(cls) => {
+                if cls == "sense" {
+                    senses.push(parse_definition(node, ", "))
+                } else if cls == "forms" || cls == "attribution" {
+                    df_append_nodes(mut trailing, move parse_definition(node, ", "));
+                } else {
+                    df_append_nodes(mut header, move parse_definition(node, ", "));
+                }
+            }
+            .None => {
+                let walked = false
+                match node.get_view("content") {
+                    .Some(c) => {
+                        if c.is_array() || c.is_object() {
+                            df_split_sense_walk(c, mut header, mut senses, mut trailing);
+                            walked = true
+                        }
+                    }
+                    .None => (),
+                }
+                if !walked {
+                    df_append_nodes(mut header, move parse_definition(node, ", "));
+                }
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn df_split_sense_group(sense_group: std.json.Value) -> ParsedSenseGroup {
+    let header: Vec<DefinitionNode> = []
+    let senses: Vec<Vec<DefinitionNode>> = []
+    let trailing: Vec<DefinitionNode> = []
+    match sense_group.get_view("content") {
+        .Some(c) => df_split_sense_walk(c, mut header, mut senses, mut trailing),
+        .None => (),
+    }
+    if senses.len() == 0u64 {
+        senses.push(parse_definition(sense_group, ", "))
+    }
+    ParsedSenseGroup { header, senses, trailing }
+}
+
+pub fn parse_glossary(data: [std.json.Value]) -> ParsedGlossary {
+    let groups: Vec<ParsedSenseGroup> = []
+    let trailing: Vec<DefinitionNode> = []
+    for item in data {
+        df_glossary_walk(item, mut groups, mut trailing)
+    }
+    if groups.len() == 0u64 {
+        let plain: Vec<DefinitionNode> = []
+        df_parse_array(data, ", ", mut plain)
+        ParsedGlossary { structured: false, groups: [], plain, trailing: [] }
+    } else {
+        ParsedGlossary { structured: true, groups, plain: [], trailing }
+    }
+}
+
+pub fn parse_glossary_value(root: std.json.Value) -> ParsedGlossary {
+    let groups: Vec<ParsedSenseGroup> = []
+    let trailing: Vec<DefinitionNode> = []
+    let is_list = match root {
+        .List { .. } => true,
+        _ => false,
+    }
+    match root {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                df_glossary_walk(items.get(i), mut groups, mut trailing)
+                i += 1u64
+            }
+        }
+        _ => df_glossary_walk(root, mut groups, mut trailing),
+    }
+    if groups.len() == 0u64 {
+        let plain: Vec<DefinitionNode> = if is_list {
+            match root {
+                .List { items } => {
+                    let out: Vec<DefinitionNode> = []
+                    df_parse_array(items.view_of(), ", ", mut out)
+                    out
+                }
+                _ => [],
+            }
+        } else {
+            parse_definition(root, ", ")
+        }
+        ParsedGlossary { structured: false, groups: [], plain, trailing: [] }
+    } else {
+        ParsedGlossary { structured: true, groups, plain: [], trailing }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Redirects
+// ---------------------------------------------------------------------------
+
+priv fn df_hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { .Some(b - 48u8) }
+    else if b >= 65u8 && b <= 70u8 { .Some(b - 55u8) }
+    else if b >= 97u8 && b <= 102u8 { .Some(b - 87u8) }
+    else { .None }
+}
+
+priv fn df_hex_pair(a: u8, b: u8) -> Option<u8> {
+    match df_hex_val(a) {
+        .Some(hi) => match df_hex_val(b) {
+            .Some(lo) => .Some(hi * 16u8 + lo),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn percent_decode(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len {
+        if s.byte(i) == 37u8 && i + 3u64 <= s.len {
+            match df_hex_pair(s.byte(i + 1u64), s.byte(i + 2u64)) {
+                .Some(byte) => {
+                    out.push(byte)
+                    i += 3u64
+                    continue
+                }
+                .None => (),
+            }
+        }
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn df_redirect_visit(
+    node: std.json.Value,
+    mut targets: Vec<str>,
+    mut has_definitional: bool,
+) {
+    match node {
+        .Object { values, .. } => {
+            if df_field_is(node, "tag", "a") {
+                let href = match df_field_str(node, "href") {
+                    .Some(s) => s,
+                    .None => "",
+                };
+                let parts = std.text.split(href, "?query=")
+                if parts.len() >= 2u64 {
+                    let rest = parts[1u64]
+                    let amp = std.text.split(rest, "&")
+                    let raw = if amp.len() > 0u64 { amp[0u64] } else { "" }
+                    if raw.len > 0u64 {
+                        let target = percent_decode(raw)
+                        if std.text.trim(target).len > 0u64 {
+                            targets.push(target)
+                        }
+                    }
+                }
+            }
+            match df_content_class(node) {
+                .Some(dc) => if dc != "references" && dc != "refGlosses" && dc != "redirect-glossary" {
+                    has_definitional = true
+                },
+                .None => (),
+            }
+            let i: u64 = 0u64
+            while i < values.len() {
+                df_redirect_visit(values.get(i), mut targets, mut has_definitional)
+                i += 1u64
+            }
+        }
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                df_redirect_visit(items.get(i), mut targets, mut has_definitional)
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+}
+
+pub fn extract_redirect_targets(definitions_json: str, max_targets: u64) -> Vec<str> {
+    let root: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(definitions_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let Some(value) = root else { return [] }
+    let targets: Vec<str> = []
+    let has_definitional: bool = false
+    df_redirect_visit(value, mut targets, mut has_definitional)
+    if has_definitional { return [] }
+    targets.dedup()
+    if targets.len() > max_targets { targets.truncate(max_targets) }
+    targets
+}
+
+// ---------------------------------------------------------------------------
+// Plain-text walker
+// ---------------------------------------------------------------------------
+
+priv fn df_is_non_text_key(k: str) -> bool {
+    k == "data" || k == "href" || k == "style" || k == "path" || k == "title"
+        || k == "tag" || k == "type" || k == "lang" || k == "class" || k == "code" || k == "id"
+}
+
+priv fn df_render_plain(el: std.json.Value) -> Option<str> {
+    match el {
+        .Null => .None,
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        .List { items } => {
+            let parts: Vec<str> = []
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item = items.get(i)
+                if !df_is_deinflection_pair(item) {
+                    match df_render_plain(item) {
+                        .Some(s) => if std.text.trim(s).len > 0u64 { parts.push(s) },
+                        .None => (),
+                    }
+                }
+                i += 1u64
+            }
+            let joined = std.text.join(parts, ", ")
+            if std.text.trim(joined).len == 0u64 { .None } else { .Some(joined) }
+        }
+        .Object { keys, values } => {
+            match el.get_view("content") {
+                .Some(c) => return df_render_plain(c),
+                .None => (),
+            }
+            match el.get_view("list") {
+                .Some(c) => return df_render_plain(c),
+                .None => (),
+            }
+            match el.get_view("glossary") {
+                .Some(c) => return df_render_plain(c),
+                .None => (),
+            }
+            let parts: Vec<str> = []
+            let n = std.num.min(keys.len(), values.len())
+            let i: u64 = 0u64
+            while i < n {
+                let k = keys[i]
+                if !df_is_non_text_key(k) {
+                    match df_render_plain(values[i]) {
+                        .Some(s) => if std.text.trim(s).len > 0u64 { parts.push(s) },
+                        .None => (),
+                    }
+                }
+                i += 1u64
+            }
+            let joined = std.text.join(parts, ", ")
+            if std.text.trim(joined).len == 0u64 { .None } else { .Some(joined) }
+        }
+    }
+}
+
+pub fn plain_text(definitions_json: str) -> str {
+    let root: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(definitions_json)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let Some(value) = root else { return definitions_json.clone() }
+    match value {
+        .List { items } => {
+            let lines: Vec<str> = []
+            let i: u64 = 0u64
+            while i < items.len() {
+                match df_render_plain(items.get(i)) {
+                    .Some(s) => if std.text.trim(s).len > 0u64 { lines.push(s) },
+                    .None => (),
+                }
+                i += 1u64
+            }
+            std.text.join(lines, "\n")
+        }
+        _ => match df_render_plain(value) {
+            .Some(s) => s,
+            .None => "",
+        },
+    }
+}
+
+pub fn plain_all_text(rows: [str]) -> str {
+    let seen: std.Map<str, u8> = std.Map.new<str, u8>()
+    let out: Vec<str> = []
+    for r in rows {
+        let text = plain_text(r)
+        for line in std.text.lines(text) {
+            if std.text.trim(line).len == 0u64 { continue }
+            if !seen.contains_str(line) {
+                seen.insert(line.clone(), 1u8)
+                out.push(line.clone())
+            }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+// ---------------------------------------------------------------------------
+// JSON boundary (flat DefinitionNode mirror)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct DefinitionNodeJson {
+    pub kind: str
+    @std.Json(omit_empty: true) pub text: Option<str>
+    @std.Json(omit_empty: true) pub term: Option<str>
+    @std.Json(omit_empty: true) pub reading: Option<str>
+    @std.Json(omit_empty: true) pub japanese: Option<str>
+    @std.Json(omit_empty: true) pub english: Option<str>
+    @std.Json(omit_empty: true) pub content: Option<Vec<DefinitionNodeJson>>
+    @std.Json(omit_empty: true) pub parts: Option<Vec<Vec<DefinitionNodeJson>>>
+    @std.Json(omit_empty: true) pub items: Option<Vec<Vec<DefinitionNodeJson>>>
+    @std.Json(omit_empty: true) pub rows: Option<Vec<Vec<Vec<DefinitionNodeJson>>>>
+    @std.Json(omit_empty: true) pub nodes: Option<Vec<DefinitionNodeJson>>
+    @std.Json(omit_empty: true) pub list_type: Option<str>
+    pub is_inline: bool
+}
+
+@derive(std.Json)
+pub struct ParsedSenseGroupJson {
+    pub header: Vec<DefinitionNodeJson>
+    pub senses: Vec<Vec<DefinitionNodeJson>>
+    pub trailing: Vec<DefinitionNodeJson>
+}
+
+@derive(std.Json)
+pub struct ParsedGlossaryJson {
+    pub structured: bool
+    pub groups: Vec<ParsedSenseGroupJson>
+    pub plain: Vec<DefinitionNodeJson>
+    pub trailing: Vec<DefinitionNodeJson>
+}
+
+priv fn df_node_base(move kind: str) -> DefinitionNodeJson {
+    DefinitionNodeJson {
+        kind,
+        text: .None,
+        term: .None,
+        reading: .None,
+        japanese: .None,
+        english: .None,
+        content: .None,
+        parts: .None,
+        items: .None,
+        rows: .None,
+        nodes: .None,
+        list_type: .None,
+        is_inline: false,
+    }
+}
+
+priv fn df_nodes_to_json(nodes: [DefinitionNode]) -> Vec<DefinitionNodeJson> {
+    let out: Vec<DefinitionNodeJson> = []
+    let i: u64 = 0u64
+    while i < nodes.len() {
+        out.push(df_node_to_json(nodes[i]))
+        i += 1u64
+    }
+    out
+}
+
+priv fn df_node_lists_to_json(groups: [Vec<DefinitionNode>]) -> Vec<Vec<DefinitionNodeJson>> {
+    let out: Vec<Vec<DefinitionNodeJson>> = []
+    let i: u64 = 0u64
+    while i < groups.len() {
+        out.push(df_nodes_to_json(groups[i].view_of()))
+        i += 1u64
+    }
+    out
+}
+
+priv fn df_node_to_json(node: DefinitionNode) -> DefinitionNodeJson {
+    match node {
+        .Text(text) => {
+            let out = df_node_base("text")
+            out.text = .Some(text.clone())
+            out
+        }
+        .Ruby { term, reading } => {
+            let out = df_node_base("ruby")
+            out.term = .Some(term.clone())
+            out.reading = .Some(reading.clone())
+            out
+        }
+        .Tag { text } => {
+            let out = df_node_base("tag")
+            out.text = .Some(text.clone())
+            out
+        }
+        .Citation(text) => {
+            let out = df_node_base("citation")
+            out.text = .Some(text.clone())
+            out
+        }
+        .Example(ex) => {
+            let out = df_node_base("example")
+            out.japanese = ex.japanese.clone()
+            out.english = ex.english.clone()
+            let has_pair = ex.japanese is .Some(_) || ex.english is .Some(_)
+            if has_pair {
+                ()
+            } else if ex.parts.len() > 0u64 {
+                out.parts = .Some(df_node_lists_to_json(ex.parts.view_of()))
+            } else {
+                out.content = .Some(df_nodes_to_json(ex.content.view_of()))
+            }
+            out
+        }
+        .ListBlock { items, list_type } => {
+            let out = df_node_base("list")
+            out.items = .Some(df_node_lists_to_json(items.view_of()))
+            out.list_type = list_type.clone()
+            out
+        }
+        .Table { rows } => {
+            let out = df_node_base("table")
+            let rows_json: Vec<Vec<Vec<DefinitionNodeJson>>> = []
+            let r: u64 = 0u64
+            while r < rows.len() {
+                rows_json.push(df_node_lists_to_json(rows[r].view_of()))
+                r += 1u64
+            }
+            out.rows = .Some(rows_json)
+            out
+        }
+        .Group { nodes, is_inline } => {
+            let out = df_node_base("group")
+            out.nodes = .Some(df_nodes_to_json(nodes.view_of()))
+            out.is_inline = is_inline
+            out
+        }
+    }
+}
+
+pub fn parse_to_json(glossary_json: str, separator: str) -> str {
+    let value: std.json.Value = try {
+        std.json.Value.parse(glossary_json)?
+    } catch {
+        std.json.Bad { .. } => .Null,
+    }
+    let nodes = parse_definition(value, separator)
+    std.json.encode(df_nodes_to_json(nodes.view_of()))
+}
+
+pub fn parse_glossary_to_json(glossary_json: str) -> str {
+    let value: std.json.Value = try {
+        std.json.Value.parse(glossary_json)?
+    } catch {
+        std.json.Bad { .. } => .Null,
+    }
+    let parsed = parse_glossary_value(value)
+    let groups_json: Vec<ParsedSenseGroupJson> = []
+    for g in parsed.groups {
+        groups_json.push(ParsedSenseGroupJson {
+            header: df_nodes_to_json(g.header.view_of()),
+            senses: df_node_lists_to_json(g.senses.view_of()),
+            trailing: df_nodes_to_json(g.trailing.view_of()),
+        })
+    }
+    let out = ParsedGlossaryJson {
+        structured: parsed.structured,
+        groups: groups_json,
+        plain: df_nodes_to_json(parsed.plain.view_of()),
+        trailing: df_nodes_to_json(parsed.trailing.view_of()),
+    }
+    std.json.encode(out)
+}

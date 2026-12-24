@@ -1,0 +1,361 @@
+/// Tests for `definition_format.blood` ported from
+/// `jpdict-core/src/definition_format.rs` and the Jitendex fixture tests in
+/// `overlay_state.rs`.
+namespace jp.core
+
+priv fn dft_defs_json(term: str) -> str needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("tests/data/jitendex/entries.json") ?? "{}"
+    let root: std.json.Value = std.json.Value.parse(text) ?? .Null
+    if root.get_view("entries") is .Some(entries) {
+        if entries is .List { items } {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let e = items.get(i)
+                if e.get_view("term") is .Some(t) {
+                    if t.as_str() is .Some(ts) {
+                        if ts == term {
+                        if e.get_view("definitions") is .Some(defs) {
+                            return std.json.encode(defs)
+                        }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+    "null"
+}
+
+priv fn dft_parse(term: str) -> Vec<DefinitionNode> needs { std.sys.Fs } {
+    let value: std.json.Value = try {
+        std.json.Value.parse(dft_defs_json(term))?
+    } catch {
+        std.json.Bad { .. } => .Null,
+    }
+    parse_definition(value, ", ")
+}
+
+priv fn dft_parse_json(json: str, sep: str) -> Vec<DefinitionNode> {
+    let value: std.json.Value = try {
+        std.json.Value.parse(json)?
+    } catch {
+        std.json.Bad { .. } => .Null,
+    }
+    parse_definition(value, sep)
+}
+
+priv fn dft_children(node: DefinitionNode) -> Vec<DefinitionNode> {
+    match node {
+        .Group { nodes, .. } => nodes.clone(),
+        .ListBlock { items, .. } => {
+            let out: Vec<DefinitionNode> = []
+            let i: u64 = 0u64
+            while i < items.len() {
+                let inner = items[i]
+                let j: u64 = 0u64
+                while j < inner.len() {
+                    out.push(inner[j].clone())
+                    j += 1u64
+                }
+                i += 1u64
+            }
+            out
+        }
+        .Example(ex) => {
+            let out: Vec<DefinitionNode> = []
+            let i: u64 = 0u64
+            while i < ex.content.len() {
+                out.push(ex.content[i].clone())
+                i += 1u64
+            }
+            let p: u64 = 0u64
+            while p < ex.parts.len() {
+                let inner = ex.parts[p]
+                let j: u64 = 0u64
+                while j < inner.len() {
+                    out.push(inner[j].clone())
+                    j += 1u64
+                }
+                p += 1u64
+            }
+            out
+        }
+        .Table { rows } => {
+            let out: Vec<DefinitionNode> = []
+            let r: u64 = 0u64
+            while r < rows.len() {
+                let row = rows[r]
+                let c: u64 = 0u64
+                while c < row.len() {
+                    let cell = row[c]
+                    let j: u64 = 0u64
+                    while j < cell.len() {
+                        out.push(cell[j].clone())
+                        j += 1u64
+                    }
+                    c += 1u64
+                }
+                r += 1u64
+            }
+            out
+        }
+        _ => [],
+    }
+}
+
+priv fn dft_flatten(nodes: [DefinitionNode]) -> Vec<DefinitionNode> {
+    let out: Vec<DefinitionNode> = []
+    let i: u64 = 0u64
+    while i < nodes.len() {
+        out.push(nodes[i].clone())
+        i += 1u64
+    }
+    let k: u64 = 0u64
+    while k < out.len() {
+        let kids = dft_children(out[k].clone())
+        for kid in move kids { out.push(kid) }
+        k += 1u64
+    }
+    out
+}
+
+priv fn dft_tokens(nodes: [DefinitionNode]) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in move dft_flatten(nodes) {
+        match n {
+            .Text(t) => out.push(t),
+            .Tag { text } => out.push(text),
+            .Ruby { term, .. } => out.push(term),
+            _ => (),
+        }
+    }
+    out
+}
+
+priv fn dft_has_token(nodes: [DefinitionNode], text: str) -> bool {
+    for t in move dft_tokens(nodes) {
+        if t == text || t.starts_with("${text},") { return true }
+    }
+    false
+}
+
+test "jitendex forms table parses rows and validity markers" {
+    provide { std.sys.SystemFs } {
+        let nodes = dft_parse("支持杭")
+        let table: Vec<Vec<Vec<DefinitionNode>>> = []
+        for n in dft_flatten(nodes.view_of()) {
+            if n is .Table { rows } {
+                for r in rows { table.push(r.clone()) }
+            }
+        }
+        assert table.len() == 3u64
+        assert table[0].len() == 2u64
+        assert dft_tokens(table[0][0].view_of()).len() == 0u64
+        assert dft_tokens(table[0][1].view_of()) == ["支持杭"]
+        assert dft_tokens(table[1][0].view_of()) == ["しじぐい"]
+        assert dft_tokens(table[2][0].view_of()) == ["しじくい"]
+        assert dft_tokens(table[1][1].view_of()) == ["◇"]
+        assert dft_tokens(table[2][1].view_of()) == ["◇"]
+    }
+}
+
+test "forms section can be a plain list and source line is citation" {
+    provide { std.sys.SystemFs } {
+        let nodes = dft_parse("ダイニングキッチン")
+        let flat = dft_flatten(nodes.view_of())
+        let seen_forms = false
+        for n in flat {
+            match n {
+                .ListBlock { items, list_type } => {
+                    let matches_forms = match list_type {
+                        .Some(t) => t == "forms",
+                        .None => true,
+                    }
+                    if matches_forms && items.len() == 2u64
+                        && dft_tokens(items[0].view_of())[0] == "ダイニングキッチン" {
+                        seen_forms = true
+                        assert dft_tokens(items[1].view_of())[0] == "ダイニング・キッチン"
+                    }
+                }
+                _ => (),
+            }
+        }
+        assert seen_forms
+        let flat2 = dft_flatten(dft_parse("湾内").view_of())
+        let citation = ""
+        let extra_block = false
+        for n in move flat2 {
+            match n {
+                .Citation(text) => citation = text,
+                .Group { nodes, is_inline } => {
+                    if !is_inline && dft_has_token(nodes.view_of(), "See also") { extra_block = true }
+                }
+                _ => (),
+            }
+        }
+        assert citation == "JMdict | Tatoeba"
+        assert extra_block
+    }
+}
+
+test "jitendex example splits into japanese and english parts" {
+    provide { std.sys.SystemFs } {
+        let flat = dft_flatten(dft_parse("湾内").view_of())
+        let found = false
+        for n in flat {
+            match n {
+                .Example(ex) => {
+                    assert ex.parts.len() == 2u64
+                    let left = dft_tokens(ex.parts[0].view_of())
+                    let right = dft_tokens(ex.parts[1].view_of())
+                    let left_join = ""
+                    for t in left { left_join.push(t) }
+                    let right_join = ""
+                    for t in right { right_join.push(t) }
+                    assert left_join.contains("えられた。")
+                    assert right_join.contains("privilege of fishing in this bay")
+                    for r in dft_flatten(ex.parts[0].view_of()) {
+                        if r is .Ruby { term, .. } {
+                            if term == "湾" { found = true }
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        assert found
+    }
+}
+
+test "cross references, notes and sense groups flatten safely" {
+    provide { std.sys.SystemFs } {
+        let nodes = dft_parse("湾内")
+        let toks = dft_tokens(nodes.view_of())
+        assert toks.contains("See also")
+        assert toks.contains("beyond the bay")
+        for t in toks { assert !t.contains(", ") }
+
+        let nodes2 = dft_parse("あかんべえ")
+        let toks2 = dft_tokens(nodes2.view_of())
+        assert toks2.contains("from 赤目")
+        let idx: u64 = 0u64
+        let note_at: u64 = 0u64
+        while idx < toks2.len() {
+            if toks2[idx] == "from 赤目" { note_at = idx; break }
+            idx += 1u64
+        }
+        assert toks2[note_at + 1u64] == "See also"
+
+        let flat = dft_flatten(nodes2.view_of())
+        let list_seen = false
+        for n in flat {
+            match n {
+                .ListBlock { items, list_type } => {
+                    if list_type is .Some("sense-groups") {
+                        list_seen = true
+                        assert items.len() == 3u64
+                    }
+                }
+                _ => (),
+            }
+        }
+        assert list_seen
+        assert dft_has_token(dft_parse("ディフェンシブ").view_of(), "Antonym")
+        assert dft_has_token(dft_parse("ディフェンシブ").view_of(), "オフェンシブ")
+        assert dft_has_token(dft_parse("ディフェンシブ").view_of(), "offensive")
+        assert dft_has_token(dft_parse("ダイニングキッチン").view_of(), "Language of Origin")
+        assert dft_has_token(dft_parse("袋小路文").view_of(), "Literally")
+        assert dft_has_token(dft_parse("袋小路文").view_of(), "cul-de-sac sentence")
+    }
+}
+
+test "unknown tags, malformed ruby and unshaped tables fail open" {
+    let a = dft_parse_json("{\"tag\":\"mark\",\"content\":\"kept\"}", ", ")
+    assert a == [DefinitionNode.Text("kept")]
+    let b = dft_parse_json("{\"tag\":\"ruby\",\"content\":\"just text\"}", ", ")
+    assert b == [DefinitionNode.Text("just text")]
+    let c = dft_parse_json("{\"tag\":\"table\",\"content\":\"not rows\"}", ", ")
+    assert c == [DefinitionNode.Text("not rows")]
+    let d = dft_parse_json(
+        "[{\"type\":\"structured-content\",\"content\":[{\"tag\":\"div\",\"data\":{\"content\":\"sense\"},\"content\":[{\"tag\":\"ul\",\"data\":{\"content\":\"glossary\"},\"content\":{\"tag\":\"li\",\"content\":\"a gloss\"}},{\"tag\":\"future-widget\",\"content\":\"future text\"}]}]}]",
+        ", ",
+    )
+    assert dft_has_token(d.view_of(), "a gloss")
+    assert dft_has_token(d.view_of(), "future text")
+}
+
+test "deinflection pairs are skipped and separators attach to text" {
+    let nodes = dft_parse_json("[\"one\",\"two\",[\"surface\",[\"rule\"]]]", ", ")
+    assert nodes == [DefinitionNode.Text("one, "), DefinitionNode.Text("two")]
+    let ruby = dft_parse_json(
+        "[{\"tag\":\"ruby\",\"content\":[\"湾\",{\"tag\":\"rt\",\"content\":\"わん\"}]},{\"tag\":\"ruby\",\"content\":[\"外\",{\"tag\":\"rt\",\"content\":\"がい\"}]}]",
+        ", ",
+    )
+    assert ruby.len() == 2u64
+    assert dft_tokens(ruby.view_of()) == ["湾", "外"]
+}
+
+test "glossary splitting separates header, senses and trailing" {
+    let json = "[{\"type\":\"structured-content\",\"content\":{\"tag\":\"div\",\"data\":{\"content\":\"sense-group\"},\"content\":[{\"tag\":\"span\",\"data\":{\"content\":\"tag\"},\"content\":\"noun\"},{\"tag\":\"div\",\"data\":{\"content\":\"sense\"},\"content\":{\"tag\":\"ul\",\"data\":{\"content\":\"glossary\"},\"content\":{\"tag\":\"li\",\"content\":\"first sense\"}}},{\"tag\":\"div\",\"data\":{\"content\":\"sense\"},\"content\":{\"tag\":\"ul\",\"data\":{\"content\":\"glossary\"},\"content\":{\"tag\":\"li\",\"content\":\"second sense\"}}},{\"tag\":\"div\",\"data\":{\"content\":\"forms\"},\"content\":{\"tag\":\"ul\",\"data\":{\"content\":\"forms\"},\"content\":[{\"tag\":\"li\",\"content\":\"form note\"}]}}]}}]"
+    let value = std.json.Value.parse(json) ?? .Null
+    let items = match value {
+        .List { items } => items,
+        _ => return assert false,
+    }
+    let parsed = parse_glossary(items.view_of())
+    assert parsed.structured
+    assert parsed.groups.len() == 1u64
+    let group = parsed.groups[0]
+    assert dft_has_token(group.header.view_of(), "noun")
+    assert group.senses.len() == 2u64
+    assert dft_has_token(group.senses[0].view_of(), "first sense")
+    assert dft_has_token(group.senses[1].view_of(), "second sense")
+    assert dft_has_token(group.trailing.view_of(), "form note")
+
+    let plain = parse_glossary([std.json.Value.Str { value: "flat gloss" }])
+    assert !plain.structured
+    assert plain.plain == [DefinitionNode.Text("flat gloss")]
+}
+
+test "redirect targets extract jitendex pointers and percent decode" {
+    let payload = "[{\"type\":\"structured-content\",\"content\":{\"tag\":\"div\",\"lang\":\"ja\",\"data\":{\"content\":\"redirect-glossary\"},\"content\":[\"⟶\",{\"tag\":\"a\",\"lang\":\"ja\",\"href\":\"?query=%E8%AA%AC%E6%95%99&wildcards=off&primary_reading=%E3%81%9B%E3%81%A3%E3%81%8D%E3%82%87%E3%81%86\",\"content\":[{\"tag\":\"ruby\",\"content\":[\"説\",{\"tag\":\"rt\",\"content\":\"せっ\"}]},{\"tag\":\"ruby\",\"content\":[\"教\",{\"tag\":\"rt\",\"content\":\"きょう\"}]}]}]}}, [\"説教\",[\"redirected from 說教\"]]]"
+    assert extract_redirect_targets(payload, 3u64) == ["説教"]
+
+    let gloss = "[{\"type\":\"structured-content\",\"content\":{\"tag\":\"div\",\"data\":{\"content\":\"sense-group\"},\"content\":[{\"tag\":\"ul\",\"data\":{\"content\":\"glossary\"},\"content\":[{\"tag\":\"li\",\"content\":\"sermon\"}]},{\"tag\":\"a\",\"href\":\"?query=%E8%AA%AC%E6%95%99&wildcards=off\",\"content\":\"see\"}]}}]"
+    assert extract_redirect_targets(gloss, 3u64).len() == 0u64
+
+    let dual = "[{\"type\":\"structured-content\",\"content\":{\"tag\":\"span\",\"content\":[\"⟶\",{\"tag\":\"a\",\"href\":\"?query=あかん&wildcards=off\",\"content\":\"x\"},\"（\",{\"tag\":\"a\",\"href\":\"?query=あほんだら&wildcards=off\",\"content\":\"y\"},\"）\"]}}]"
+    assert extract_redirect_targets(dual, 3u64) == ["あかん", "あほんだら"]
+    assert extract_redirect_targets(dual, 1u64) == ["あかん"]
+    assert extract_redirect_targets("\"ただの定義\"", 3u64).len() == 0u64
+    assert extract_redirect_targets("not json", 3u64).len() == 0u64
+    assert percent_decode("%E8%AA%AC%E6%95%99") == "説教"
+    assert percent_decode("bad%ZZ") == "bad%ZZ"
+}
+
+test "plain text walker renders lines, skips metadata and dedups all rows" {
+    assert plain_text("[\"to eat\", [\"surface\", [\"rule\"]], \"food\"]") == "to eat\nsurface, rule\nfood"
+    assert plain_text("{\"tag\":\"div\",\"content\":\"a gloss\",\"data\":{\"content\":\"x\"}}") == "a gloss"
+    assert plain_text("{\"tag\":\"span\",\"title\":\"hidden\",\"content\":\"shown\"}") == "shown"
+    assert plain_text("{\"tag\":\"span\",\"other\":\"value\"}") == "value"
+    assert plain_text("not json") == "not json"
+    assert plain_text("42") == "42"
+    assert plain_text("true") == "true"
+    let rows: [str; 4] = ["[\"a\",\"b\"]", "[\"b\",\"c\"]", "[\" \",\"\"]", "[\"raw bad\"]"]
+    assert plain_all_text(rows) == "a\nb\nc\nraw bad"
+}
+
+test "json boundary emits flat definition nodes and glossary shape" {
+    let text = parse_to_json("[\"a\",\"b\"]", ", ")
+    assert text == "[{\"kind\":\"text\",\"text\":\"a, \",\"is_inline\":false},{\"kind\":\"text\",\"text\":\"b\",\"is_inline\":false}]"
+    let empty = parse_to_json("not json", ", ")
+    assert empty == "[]"
+    let ruby = parse_to_json("[{\"tag\":\"ruby\",\"content\":[\"食\",{\"tag\":\"rt\",\"content\":\"しょく\"}]}]", ", ")
+    assert ruby == "[{\"kind\":\"ruby\",\"term\":\"食\",\"reading\":\"しょく\",\"is_inline\":false}]"
+    let gloss = parse_glossary_to_json("[\"flat\"]")
+    assert gloss.contains("\"structured\":false")
+    assert gloss.contains("\"plain\":[{\"kind\":\"text\",\"text\":\"flat\",\"is_inline\":false}]")
+    let bad = parse_glossary_to_json("not json")
+    assert bad.contains("\"structured\":false")
+}
