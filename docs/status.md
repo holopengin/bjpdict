@@ -122,7 +122,13 @@ fixture tests using `std.sys.SystemFs`):
   ruby_style and char_lm fixtures against the Blood ports.
 - `packages/data/conformance_data_tests.blood` runs the three dictionary
   conformance cases (Jitendex fixture, NBSP tag names, redirect metadata pair).
-- Tests now 201 workspace tests (core 129, data 69, other package skeletons 3).
+- `apps/probe` (`jp.probe`): headless Stage 1 probe (`bjpdict-probe <zip>
+  [term] [gloss]`) imports a Yomitan ZIP into an in-memory DB and prints
+  pretty JSON for dictionaries plus formatted term and gloss lookup results.
+- Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
+  ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
+  and all currently ported conformance kinds pass.
+- Tests now 202 workspace tests (core 130, data 69, other package skeletons 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 

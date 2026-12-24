@@ -296,3 +296,31 @@ priv fn dft_lookup_tokens(nodes: [DefinitionNode]) -> Vec<str> {
     }
     out
 }
+
+test "json projection keeps dictionary, chain and node counts" {
+    let row = lct_entry("食べる", "たべる", "[\"to eat\"]", "v1", 1i64)
+    row.id = 7i64
+    let matches: [TermMatch; 1] = [TermMatch {
+        term: "食べる",
+        entries: [row],
+        chain: .Some(DeinflectionChain { surface: "食べた", steps: ["past"] }),
+    }]
+    let names: std.Map<i64, str> = std.Map.new<i64, str>()
+    names.insert(1i64, "JMdict")
+    let json = format_dictionary_results_json(matches, names)
+    assert json.contains("\"term\":\"食べる\"")
+    assert json.contains("\"dictionary_name\":\"JMdict\"")
+    assert json.contains("\"surface\":\"食べた\"")
+    assert json.contains("\"index\":1")
+    assert json.contains("\"node_count\":1")
+
+    let plain: [TermMatch; 1] = [TermMatch {
+        term: "食べる",
+        entries: [lct_entry("食べる", "たべる", "[\"to eat\"]", "v1", 1i64)],
+        chain: .None,
+    }]
+    let empty: std.Map<i64, str> = std.Map.new<i64, str>()
+    let json2 = format_dictionary_results_json(plain, empty)
+    assert json2.contains("\"dictionary_name\":null")
+    assert json2.contains("\"deinflection\":null")
+}

@@ -1,0 +1,258 @@
+/// Headless dictionary probe for Stage 1 cross-checking.
+/// Usage: `bjpdict-probe <yomitan.zip> [term] [gloss]`
+namespace jp.probe
+
+@derive(std.Json)
+priv struct ProbeSense {
+    index: u64
+    texts: Vec<str>
+}
+
+@derive(std.Json)
+priv struct ProbeSenseGroup {
+    tags: Vec<str>
+    senses: Vec<ProbeSense>
+    header_count: u64
+    trailing_count: u64
+}
+
+@derive(std.Json)
+priv struct ProbeReading {
+    reading: str
+    headwords: Vec<str>
+    sense_groups: Vec<ProbeSenseGroup>
+    pitch_positions: Vec<i32>
+    render_senses: bool
+}
+
+@derive(std.Json)
+priv struct ProbeEntry {
+    term: str
+    dictionary_name: Option<str>
+    deinflection_surface: Option<str>
+    reading_groups: Vec<ProbeReading>
+}
+
+@derive(std.Json)
+priv struct ProbeResult {
+    max_len: u64
+    match_count: u64
+    matches: Vec<ProbeEntry>
+}
+
+@derive(std.Json)
+priv struct ProbeDictionary {
+    id: i64
+    name: str
+    priority: i32
+    built_in: bool
+    gloss_indexed: bool
+}
+
+@derive(std.Json)
+priv struct ProbeReport {
+    zip: str
+    imported_entries: u64
+    dictionaries: Vec<ProbeDictionary>
+    term: Option<ProbeResult>
+    gloss: Option<ProbeResult>
+    error: Option<str>
+}
+
+priv fn probe_children(node: jp.core.DefinitionNode) -> Vec<jp.core.DefinitionNode> {
+    let out: Vec<jp.core.DefinitionNode> = []
+    match node {
+        .Group { nodes, .. } => for n in nodes { out.push(n.clone()) },
+        .ListBlock { items, .. } => {
+            for item in items { for n in item { out.push(n.clone()) } }
+        }
+        .Example(ex) => {
+            for n in ex.content { out.push(n.clone()) }
+            for part in ex.parts { for n in part { out.push(n.clone()) } }
+        }
+        .Table { rows } => {
+            for row in rows {
+                for cell in row { for n in cell { out.push(n.clone()) } }
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+priv fn probe_node_texts(nodes: [jp.core.DefinitionNode]) -> Vec<str> {
+    let out: Vec<str> = []
+    let flat: Vec<jp.core.DefinitionNode> = []
+    for n in nodes { flat.push(n.clone()) }
+    let i: u64 = 0u64
+    while i < flat.len() {
+        let kids = probe_children(flat[i].clone())
+        for kid in move kids { flat.push(kid) }
+        i += 1u64
+    }
+    for n in move flat {
+        match n {
+            .Text(t) => out.push(t),
+            .Ruby { term, reading } => out.push("${term}(${reading})"),
+            _ => (),
+        }
+    }
+    out
+}
+
+priv fn probe_convert_entries(entries: Vec<jp.core.FormattedEntry>) -> Vec<ProbeEntry> {
+    let out: Vec<ProbeEntry> = []
+    for entry in entries {
+        let readings: Vec<ProbeReading> = []
+        for rg in entry.reading_groups {
+            let headwords: Vec<str> = []
+            for hw in rg.headwords { headwords.push(hw.kanji.clone()) }
+            let sgs: Vec<ProbeSenseGroup> = []
+            for sg in rg.sense_groups {
+                let senses: Vec<ProbeSense> = []
+                for s in sg.senses {
+                    senses.push(ProbeSense {
+                        index: s.index,
+                        texts: probe_node_texts(s.nodes.view_of()),
+                    })
+                }
+                sgs.push(ProbeSenseGroup {
+                    tags: sg.tags.clone(),
+                    senses,
+                    header_count: sg.header.len(),
+                    trailing_count: sg.trailing.len(),
+                })
+            }
+            readings.push(ProbeReading {
+                reading: rg.reading.clone(),
+                headwords,
+                sense_groups: sgs,
+                pitch_positions: rg.pitch_positions.clone(),
+                render_senses: rg.render_senses,
+            })
+        }
+        let surf: Option<str> = match entry.deinflection {
+            .Some(chain) => Option<str>.Some(chain.surface.clone()),
+            .None => Option<str>.None,
+        };
+        out.push(ProbeEntry {
+            term: entry.term.clone(),
+            dictionary_name: entry.dictionary_name.clone(),
+            deinflection_surface: surf,
+            reading_groups: readings,
+        })
+    }
+    out
+}
+
+pub fn probe_run(zip_path: str, term_query: str, gloss_query: str) -> str needs { std.sys.Fs } {
+    let report = ProbeReport {
+        zip: zip_path.clone(),
+        imported_entries: 0u64,
+        dictionaries: [],
+        term: .None,
+        gloss: .None,
+        error: .None,
+    }
+    let opened: Option<jp.data.DictionaryDatabase> = try {
+        .Some(jp.data.DictionaryDatabase.open_in_memory()?)
+    } catch {
+        e => {
+            report.error = .Some("database open failed: ${e}")
+            return std.json.encode_pretty(report)
+        },
+    }
+    let Some(db) = opened else { return std.json.encode_pretty(report) }
+    defer jp.data.DictionaryDatabase.close(move db)
+
+    let imported: Option<u64> = try {
+        .Some(jp.data.import_zip(mut db, zip_path)?)
+    } catch {
+        jp.data.ImportError { message } => {
+            report.error = .Some("import failed: ${message}")
+            .None
+        },
+    }
+    match imported {
+        .Some(n) => report.imported_entries = n,
+        .None => return std.json.encode_pretty(report),
+    }
+
+    let metas: Option<Vec<jp.core.DictionaryMeta>> = try {
+        .Some(db.get_all_dictionaries()?)
+    } catch {
+        e => {
+            report.error = .Some("database error: ${e}")
+            .None
+        },
+    }
+    match metas {
+        .Some(list) => {
+            for m in list {
+                report.dictionaries.push(ProbeDictionary {
+                    id: m.id,
+                    name: m.name.clone(),
+                    priority: m.priority,
+                    built_in: m.built_in,
+                    gloss_indexed: m.gloss_indexed,
+                })
+            }
+        }
+        .None => return std.json.encode_pretty(report),
+    }
+
+    match jp.data.lookup_japanese_text(mut db, jp.core.Deinflector.empty(), term_query) {
+        .Some(out) => {
+            let matches = probe_convert_entries(out.matches)
+            report.term = .Some(ProbeResult {
+                max_len: out.max_len,
+                match_count: matches.len(),
+                matches,
+            })
+        }
+        .None => (),
+    }
+
+    let gloss_out: Option<Vec<jp.core.FormattedEntry>> = try {
+        .Some(jp.data.lookup_definition_text(mut db, gloss_query)?)
+    } catch {
+        e => {
+            report.error = .Some("gloss lookup failed: ${e}")
+            .None
+        },
+    }
+    match gloss_out {
+        .Some(list) => {
+            let matches = probe_convert_entries(list)
+            report.gloss = .Some(ProbeResult {
+                max_len: 0u64,
+                match_count: matches.len(),
+                matches,
+            })
+        }
+        .None => (),
+    }
+    std.json.encode_pretty(report)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        let args = std.os.args()
+        if args.len() < 1u64 {
+            std.sys.Stdio.eprintln("usage: bjpdict-probe <yomitan.zip> [term] [gloss]")
+            return 2u8
+        }
+        let zip_path = args[0u64].clone()
+        let term_query = if args.len() >= 2u64 { args[1u64].clone() } else { "食べる".clone() }
+        let gloss_query = if args.len() >= 3u64 { args[2u64].clone() } else { "eat".clone() }
+        let json = probe_run(zip_path, term_query, gloss_query)
+        let out = json
+        out.push("\n")
+        try {
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => 1u8,
+        }
+    }
+}

@@ -43,6 +43,9 @@ jobs:
       - name: Build desktop hello-world
         run: blood build jp.desktop.main -o bjpdict-desktop
 
+      - name: Build headless dictionary probe
+        run: blood build jp.probe.main -o bjpdict-probe
+
   android-spike:
     name: Android arm64 cdylib spike
     runs-on: ubuntu-24.04

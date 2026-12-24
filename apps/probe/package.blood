@@ -1,0 +1,13 @@
+/// Headless Stage 1 dictionary probe: import a Yomitan ZIP, list dictionaries
+/// and print formatted term/gloss lookup JSON.
+Package {
+    name: "jp.probe"
+    version: "0.1.0"
+    entry: "jp.probe.main"
+    caps: [.Clock, .Fs, .Stdio, .Env]
+    test_caps: [.Clock, .Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "jp.core" },
+        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio] },
+    ]
+}

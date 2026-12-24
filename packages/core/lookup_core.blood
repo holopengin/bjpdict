@@ -710,3 +710,111 @@ pub fn format_dictionary_results(
     }
     entries
 }
+
+// ---------------------------------------------------------------------------
+// JSON projection of formatted dictionary results
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct LookupChainJson {
+    surface: str
+    steps: Vec<str>
+}
+
+@derive(std.Json)
+priv struct LookupHeadwordJson {
+    kanji: str
+    onyomi: Option<str>
+    kunyomi: Option<str>
+}
+
+@derive(std.Json)
+priv struct LookupSenseJson {
+    index: u64
+    node_count: u64
+}
+
+@derive(std.Json)
+priv struct LookupSenseGroupJson {
+    tags: Vec<str>
+    senses: Vec<LookupSenseJson>
+    is_forms: bool
+    header_node_count: u64
+    trailing_node_count: u64
+}
+
+@derive(std.Json)
+priv struct LookupReadingGroupJson {
+    reading: str
+    headwords: Vec<LookupHeadwordJson>
+    sense_groups: Vec<LookupSenseGroupJson>
+    is_kanji_entry: bool
+    pitch_positions: Vec<i32>
+    render_senses: bool
+}
+
+@derive(std.Json)
+priv struct LookupEntryJson {
+    term: str
+    dictionary_name: Option<str>
+    deinflection: Option<LookupChainJson>
+    reading_groups: Vec<LookupReadingGroupJson>
+}
+
+/// JSON projection of [`format_dictionary_results`] for string boundaries.
+pub fn format_dictionary_results_json(matches: [TermMatch], dict_names: std.Map<i64, str>) -> str {
+    let formatted = format_dictionary_results(matches, dict_names)
+    let snapshot: Vec<LookupEntryJson> = []
+    for entry in formatted {
+        let groups: Vec<LookupReadingGroupJson> = []
+        for rg in entry.reading_groups {
+            let headwords: Vec<LookupHeadwordJson> = []
+            for hw in rg.headwords {
+                headwords.push(LookupHeadwordJson {
+                    kanji: hw.kanji.clone(),
+                    onyomi: hw.onyomi.clone(),
+                    kunyomi: hw.kunyomi.clone(),
+                })
+            }
+            let sgs: Vec<LookupSenseGroupJson> = []
+            for sg in rg.sense_groups {
+                let senses: Vec<LookupSenseJson> = []
+                for s in sg.senses {
+                    senses.push(LookupSenseJson {
+                        index: s.index,
+                        node_count: s.nodes.len(),
+                    })
+                }
+                sgs.push(LookupSenseGroupJson {
+                    tags: sg.tags.clone(),
+                    senses,
+                    is_forms: sg.is_forms,
+                    header_node_count: sg.header.len(),
+                    trailing_node_count: sg.trailing.len(),
+                })
+            }
+            groups.push(LookupReadingGroupJson {
+                reading: rg.reading.clone(),
+                headwords,
+                sense_groups: sgs,
+                is_kanji_entry: rg.is_kanji_entry,
+                pitch_positions: rg.pitch_positions.clone(),
+                render_senses: rg.render_senses,
+            })
+        }
+        let chain: Option<LookupChainJson> = match entry.deinflection {
+            .Some(c) => Option<LookupChainJson>.Some(LookupChainJson {
+                surface: c.surface.clone(),
+                steps: c.steps.clone(),
+            }),
+            .None => Option<LookupChainJson>.None,
+        };
+        snapshot.push(LookupEntryJson {
+            term: entry.term.clone(),
+            dictionary_name: entry.dictionary_name.clone(),
+            deinflection: chain,
+            reading_groups: groups,
+        })
+    }
+    std.json.encode(snapshot)
+}
