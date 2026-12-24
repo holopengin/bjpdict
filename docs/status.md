@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 296 workspace tests (core 184, data 72, ocr 14, ui 25, app 1).
+- Tests now 304 workspace tests (core 184, data 72, ocr 14, ui 33, app 1).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -279,5 +279,19 @@ lookup paths are ported).
   pins GCC 14 in `tools/build_ncnn.sh`/workflow so recognition fixtures stay
   byte-exact on the AVX2/FMA path.
 
-Next Stage 3 slices: font registration and screenshot goldens, then Stage 4/5
-overlay composition and shared controllers. See `docs/blood-port/`.
+Next Stage 3 slices: font registration and screenshot goldens. See
+`docs/blood-port/`.
+
+## Stage 4 — Overlay session + overlay UI in Blood: in progress
+
+- `packages/ui/glyph.blood`: shared glyph line/selection/layer models,
+  `LineResult` conversion, glyph-key parsing, hit testing over padded boxes,
+  mobile/ink-fit font sizing, blue-scan OCR diff tint and a positioned
+  `paint_text`/`paint_rect` glyph layer with tap routing (`Lookup`/`TapAway`).
+- `packages/ui/overlay.blood`: `OverlayModel`/`OverlayResources`/`OverlayLayout`
+  models, sheet-height/top-selection/status/toast/char-centre pure helpers,
+  and full overlay composition (image/diff background, glyph layer, back/diff
+  chrome, status/progress chip, lookup/alternatives panels, neighbour strip or
+  column, toast) with headless activation tests.
+- Still to port in Stage 4: drag/pan gesture tracker + pinch/wheel/zoom, long
+  press copy, rotated glyph rendering and visual goldens.

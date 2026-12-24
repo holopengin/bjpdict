@@ -1,0 +1,721 @@
+/// Shared overlay composition: glyph world + sheet + neighbours + status +
+/// toast + diff/back chrome, ported from `jpdict-ui/src/overlay.rs`.
+namespace jp.ui
+
+@derive(Copy, Eq)
+pub enum PanelKind {
+    Lookup
+    Alternatives
+}
+
+pub struct OverlayModel {
+    pub generation: u64 = 0u64
+    pub status: str = ""
+    pub progress: f32 = -1.0
+    pub loading: bool = false
+    pub density: f32 = 1.0
+    pub status_bar_height: f32 = 0.0
+    pub image_width: u32 = 0u32
+    pub image_height: u32 = 0u32
+    pub lines: Vec<GlyphLine> = []
+    pub selection: Option<GlyphSelection> = .None
+    pub lookup: Option<LookupPanelModel> = .None
+    pub alternatives: Option<AlternativesModel> = .None
+    pub neighbors: Option<NeighborsModel> = .None
+    pub toast: Option<str> = .None
+    pub panel: Option<PanelKind> = .None
+    pub show_back: bool = false
+    pub show_diff: bool = false
+    pub diff: bool = false
+    pub overlay_screenshot_alpha: f32 = IMAGE_OPACITY
+}
+
+pub fn OverlayModel.points_per_px(model: OverlayModel) -> f32 {
+    let d = if model.density > 0.1 { model.density } else { 0.1 }
+    1.0 / d
+}
+
+pub fn OverlayModel.image_points(model: OverlayModel) -> (f32, f32) {
+    let d = if model.density > 0.1 { model.density } else { 0.1 }
+    (model.image_width.to_f32() / d, model.image_height.to_f32() / d)
+}
+
+pub fn OverlayModel.progress_fraction(model: OverlayModel) -> Option<f32> {
+    if std.f32.is_finite(model.progress) && model.progress >= 0.0 {
+        let p = if model.progress > 1.0 { 1.0 } else { model.progress }
+        .Some(p)
+    } else {
+        .None
+    }
+}
+
+pub fn OverlayModel.panel_anchor(model: OverlayModel) -> Option<(u64, u64)> {
+    match model.panel {
+        .Some(.Lookup) => match model.lookup {
+            .Some(l) => .Some((l.line, l.char)),
+            .None => .None,
+        }
+        .Some(.Alternatives) => match model.alternatives {
+            .Some(a) => .Some((a.line, a.char)),
+            .None => .None,
+        }
+        .None => match model.selection {
+            .Some(s) => .Some((s.line, s.char)),
+            .None => .None,
+        },
+    }
+}
+
+pub fn OverlayModel.is_selected(model: OverlayModel, line: u64, char: u64) -> bool {
+    match model.selection {
+        .Some(sel) => {
+            let len = if sel.length > 1u64 { sel.length } else { 1u64 }
+            sel.line == line && char >= sel.char && char < sel.char + len
+        }
+        .None => false,
+    }
+}
+
+pub fn OverlayModel.glyph_char_at(model: OverlayModel, line: u64, char: u64) -> Option<str> {
+    for l in model.lines {
+        if l.index == line && char < l.chars.len() {
+            let ch = l.chars[char].clone()
+            if std.text.trim(ch.clone()).len() > 0u64 { return .Some(ch) }
+        }
+    }
+    .None
+}
+
+pub struct OverlayResources {
+    pub image: Option<ui.ImageId> = .None
+    pub diff_image: Option<ui.ImageId> = .None
+    pub preview: Option<ui.ImageId> = .None
+    pub preview_line: u64 = 0u64
+    pub preview_char: u64 = 0u64
+}
+
+pub struct OverlayLayout {
+    pub safe_area: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub keyboard_inset: f32 = 0.0
+    pub viewport_w: f32 = 411.0
+    pub viewport_h: f32 = 914.0
+    pub camera: jp.core.CameraState = jp.core.CameraState {}
+    pub zoom_mode: ZoomMode = ZoomMode.CompositedTransform
+    pub sheet_style: SheetStyle = SheetStyle.BottomSheet
+    pub input: InputKind = InputKind.Touch
+    pub panel_height: Option<f32> = .None
+    pub panel_at_top: Option<bool> = .None
+    pub tap_y: Option<f32> = .None
+    pub ui_scale: f32 = 1.0
+    pub allow_manual: bool = true
+    pub show_bookmark: bool = true
+    pub long_press_copy: bool = true
+    pub show_boxes: Option<BoxStyle> = .None
+    pub fit_mode: GlyphFitMode = GlyphFitMode.Mobile
+    pub screenshot_alpha: Option<f32> = .None
+    pub side_column_width: f32 = SHEET_SIDE_COLUMN_WIDTH
+}
+
+// ---------------------------------------------------------------------------
+// Pure layout helpers
+// ---------------------------------------------------------------------------
+
+/// Mobile sheet height: 42% of the image height clamped to 180..440.
+pub fn sheet_panel_height(image_h: f32) -> f32 {
+    let h = image_h * SHEET_HEIGHT_RATIO
+    if h < SHEET_MIN_HEIGHT { SHEET_MIN_HEIGHT }
+    else if h > SHEET_MAX_HEIGHT { SHEET_MAX_HEIGHT }
+    else { h }
+}
+
+/// Vertical centre of a character box in image points.
+pub fn char_center_y(
+    lines: [GlyphLine],
+    line: u64,
+    char: u64,
+    points_per_px: f32,
+) -> Option<f32> {
+    for l in lines {
+        if l.index == line && char < l.boxes.len() {
+            let b = l.boxes[char]
+            return .Some((b[1] + b[3]) * 0.5 * points_per_px)
+        }
+    }
+    .None
+}
+
+/// Decide whether the sheet opens at the top edge.
+pub fn panel_opens_at_top(
+    image_h: f32,
+    panel_h: f32,
+    bottom_inset: f32,
+    tap_y: Option<f32>,
+    anchor_center_y: Option<f32>,
+) -> bool {
+    let anchor: Option<f32> = match tap_y {
+        .Some(y) => Option<f32>.Some(y),
+        .None => anchor_center_y,
+    }
+    match anchor {
+        .Some(y) => y > image_h - panel_h - bottom_inset - SHEET_SIDE_GUARD,
+        .None => false,
+    }
+}
+
+/// Status chip y position (mobile formula), considering the open sheet.
+pub fn status_chip_y(
+    image_h: f32,
+    top: f32,
+    bottom: f32,
+    panel_open: bool,
+    panel_top: f32,
+    at_top: bool,
+) -> f32 {
+    let candidate = if at_top {
+        image_h - bottom - 34.0
+    } else if panel_open {
+        panel_top - 34.0
+    } else {
+        image_h - bottom - 34.0
+    }
+    let floor = top + 52.0
+    if candidate > floor { candidate } else { floor }
+}
+
+/// Toast y position (mobile formula), placed above the sheet.
+pub fn toast_y(image_h: f32, top: f32, bottom: f32, panel_top: f32, at_top: bool) -> f32 {
+    let candidate = if at_top { image_h - bottom - 64.0 } else { panel_top - 64.0 }
+    let floor = top + 60.0
+    if candidate > floor { candidate } else { floor }
+}
+
+priv fn ov_panel_placement(
+    layout: OverlayLayout,
+    panel_h: f32,
+    at_top: bool,
+    top: f32,
+    bottom: f32,
+    iw: f32,
+) -> PanelPlacement {
+    match layout.sheet_style {
+        SheetStyle.BottomSheet => {
+            let cw = iw - SHEET_PADDING * 2.0
+            ov_panel_placement_with_content_width(
+                panel_placement_sheet(panel_h, at_top, if at_top { .Some(top) } else { .None }, if at_top { .None } else { .Some(bottom) }),
+                if cw > 1.0 { cw } else { 1.0 },
+            )
+        }
+        SheetStyle.SideColumn { right } => {
+            let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
+            let width = layout.side_column_width * scale
+            let cw = width - SHEET_PADDING * 2.0
+            let p = panel_placement_side_column(width, if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 }, right)
+            PanelPlacement {
+                panel_h: p.panel_h,
+                content_width: .Some(if cw > 1.0 { cw } else { 1.0 }),
+                ..p
+            }
+        }
+    }
+}
+
+priv fn ov_panel_placement_with_content_width(p: PanelPlacement, cw: f32) -> PanelPlacement {
+    PanelPlacement { content_width: .Some(cw), ..p.clone() }
+}
+
+/// Render the full overlay surface.
+pub fn overlay_view(
+    mut v: ui.View<OverlayAction>,
+    model: OverlayModel,
+    layout: OverlayLayout,
+    resources: OverlayResources,
+) {
+    let theme = overlay_theme()
+    let (iw_raw, ih_raw) = model.image_points()
+    let iw = if iw_raw > 1.0 { iw_raw } else { 1.0 }
+    let ih = if ih_raw > 1.0 { ih_raw } else { 1.0 }
+    let pp = model.points_per_px()
+    let safe = layout.safe_area
+    let top = if model.status_bar_height > 8.0 { model.status_bar_height } else { 8.0 }
+    let kb = if layout.keyboard_inset > 0.0 { layout.keyboard_inset } else { 0.0 }
+    let bottom = if safe[2] > kb { safe[2] } else { kb }
+    let panel_open = model.panel is .Some
+    let sheet_h = match layout.panel_height {
+        .Some(h) => h,
+        .None => sheet_panel_height(ih),
+    }
+    let at_top = if !panel_open {
+        false
+    } else {
+        match layout.panel_at_top {
+            .Some(b) => b,
+            .None => {
+                let anchor_y: Option<f32> = match model.panel_anchor() {
+                    .Some(pair) => char_center_y(model.lines.view_of(), pair.0, pair.1, pp),
+                    .None => Option<f32>.None,
+                }
+                panel_opens_at_top(ih, sheet_h, bottom, layout.tap_y, anchor_y)
+            }
+        }
+    }
+    let panel_top = if at_top { top } else { ih - sheet_h - bottom }
+    let panel_bottom = panel_top + sheet_h
+
+    let vp_w = if layout.viewport_w > 1.0 { layout.viewport_w } else { 1.0 }
+    let vp_h = if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 }
+    let root_st = v.style(ui.Style {
+        bg: .Some(theme.bg),
+        clip_children: true,
+    })
+    v.stack("overlay-root", ui.Box {
+        w: .Fixed { pt: vp_w },
+        h: .Fixed { pt: vp_h },
+        style: root_st,
+    }, |mut v| {
+        // Background image / diff image.
+        let bg_img: Option<ui.ImageId> = if model.diff {
+            match resources.diff_image {
+                .Some(id) => .Some(id),
+                .None => resources.image,
+            }
+        } else {
+            match resources.image {
+                .Some(id) => .Some(id),
+                .None => .None,
+            }
+        }
+        match bg_img {
+            .Some(id) => {
+                let img_style = v.style(ui.Style {
+                    opacity: if model.diff { 1.0 } else {
+                        match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha }
+                    },
+                })
+                v.col("overlay-image-wrap", ui.Box { w: .Fixed { pt: iw }, h: .Fixed { pt: ih }, style: img_style }, |mut v| {
+                    v.image("overlay-image", ui.Size { w: iw, h: ih }, id)
+                })
+            }
+            .None => (),
+        }
+
+        // Glyph world.
+        let glyph_model = GlyphLayerModel {
+            lines: model.lines.clone(),
+            selection: model.selection.clone(),
+        }
+        let glyph_opts = GlyphLayerOptions {
+            points_per_px: pp,
+            image_w: iw,
+            image_h: ih,
+            camera: layout.camera,
+            zoom_mode: layout.zoom_mode,
+            image: resources.image,
+            diff_image: resources.diff_image,
+            diff: model.diff,
+            fit_mode: layout.fit_mode,
+            show_boxes: layout.show_boxes,
+            pan_threshold: if layout.input is InputKind.Touch { GLYPH_PAN_THRESHOLD } else { 4.0 },
+            image_opacity: match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha },
+        }
+        glyph_layer(mut v, glyph_model, theme, glyph_opts)
+
+        // Back / close control.
+        if model.show_back {
+            circle_button(mut v, "overlay-back", "←", 40.0, theme, OverlayAction.TapAway)
+        }
+
+        // Diff toggle (only when enabled).
+        if model.show_diff {
+            let active = model.diff
+            let fill = if active { theme.indicator } else { theme.card }
+            let st = v.style(ui.Style {
+                bg: .Some(fill),
+                radius: 20.0,
+                font: type_font_pt(13.0, 600),
+                color: .Some(if active { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { theme.text }),
+                text_align: .Some(.Center),
+            })
+            v.row("overlay-diff-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+                v.button_box("overlay-diff", "Diff", .Fixed { pt: 58.0 }, .Fixed { pt: 40.0 }, st, OverlayAction.ToggleDiff)
+            })
+        }
+
+        // Status chip + determinate/indeterminate progress.
+        let prog_opt = model.progress_fraction()
+        let indeterminate = model.loading && prog_opt is .None
+        if model.status.len() > 0u64 || prog_opt is .Some || indeterminate {
+            let sy = status_chip_y(ih, top, bottom, panel_open, panel_top, at_top)
+            let wrap_pad = ui.Insets { left: 0.0, right: 0.0, top: sy, bottom: 0.0 }
+            v.col("overlay-status-wrap", ui.Box {
+                w: .Fill,
+                h: .Hug,
+                align: .Center,
+                pad: wrap_pad,
+            }, |mut v| {
+                v.col("overlay-status", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    if model.status.len() > 0u64 {
+                        let cst = v.style(ui.Style {
+                            bg: .Some(theme.card),
+                            radius: RADIUS_TOAST,
+                            pad: ui.Insets.all(6.0),
+                            font: type_font(TYPE_SECTION),
+                            color: .Some(theme.text),
+                        })
+                        v.text("status-text", model.status.clone(), cst)
+                    }
+                    match prog_opt {
+                        .Some(p) => {
+                            let pst = v.style(ui.Style {
+                                bg: .Some(theme.card),
+                                radius: RADIUS_TOAST,
+                                pad: ui.Insets.all(6.0),
+                            })
+                            v.col("status-progress", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug, style: pst }, |mut v| {
+                                progress_bar(mut v, "bar", .None, p, 128.0, theme, app_accent(0u64, true))
+                            })
+                        }
+                        .None => {
+                            if indeterminate {
+                                let pst = v.style(ui.Style {
+                                    bg: .Some(theme.card),
+                                    radius: RADIUS_TOAST,
+                                    pad: ui.Insets.all(6.0),
+                                })
+                                v.col("status-progress", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug, style: pst }, |mut v| {
+                                    progress_bar(mut v, "bar", .None, 0.35, 128.0, theme, app_accent(0u64, true))
+                                })
+                            }
+                        }
+                    }
+                })
+            })
+        }
+
+        // Active panel.
+        if panel_open {
+            let placement_raw = ov_panel_placement(layout.clone(), sheet_h, at_top, top, bottom, iw)
+            let cw = match placement_raw.content_width {
+                .Some(c) => c,
+                .None => SHEET_DESCRIPTION_WIDTH,
+            }
+            let placement = ov_panel_placement_with_content_width(placement_raw, cw)
+            match layout.sheet_style {
+                SheetStyle.BottomSheet => {
+                    let justify: ui.Justify = if at_top { .Start } else { .End }
+                    v.col("overlay-panel-wrap", ui.Box {
+                        w: .Fill,
+                        h: .Fill,
+                        justify,
+                    }, |mut v| {
+                        ov_render_panel(mut v, model.clone(), layout.clone(), placement.clone(), resources.clone(), theme)
+                    })
+                }
+                SheetStyle.SideColumn { right } => {
+                    let justify: ui.Justify = if right { .End } else { .Start }
+                    v.row("overlay-panel-wrap", ui.Box {
+                        w: .Fill,
+                        h: .Fill,
+                        justify,
+                    }, |mut v| {
+                        ov_render_panel(mut v, model.clone(), layout.clone(), placement.clone(), resources.clone(), theme)
+                    })
+                }
+            }
+
+            // Neighbours strip/column beside the open panel.
+            match model.neighbors.clone() {
+                .Some(neighbors) => {
+                    let nlayout = match layout.sheet_style {
+                        SheetStyle.BottomSheet => NeighborsLayout {
+                            orientation: Orientation.Horizontal,
+                            is_landscape: false,
+                            top_pin: if at_top { .Some(panel_bottom + SHEET_CHIP_GAP) } else { .None },
+                            bottom_pin: if at_top { .None } else { .Some(sheet_h + bottom + SHEET_CHIP_GAP) },
+                            left_pin: .Some(CHIPS_STRIP_INSET),
+                            right_pin: .Some(CHIPS_STRIP_INSET),
+                            viewport_w: if iw - 16.0 > 1.0 { iw - 16.0 } else { 1.0 },
+                            width: SHEET_NEIGHBOR_COLUMN_WIDTH,
+                            viewport_h: vp_h,
+                            long_press_copy: layout.long_press_copy,
+                        },
+                        SheetStyle.SideColumn { right } => {
+                            let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
+                            let width = layout.side_column_width * scale
+                            let nwidth = SHEET_NEIGHBOR_COLUMN_WIDTH * scale
+                            NeighborsLayout {
+                                orientation: Orientation.Vertical,
+                                is_landscape: vp_w > vp_h,
+                                top_pin: .Some(0.0),
+                                bottom_pin: .Some(0.0),
+                                left_pin: if right { .None } else { .Some(width) },
+                                right_pin: if right { .Some(width) } else { .None },
+                                viewport_w: vp_w,
+                                width: nwidth,
+                                viewport_h: vp_h,
+                                long_press_copy: layout.long_press_copy,
+                            }
+                        }
+                    }
+                    match layout.sheet_style {
+                        SheetStyle.BottomSheet => {
+                            let bottom_pad = if at_top { 0.0 } else { sheet_h + bottom + SHEET_CHIP_GAP }
+                            let top_pad = if at_top { panel_bottom + SHEET_CHIP_GAP } else { 0.0 }
+                            v.col("overlay-neighbors-wrap", ui.Box {
+                                w: .Fill,
+                                h: .Fill,
+                                justify: if at_top { .Start } else { .End },
+                                pad: ui.Insets { left: 0.0, right: 0.0, top: top_pad, bottom: bottom_pad },
+                            }, |mut v| {
+                                neighbors_strip(mut v, neighbors.clone(), theme, nlayout.clone())
+                            })
+                        }
+                        SheetStyle.SideColumn { right } => {
+                            let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
+                            let width = layout.side_column_width * scale
+                            let pad_left = if right { 0.0 } else { width + SHEET_PADDING }
+                            let pad_right = if right { width + SHEET_PADDING } else { 0.0 }
+                            v.row("overlay-neighbors-wrap", ui.Box {
+                                w: .Fill,
+                                h: .Fill,
+                                justify: if right { .End } else { .Start },
+                                pad: ui.Insets { left: pad_left, right: pad_right, top: 0.0, bottom: 0.0 },
+                            }, |mut v| {
+                                neighbors_strip(mut v, neighbors.clone(), theme, nlayout.clone())
+                            })
+                        }
+                    }
+                }
+                .None => (),
+            }
+        }
+
+        // Toast above the sheet.
+        match model.toast {
+            .Some(t) => {
+                let ty = toast_y(ih, top, bottom, panel_top, at_top)
+                v.col("overlay-toast-wrap", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    align: .Center,
+                    pad: ui.Insets { left: 0.0, right: 0.0, top: ty, bottom: 0.0 },
+                }, |mut v| {
+                    toast(mut v, "overlay-toast", t.clone(), theme)
+                })
+            }
+            .None => (),
+        }
+
+        // Reserved top-level key when hide diff chrome for tests.
+        let _ = panel_top
+    })
+}
+
+priv fn ov_render_panel(
+    mut v: ui.View<OverlayAction>,
+    model: OverlayModel,
+    layout: OverlayLayout,
+    placement: PanelPlacement,
+    resources: OverlayResources,
+    theme: Theme,
+) {
+    match model.panel {
+        .Some(.Lookup) => {
+            let anchor = match model.panel_anchor() {
+                .Some(a) => a,
+                .None => (0u64, 0u64),
+            }
+            let lookup = match model.lookup.clone() {
+                .Some(l) => l,
+                .None => LookupPanelModel {
+                    line: anchor.0,
+                    char: anchor.1,
+                    loading: model.loading,
+                    ..LookupPanelModel {}
+                },
+            }
+            lookup.show_bookmark = layout.show_bookmark
+            lookup_panel(mut v, lookup, theme, placement)
+        }
+        .Some(.Alternatives) => {
+            match model.alternatives.clone() {
+                .Some(alt_raw) => {
+                    let line = alt_raw.line
+                    let char = alt_raw.char
+                    let fallback = alt_raw.fallback_glyph.clone()
+                    let alt = AlternativesModel {
+                        allow_manual: layout.allow_manual && alt_raw.allow_manual,
+                        fallback_glyph: match fallback {
+                            .Some(g) => .Some(g),
+                            .None => model.glyph_char_at(line, char),
+                        },
+                        preview_image: match resources.preview {
+                            .Some(img) => .Some(img),
+                            .None => .None,
+                        },
+                        preview_line: resources.preview_line,
+                        preview_char: resources.preview_char,
+                        ..alt_raw.clone()
+                    }
+                    alternatives_panel(mut v, alt, theme, placement)
+                }
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+}
+
+priv fn ov_sample_model() -> OverlayModel {
+    let line = GlyphLine {
+        index: 0u64,
+        text: "あ".clone(),
+        chars: ["あ".clone()],
+        boxes: [[0.0, 0.0, 40.0, 40.0]],
+        ..GlyphLine {}
+    }
+    let entry = jp.core.FormattedEntry {
+        term: "あ".clone(),
+        reading_groups: [],
+        deinflection: .None,
+        dictionary_name: .None,
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+    OverlayModel {
+        status: "1 ln | 1 chr | 12ms".clone(),
+        progress: 0.5,
+        loading: false,
+        density: 2.0,
+        image_width: 400u32,
+        image_height: 800u32,
+        lines: [line],
+        selection: .Some(glyph_selection_new(0u64, 0u64, 1u64)),
+        lookup: .Some(LookupPanelModel {
+            line: 0u64,
+            char: 0u64,
+            word: "あ".clone(),
+            entries: [entry],
+            ..LookupPanelModel {}
+        }),
+        alternatives: .Some(AlternativesModel {
+            line: 0u64,
+            char: 0u64,
+            manual: true,
+            candidates: [CandidateModel { ch: "あ".clone(), selected: true, source: "head".clone() }],
+            ..AlternativesModel {}
+        }),
+        neighbors: .Some(NeighborsModel {
+            lines: [NeighborLineModel { line: 0u64, chars: ["あ".clone()] }],
+            selected_line: 0u64,
+            selected_char: 0u64,
+        }),
+        toast: .Some("Copied".clone()),
+        panel: .Some(PanelKind.Lookup),
+        show_back: true,
+        show_diff: true,
+        diff: false,
+        ..OverlayModel {}
+    }
+}
+
+test "overlay model and layout helpers match mobile rules" {
+    let model = ov_sample_model()
+    assert model.points_per_px() == 0.5
+    assert model.image_points() == (200.0, 400.0)
+    assert model.progress_fraction() == .Some(0.5)
+    assert model.panel_anchor() == .Some((0u64, 0u64))
+    assert model.is_selected(0u64, 0u64)
+    assert model.glyph_char_at(0u64, 0u64) == .Some("あ".clone())
+    let negative = OverlayModel {}
+    assert negative.progress_fraction() is .None
+    assert sheet_panel_height(1000.0) == 420.0
+    assert sheet_panel_height(200.0) == 180.0
+    assert sheet_panel_height(2000.0) == 440.0
+    assert panel_opens_at_top(1000.0, 300.0, 0.0, .Some(800.0), .None)
+    assert !panel_opens_at_top(1000.0, 300.0, 0.0, .Some(100.0), .None)
+    assert !panel_opens_at_top(1000.0, 300.0, 0.0, .None, .None)
+    let lines = [GlyphLine { index: 0u64, boxes: [[0.0, 100.0, 20.0, 140.0]], ..GlyphLine {} }]
+    assert char_center_y(lines, 0u64, 0u64, 1.0) == .Some(120.0)
+    assert status_chip_y(1000.0, 8.0, 0.0, true, 700.0, false) == 666.0
+    assert toast_y(1000.0, 8.0, 0.0, 700.0, false) == 636.0
+}
+
+struct OvTestState {
+    diffs: u64 = 0u64
+    tapaways: u64 = 0u64
+    closes: u64 = 0u64
+    lookups: u64 = 0u64
+}
+
+priv fn ov_test_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
+    overlay_view(
+        mut v,
+        ov_sample_model(),
+        OverlayLayout {},
+        OverlayResources {},
+    )
+}
+
+priv fn ov_test_on(mut s: OvTestState, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
+    match msg {
+        .ToggleDiff => s.diffs += 1u64,
+        .TapAway => s.tapaways += 1u64,
+        .ClosePanel => s.closes += 1u64,
+        .Lookup { .. } => s.lookups += 1u64,
+        _ => (),
+    }
+    cmds
+}
+
+test "overlay composes panel neighbours status toast and chrome" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_test_draw)
+    let root = ui.key("overlay-root")
+    assert w.slab.v.decl.find(root) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("glyph-layer")) is Option.Some(_)
+    let panel = root.child("overlay-panel-wrap").child("dictionary-panel-0-0")
+    assert w.slab.v.decl.find(panel) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-neighbors-wrap").child("neighbor-strip")) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-status-wrap").child("overlay-status")) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-toast-wrap").child("overlay-toast")) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-back")) is Option.Some(_)
+    let diff_btn = root.child("overlay-diff-row").child("overlay-diff")
+    assert w.slab.v.decl.find(diff_btn) is Option.Some(_)
+    let state = OvTestState {}
+    w.input_with(mut state, .Activate { id: diff_btn }, ov_test_draw, ov_test_on)
+    w.input_with(mut state, .Activate { id: root.child("overlay-back") }, ov_test_draw, ov_test_on)
+    w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-close") }, ov_test_draw, ov_test_on)
+    assert state.diffs == 1u64 && state.tapaways == 1u64 && state.closes == 1u64
+}
+
+priv fn ov_alt_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
+    let model = OverlayModel {
+        panel: .Some(PanelKind.Alternatives),
+        ..ov_sample_model()
+    }
+    overlay_view(
+        mut v,
+        model,
+        OverlayLayout {
+            sheet_style: SheetStyle.SideColumn { right: true },
+            zoom_mode: ZoomMode.Relayout,
+            input: InputKind.Pointer,
+            viewport_w: 800.0,
+            viewport_h: 600.0,
+            ..OverlayLayout {}
+        },
+        OverlayResources {},
+    )
+}
+
+test "overlay alternatives panel with side column flow" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 800.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_alt_draw)
+    let root = ui.key("overlay-root")
+    assert w.slab.v.decl.find(root.child("overlay-panel-wrap").child("alternatives-panel-0-0")) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-neighbors-wrap").child("neighbor-column")) is Option.Some(_)
+}
