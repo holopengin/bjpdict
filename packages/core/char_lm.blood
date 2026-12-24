@@ -123,7 +123,7 @@ pub fn CharLm.rank(lm: CharLm, context: [u32], candidates: [u32]) -> Vec<u32> {
     out
 }
 
-priv fn toy_lm() -> CharLm {
+priv fn char_lm_toy() -> CharLm {
     // Entries (ngram, count), sorted by zero-padded UTF-16 code units at pack
     // time: 私=100, の=200, を=50, は=30, 私の=40, 私を=5, のは=60, 私は=20.
     let units: [[u32; 4]; 8] = [
@@ -167,7 +167,7 @@ priv fn toy_lm() -> CharLm {
 }
 
 test "char_lm count finds every order and rejects empty/too-long/supplementary" {
-    let lm = toy_lm()
+    let lm = char_lm_toy()
     assert lm.entries() == 8u64
     assert lm.count([0x79C1u32]) == 100u32
     assert lm.count([0x79C1u32, 0x306Eu32]) == 40u32
@@ -178,7 +178,7 @@ test "char_lm count finds every order and rejects empty/too-long/supplementary" 
 }
 
 test "char_lm log_prob backs off from known context to unigram and unseen" {
-    let lm = toy_lm()
+    let lm = char_lm_toy()
     let bigram = lm.log_prob([0x79C1u32], 0x306Eu32)
     let unigram = lm.log_prob([0x8AB0u32], 0x306Eu32)
     assert std.f32.abs(bigram - std.f32.ln(40.0 / 100.0)) < 1e-6
@@ -187,7 +187,7 @@ test "char_lm log_prob backs off from known context to unigram and unseen" {
 }
 
 test "char_lm rank prefers context prediction and keeps input order for ties" {
-    let lm = toy_lm()
+    let lm = char_lm_toy()
     let ranked = lm.rank([0x79C1u32], [0x3092u32, 0x306Eu32])
     assert ranked.len() == 2 && ranked[0] == 0x306Eu32 && ranked[1] == 0x3092u32
     let uni = lm.rank([], [0x306Eu32, 0x306Fu32])
@@ -196,7 +196,7 @@ test "char_lm rank prefers context prediction and keeps input order for ties" {
 
 test "char_lm rejects malformed headers and accepts the shipped Aozora model" {
     assert CharLm.from_bytes([]) is .None
-    let lm = toy_lm()
+    let lm = char_lm_toy()
     // toy length is valid; truncating by one record byte must be refused
     let bytes: Vec<u8> = []
     let i: u64 = 0

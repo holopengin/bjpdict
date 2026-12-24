@@ -1,0 +1,173 @@
+/// Gap candidate generation ported from
+/// `jpdict-core/src/util/gap_candidates.rs`.
+namespace jp.core
+
+pub const GAP_CHAR: u32 = 0x25CC
+pub const GAP_CANDIDATE_MAX: u64 = 15
+pub const PUNCT_DEFAULTS: [u32; 6] = [0x3001u32, 0x3002u32, 0x300Cu32, 0x300Du32, 0x2026u32, 0x30FCu32]
+pub const KANA_DEFAULTS: [u32; 5] = [0x306Fu32, 0x306Eu32, 0x3092u32, 0x306Bu32, 0x3068u32]
+
+pub fn is_offerable(ch: u32) -> bool {
+    if ch == GAP_CHAR { return false }
+    if ch <= 0x1Fu32 || (ch >= 0x7Fu32 && ch <= 0x9Fu32) { return false }
+    !std.text.is_whitespace(std.text.Char(ch))
+}
+
+pub fn generate(
+    alternatives: Vec<Vec<(u32, f32)>>,
+    limit: u64,
+    lm: Option<CharLm>,
+    context: [u32],
+) -> Vec<u32> {
+    let pool: Vec<u32> = []
+    for alts in alternatives {
+        for pair in alts {
+            let ch = pair.0
+            if !is_offerable(ch) { continue }
+            let seen: bool = false
+            for existing in pool { if existing == ch { seen = true; break } }
+            if !seen { pool.push(ch) }
+        }
+    }
+    let ordered: Vec<u32> = match lm {
+        .Some(model) => model.rank(context, pool.view_of()),
+        .None => pool,
+    }
+    let out: Vec<u32> = []
+    let i: u64 = 0u64
+    while i < ordered.len() && i < limit { out.push(ordered[i]); i += 1u64 }
+    out
+}
+
+pub fn fallback(limit: u64, lm: Option<CharLm>, context: [u32]) -> Vec<u32> {
+    let punct: Vec<u32> = []
+    let kana: Vec<u32> = []
+    match lm {
+        .Some(model) => {
+            let p = model.rank(context, PUNCT_DEFAULTS)
+            for x in p { punct.push(x) }
+            let k = model.rank(context, KANA_DEFAULTS)
+            for x in k { kana.push(x) }
+        }
+        .None => {
+            for x in PUNCT_DEFAULTS { punct.push(x) }
+            for x in KANA_DEFAULTS { kana.push(x) }
+        }
+    }
+    let out: Vec<u32> = []
+    let i: u64 = 0u64
+    while i < punct.len() && out.len() < limit { out.push(punct[i]); i += 1u64 }
+    i = 0u64
+    while i < kana.len() && out.len() < limit { out.push(kana[i]); i += 1u64 }
+    out
+}
+
+pub fn context_before(text: str, index: u64) -> Vec<u32> {
+    let chars: Vec<u32> = []
+    for c: u32 in text.chars() { chars.push(c) }
+    let end = if index < chars.len() { index } else { chars.len() }
+    let start = end
+    while start > 0u64 && chars[start - 1u64] != GAP_CHAR && end - start < 3u64 {
+        start -= 1u64
+    }
+    let out: Vec<u32> = []
+    let i = start
+    while i < end { out.push(chars[i]); i += 1u64 }
+    out
+}
+
+priv fn gap_toy_lm() -> Option<CharLm> {
+    let entries: [[u32; 5]; 11] = [
+        [0x79C1, 0, 0, 0, 100],
+        [0x306E, 0, 0, 0, 200],
+        [0x3092, 0, 0, 0, 50],
+        [0x306F, 0, 0, 0, 30],
+        [0x3001, 0, 0, 0, 80],
+        [0x3002, 0, 0, 0, 70],
+        [0x79C1, 0x306E, 0, 0, 40],
+        [0x79C1, 0x3092, 0, 0, 30],
+        [0x306E, 0x306F, 0, 0, 60],
+        [0x4ECA, 0x65E5, 0, 0, 90],
+        [0x65E5, 0x306F, 0, 0, 50],
+    ]
+    let recs: Vec<(u64, u64)> = []
+    let i: u64 = 0u64
+    while i < 11u64 {
+        let key = entries[i][0].to_u64() << 48u64
+            | entries[i][1].to_u64() << 32u64
+            | entries[i][2].to_u64() << 16u64
+            | entries[i][3].to_u64()
+        recs.push((key, i))
+        i += 1u64
+    }
+    recs.sort_by(|a: (u64, u64), b: (u64, u64)| -> std.Ordering { a.0.cmp(b.0) })
+    let bytes: Vec<u8> = []
+    bytes.push_u32_le(0x314D4C43u32)
+    bytes.push_u32_le(11u32)
+    bytes.push_u32_le(4u32)
+    bytes.push_u32_le(500u32)
+    for r in recs {
+        let row = entries[r.1]
+        bytes.push_u16_le(row[0].to_u16())
+        bytes.push_u16_le(row[1].to_u16())
+        bytes.push_u16_le(row[2].to_u16())
+        bytes.push_u16_le(row[3].to_u16())
+        bytes.push_u16_le(row[4].to_u16())
+    }
+    CharLm.from_bytes(bytes)
+}
+
+test "pool comes from every timestep in discovery order" {
+    let a0: Vec<(u32, f32)> = []
+    a0.push((0x3001u32, 0.9f32)); a0.push((0x306Eu32, 0.5f32))
+    let a1: Vec<(u32, f32)> = []
+    a1.push((0x3000u32, 0.9f32)); a1.push((0x306Eu32, 0.8f32)); a1.push((0x79C1u32, 0.3f32))
+    let a2: Vec<(u32, f32)> = []
+    a2.push((0x25CCu32, 0.1f32)); a2.push((0x3002u32, 0.2f32))
+    let raw: Vec<Vec<(u32, f32)>> = [a0, a1, a2]
+    let got = generate(raw, GAP_CANDIDATE_MAX, .None, [])
+    assert got.len() == 4u64
+    assert got[0] == 0x3001u32 && got[1] == 0x306Eu32 && got[2] == 0x79C1u32 && got[3] == 0x3002u32
+}
+
+test "model reorders pool by context" {
+    let Some(lm) = gap_toy_lm() else { assert false; return }
+    let a0: Vec<(u32, f32)> = []
+    a0.push((0x3092u32, 0.9f32))
+    let a1: Vec<(u32, f32)> = []
+    a1.push((0x306Eu32, 0.8f32)); a1.push((0x79C1u32, 0.1f32))
+    let raw: Vec<Vec<(u32, f32)>> = [a0, a1]
+    let none = generate(raw.clone(), GAP_CANDIDATE_MAX, .None, [])
+    assert none.len() == 3u64 && none[0] == 0x3092u32 && none[1] == 0x306Eu32 && none[2] == 0x79C1u32
+    let with = generate(raw, GAP_CANDIDATE_MAX, .Some(lm), [0x79C1u32])
+    assert with.len() == 3u64 && with[0] == 0x306Eu32 && with[1] == 0x3092u32 && with[2] == 0x79C1u32
+}
+
+test "empty pool falls back to punctuation then kana, model orders within class" {
+    let empty: Vec<Vec<(u32, f32)>> = []
+    assert generate(empty, GAP_CANDIDATE_MAX, .None, []).len() == 0u64
+    let fb = fallback(GAP_CANDIDATE_MAX, .None, [])
+    assert fb[0] == 0x3001u32
+    let Some(lm) = gap_toy_lm() else { assert false; return }
+    let fbm = fallback(GAP_CANDIDATE_MAX, .Some(lm), [0x79C1u32])
+    assert fbm[0] == 0x3001u32 || fbm[0] == 0x3002u32
+}
+
+test "context drops placeholder and older characters" {
+    let c = context_before("あいうえお", 5u64)
+    assert c.len() == 3u64 && c[0] == 0x3046u32 && c[1] == 0x3048u32 && c[2] == 0x304Au32
+    let c2 = context_before("あいうえお", 2u64)
+    assert c2.len() == 2u64 && c2[0] == 0x3042u32 && c2[1] == 0x3044u32
+    let c3 = context_before("あ◌う", 2u64)
+    assert c3.len() == 0u64
+    assert context_before("", 0u64).len() == 0u64
+}
+
+test "offerable rejects placeholder blank and controls" {
+    assert !is_offerable(0x25CCu32)
+    assert !is_offerable(0x3000u32)
+    assert !is_offerable(10u32)
+    assert is_offerable(0x3001u32)
+    assert is_offerable(0x79C1u32)
+    assert is_offerable('a')
+}

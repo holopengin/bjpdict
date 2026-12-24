@@ -1,0 +1,244 @@
+/// Pure ruby-gutter trim ported from `jpdict-core/src/gutter_trim.rs`.
+namespace jp.core
+
+priv fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn crop_bounds(
+    b: BoundingBox,
+    luminance: [f32],
+    image_width: u32,
+    image_height: u32,
+) -> Option<(i32, i32, u64, u64)> {
+    if image_width == 0u32 || image_height == 0u32 { return .None }
+    let iw = image_width.to_i32()
+    let ih = image_height.to_i32()
+    if iw <= 0 || ih <= 0 { return .None }
+    let expected = image_width.to_u64() * image_height.to_u64()
+    if luminance.len < expected { return .None }
+    let x0 = clamp_i32(b.x, 0, iw - 1)
+    let x1 = clamp_i32(b.x + b.w, 1, iw)
+    let y0 = clamp_i32(b.y, 0, ih - 1)
+    let y1 = clamp_i32(b.y + b.h, 1, ih)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some((x0, y0, (x1 - x0).to_u64(), (y1 - y0).to_u64()))
+}
+
+pub fn find_ruby_gutter_cut(
+    b: BoundingBox,
+    luminance: [f32],
+    image_width: u32,
+    image_height: u32,
+) -> Option<i32> {
+    let (x0, y0, bw, bh) = crop_bounds(b, luminance, image_width, image_height)?
+    if bw < 24u64 || bh < 64u64 { return .None }
+    let iw = image_width.to_u64()
+    let crop: Vec<f32> = Vec.with_capacity(bw * bh)
+    let y: u64 = 0u64
+    while y < bh {
+        let row = (y0.to_u64() + y) * iw + x0.to_u64()
+        let x: u64 = 0u64
+        while x < bw {
+            crop.push(luminance[row + x])
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let border: Vec<f32> = []
+    let bi: u64 = 0u64
+    while bi < bw {
+        border.push(crop[bi])
+        border.push(crop[(bh - 1u64) * bw + bi])
+        bi += 7u64
+    }
+    bi = 0u64
+    while bi < bh {
+        border.push(crop[bi * bw])
+        border.push(crop[bi * bw + bw - 1u64])
+        bi += 7u64
+    }
+    if border.len() == 0u64 { return .None }
+    std.slice.sort_f32(mut border.view_of_mut())
+    let bg_light = border[border.len() / 2u64] > 128.0
+    let frac: Vec<f32> = Vec.with_capacity(bw)
+    let x: u64 = 0u64
+    while x < bw {
+        let m: u64 = 0u64
+        let yy: u64 = 0u64
+        while yy < bh {
+            let v = crop[yy * bw + x]
+            let ink = if bg_light { v < 110.0 } else { v > 145.0 }
+            if ink { m += 1u64 }
+            yy += 1u64
+        }
+        frac.push(m.to_f32() / bh.to_f32())
+        x += 1u64
+    }
+    let lo_raw = (bw.to_f32() * 0.40).to_u64()
+    let lo = if lo_raw < bw - 1u64 { lo_raw } else { bw - 1u64 }
+    let hi_floor = (bw.to_f32() * 0.80).to_u64()
+    let hi_raw = if hi_floor > lo + 1u64 { hi_floor } else { lo + 1u64 }
+    let hi = if hi_raw < bw { hi_raw } else { bw }
+
+    let x: u64 = lo
+    while x + 2u64 < hi {
+        if frac[x] < 0.04 && frac[x + 1u64] < 0.04 && frac[x + 2u64] < 0.04 {
+            let follows: bool = false
+            let k_hi = if x + 11u64 < bw { x + 11u64 } else { bw }
+            let k = x + 3u64
+            while k < k_hi {
+                if frac[k] >= 0.04 { follows = true; break }
+                k += 1u64
+            }
+            if follows {
+                return .Some(x0 + x.to_i32())
+            }
+            x += 3u64
+        } else {
+            x += 1u64
+        }
+    }
+
+    let min_f = std.f32.MAX
+    let k = lo
+    while k < hi {
+        if frac[k] < min_f { min_f = frac[k] }
+        k += 1u64
+    }
+    if min_f < 0.06 {
+        return .Some(x0 + (bw / 2u64).to_i32())
+    }
+    .None
+}
+
+/// Returns the modified pairs and the number of boxes changed.
+pub fn trim_ruby_gutter_vertical(
+    pairs: Vec<(BoundingBox, RotatedBox)>,
+    luminance: [f32],
+    image_width: u32,
+    image_height: u32,
+) -> (Vec<(BoundingBox, RotatedBox)>, u64) {
+    let vert_w: Vec<i32> = []
+    for p in pairs {
+        if is_vertical_box(p.0) { vert_w.push(p.0.w) }
+    }
+    if vert_w.len() < 2u64 { return (pairs.clone(), 0u64) }
+    vert_w.sort()
+    let med_w = vert_w[vert_w.len() / 2u64]
+    if med_w <= 0 { return (pairs.clone(), 0u64) }
+    let out: Vec<(BoundingBox, RotatedBox)> = Vec.with_capacity(pairs.len())
+    let trimmed: u64 = 0u64
+    for p in pairs {
+        let b = p.0
+        let r = p.1
+        if r.is_rotated() || !is_vertical_box(b) {
+            out.push(p)
+            continue
+        }
+        let w = b.w
+        if w.to_f32() <= med_w.to_f32() * 1.35 || w - med_w < 12 {
+            out.push(p)
+            continue
+        }
+        let cut_opt = find_ruby_gutter_cut(b, luminance, image_width, image_height)
+        let Some(cut) = cut_opt else { out.push(p); continue }
+        if cut <= b.x + 20 || cut >= b.x + b.w - 8 { out.push(p); continue }
+        if (cut - b.x).to_f32() < (w.to_f32() * 0.4).round() { out.push(p); continue }
+        let delta = (b.x + b.w - cut).to_f32()
+        let nb = BoundingBox { w: cut - b.x, ..b }
+        let nr = RotatedBox { w: r.w - delta, cx: r.cx - delta / 2.0, ..r }
+        out.push((nb, nr))
+        trimmed += 1u64
+    }
+    (out, trimmed)
+}
+
+priv fn gutter_bb(x: i32, y: i32, w: i32, h: i32) -> BoundingBox {
+    BoundingBox.new(x, y, w, h, 1.0)
+}
+
+priv fn frame(b: BoundingBox) -> RotatedBox {
+    RotatedBox.new(
+        b.x.to_f32() + b.w.to_f32() / 2.0,
+        b.y.to_f32() + b.h.to_f32() / 2.0,
+        b.w.to_f32(),
+        b.h.to_f32(),
+        0.0,
+        1.0,
+    )
+}
+
+priv fn filled_f32(n: u64, v: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n { out.push(v); i += 1u64 }
+    out
+}
+
+priv fn cut_fixture() -> Vec<f32> {
+    let w: u64 = 400u64
+    let h: u64 = 300u64
+    let lum = filled_f32(w * h, 255.0)
+    let y: u64 = 10u64
+    while y < 230u64 {
+        let x: u64 = 30u64
+        while x < 56u64 { lum[y * w + x] = 0.0; x += 1u64 }
+        x = 66u64
+        while x < 90u64 { lum[y * w + x] = 0.0; x += 1u64 }
+        x = 200u64
+        while x < 260u64 { lum[y * w + x] = 0.0; x += 1u64 }
+        x = 300u64
+        while x < 360u64 { lum[y * w + x] = 0.0; x += 1u64 }
+        y += 1u64
+    }
+    lum
+}
+
+priv fn no_cut_fixture() -> Vec<f32> {
+    let w: u64 = 400u64
+    let h: u64 = 300u64
+    let lum = filled_f32(w * h, 0.0)
+    let x: u64 = 0u64
+    while x < w {
+        lum[x] = 255.0
+        lum[(h - 1u64) * w + x] = 255.0
+        x += 7u64
+    }
+    let y: u64 = 0u64
+    while y < h {
+        lum[y * w] = 255.0
+        lum[y * w + w - 1u64] = 255.0
+        y += 7u64
+    }
+    lum
+}
+
+test "ruby gutter trim cuts the ruby side and syncs frame" {
+    let lum = cut_fixture()
+    let pairs: Vec<(BoundingBox, RotatedBox)> = [
+        (gutter_bb(0, 0, 120, 240), frame(gutter_bb(0, 0, 120, 240))),
+        (gutter_bb(200, 0, 60, 240), frame(gutter_bb(200, 0, 60, 240))),
+        (gutter_bb(300, 0, 60, 240), frame(gutter_bb(300, 0, 60, 240))),
+    ]
+    assert find_ruby_gutter_cut(gutter_bb(0, 0, 120, 240), lum, 400u32, 300u32) == .Some(56)
+    let (out, n) = trim_ruby_gutter_vertical(pairs, lum, 400u32, 300u32)
+    assert n == 1u64
+    assert out[0].0.w == 56
+    assert std.f32.abs(out[0].1.w - 56.0) < 0.01
+    assert std.f32.abs(out[0].1.cx - 28.0) < 0.01
+    assert out[1].0.w == 60 && out[2].0.w == 60
+}
+
+test "solid wide box has no gutter cut" {
+    let lum = no_cut_fixture()
+    let b = gutter_bb(0, 0, 120, 240)
+    assert find_ruby_gutter_cut(b, lum, 400u32, 300u32) is .None
+    let pairs: Vec<(BoundingBox, RotatedBox)> = [
+        (b, frame(b)),
+        (gutter_bb(200, 0, 60, 240), frame(gutter_bb(200, 0, 60, 240))),
+        (gutter_bb(300, 0, 60, 240), frame(gutter_bb(300, 0, 60, 240))),
+    ]
+    let (out, n) = trim_ruby_gutter_vertical(pairs, lum, 400u32, 300u32)
+    assert n == 0u64 && out[0].0.w == 120
+}

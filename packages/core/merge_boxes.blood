@@ -1,0 +1,108 @@
+/// Straight-box overlap merge ported from `jpdict-core/src/merge_boxes.rs`.
+namespace jp.core
+
+pub const X_OVERLAP_THRESHOLD: f32 = 0.40
+
+pub fn should_merge(a: BoundingBox, b: BoundingBox, x_overlap_thresh: f32) -> bool {
+    let (ax1, ay1, ax2, ay2) = (a.x, a.y, a.x + a.w, a.y + a.h)
+    let (bx1, by1, bx2, by2) = (b.x, b.y, b.x + b.w, b.y + b.h)
+    let ix1 = mb_max_i32(ax1, bx1)
+    let iy1 = mb_max_i32(ay1, by1)
+    let ix2 = mb_min_i32(ax2, bx2)
+    let iy2 = mb_min_i32(ay2, by2)
+    if ix1 >= ix2 || iy1 >= iy2 { return false }
+    let inter = (ix2 - ix1).to_f32() * (iy2 - iy1).to_f32()
+    let area_a = a.w.to_i64() * a.h.to_i64()
+    let area_b = b.w.to_i64() * b.h.to_i64()
+    let min_area_i = if area_a < area_b { area_a } else { area_b }
+    if min_area_i <= 0 { return false }
+    let min_area = min_area_i.to_f32()
+    if inter / min_area < x_overlap_thresh { return false }
+    let y_diff = std.f32.abs((ay1 + ay2).to_f32() / 2.0 - (by1 + by2).to_f32() / 2.0)
+    let avg_h = (a.h + b.h).to_f32() / 2.0
+    y_diff <= avg_h
+}
+
+priv fn mb_min_i32(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+priv fn mb_max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+priv fn union_boxes(a: BoundingBox, b: BoundingBox) -> BoundingBox {
+    let x1 = mb_min_i32(a.x, b.x)
+    let y1 = mb_min_i32(a.y, b.y)
+    let x2 = mb_max_i32(a.x + a.w, b.x + b.w)
+    let y2 = mb_max_i32(a.y + a.h, b.y + b.h)
+    let conf = std.f32.max(a.confidence, b.confidence)
+    BoundingBox.new(x1, y1, x2 - x1, y2 - y1, conf)
+}
+
+fn area_i64(b: BoundingBox) -> i64 { b.w.to_i64() * b.h.to_i64() }
+
+pub fn merge_overlapping_boxes(boxes: Vec<BoundingBox>, x_overlap_thresh: f32) -> Vec<BoundingBox> {
+    if boxes.len() < 2u64 { return boxes.clone() }
+    let order: Vec<u64> = Vec.with_capacity(boxes.len())
+    let k: u64 = 0u64
+    while k < boxes.len() {
+        order.push(k)
+        k += 1u64
+    }
+    order.sort_by(|ia: u64, ib: u64| -> std.Ordering {
+        let aa = area_i64(boxes[ia])
+        let ab = area_i64(boxes[ib])
+        if aa != ab {
+            if aa > ab { .Less } else { .Greater }
+        } else {
+            ia.cmp(ib)
+        }
+    })
+    let handled: Vec<bool> = []
+    k = 0u64
+    while k < boxes.len() { handled.push(false); k += 1u64 }
+    let out: Vec<BoundingBox> = Vec.with_capacity(boxes.len())
+    let pos: u64 = 0u64
+    while pos < order.len() {
+        let i = order[pos]
+        if handled[i] { pos += 1u64; continue }
+        let cur = boxes[i]
+        handled[i] = true
+        let jpos: u64 = pos + 1u64
+        while jpos < order.len() {
+            let j = order[jpos]
+            if !handled[j] && should_merge(cur, boxes[j], x_overlap_thresh) {
+                cur = union_boxes(cur, boxes[j])
+                handled[j] = true
+            }
+            jpos += 1u64
+        }
+        out.push(cur)
+        pos += 1u64
+    }
+    out
+}
+
+priv fn merge_bb(x: i32, y: i32, w: i32, h: i32) -> BoundingBox {
+    BoundingBox.new(x, y, w, h, 0.8)
+}
+
+test "overlapping halves union at default threshold" {
+    let boxes: Vec<BoundingBox> = [merge_bb(0, 0, 100, 20), merge_bb(50, 0, 100, 20)]
+    let merged = merge_overlapping_boxes(boxes, 0.40)
+    assert merged.len() == 1u64
+    let m = merged[0]
+    assert m.x == 0 && m.y == 0 && m.w == 150 && m.h == 20
+}
+
+test "small overlap stays split and threshold is live" {
+    let apart: Vec<BoundingBox> = [merge_bb(0, 0, 100, 20), merge_bb(70, 0, 100, 20)]
+    assert merge_overlapping_boxes(apart, 0.40).len() == 2u64
+    let boxes: Vec<BoundingBox> = [merge_bb(0, 0, 100, 20), merge_bb(70, 0, 100, 20)]
+    assert merge_overlapping_boxes(boxes, 0.25).len() == 1u64
+    assert merge_overlapping_boxes(boxes, 0.40).len() == 2u64
+}
+
+test "vertical gate and degenerate boxes never merge" {
+    let stacked: Vec<BoundingBox> = [merge_bb(0, 0, 100, 20), merge_bb(0, 40, 100, 20)]
+    assert merge_overlapping_boxes(stacked, 0.40).len() == 2u64
+    assert !should_merge(merge_bb(0, 0, 100, 20), merge_bb(0, 40, 100, 20), 0.40)
+    assert !should_merge(merge_bb(0, 0, 50, 20), merge_bb(100, 0, 50, 20), 0.0)
+    assert !should_merge(merge_bb(0, 0, 0, 20), merge_bb(0, 0, 50, 20), 0.0)
+}

@@ -48,8 +48,8 @@ reevaluate per ADR 0001.
 
 ## Stage 1 — Core/data/dictionary vertical slice: started
 
-Ported to `packages/core` with tests (43 workspace tests passing; core
-`test_caps: [.Fs]` for real-asset fixture tests using `std.sys.SystemFs`):
+Ported to `packages/core` with tests (core `test_caps: [.Fs]` for real-asset
+fixture tests using `std.sys.SystemFs`):
 
 - `geometry.blood`: `BoundingBox`, `RotatedBox`, constants/axes/corners,
   alignment/inset/contains helpers.
@@ -67,6 +67,14 @@ Ported to `packages/core` with tests (43 workspace tests passing; core
   katakana conversion and loanword long-vowel variants.
 - `deinflector.blood`: JSON-object/array rule loading, deinflection chain
   reasons/types, single-character guard; committed rules asset test.
+- `manual_lookup.blood`: input scope/window cap, Japanese-script detection,
+  romaji primary query and katakana fallback.
+- `merge_boxes.blood`: straight-box overlap threshold, vertical-center gate,
+  stable area-descending greedy union.
+- `gutter_trim.blood`: ruby gutter cut search and vertical box/frame trim
+  with luminance fixtures.
+- `gap_candidates.blood`: gap pool filtering/dedup, context LM reordering,
+  punctuation-then-kana fallback and context-before window.
 
 Data probe in `packages/data`:
 

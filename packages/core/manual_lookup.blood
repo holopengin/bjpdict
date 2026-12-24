@@ -1,0 +1,92 @@
+/// Manual lookup query preparation ported from
+/// `jpdict-core/src/manual_lookup.rs`.
+namespace jp.core
+
+pub const LOOKUP_WINDOW: u64 = 20
+
+pub fn input_scope(text: str) -> str {
+    let trimmed = std.text.trim_start(text)
+    let out: str = ""
+    let count: u64 = 0u64
+    for c: u32 in trimmed.chars() {
+        if count >= LOOKUP_WINDOW { break }
+        out.push_scalar(c)
+        count += 1u64
+    }
+    out
+}
+
+pub fn has_japanese(text: str) -> bool {
+    for c: u32 in text.chars() {
+        if (c >= 0x3041u32 && c <= 0x3096u32)
+            || (c >= 0x30A1u32 && c <= 0x30FAu32)
+            || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+            || (c >= 0x3400u32 && c <= 0x4DBFu32)
+            || (c >= 0xFF66u32 && c <= 0xFF9Du32)
+            || c == 0x30FCu32 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn primary_query(text: str) -> Option<str> {
+    let trimmed = std.text.trim(text)
+    if trimmed.len == 0u64 { return .None }
+    if has_japanese(trimmed) {
+        .Some(trimmed)
+    } else {
+        .Some(to_kana(trimmed))
+    }
+}
+
+pub fn katakana_fallbacks(primary: str) -> Vec<str> {
+    let has_hiragana: bool = false
+    let has_kanji: bool = false
+    for c: u32 in primary.chars() {
+        if c >= 0x3041u32 && c <= 0x3096u32 { has_hiragana = true }
+        if (c >= 0x4E00u32 && c <= 0x9FFFu32) || (c >= 0x3400u32 && c <= 0x4DBFu32) {
+            has_kanji = true
+        }
+    }
+    if !has_hiragana || has_kanji { return [] }
+    katakana_variants(primary)
+}
+
+test "ascii goes through romaji and japanese passes through" {
+    let q = primary_query("neko")
+    assert q == .Some("ねこ")
+    assert primary_query("ねこ") == .Some("ねこ")
+    assert primary_query("猫") == .Some("猫")
+    assert primary_query("   ") is .None
+}
+
+test "japanese script detection across app scripts" {
+    assert has_japanese("ねこ")
+    assert has_japanese("テスト")
+    assert has_japanese("猫")
+    assert has_japanese("ｶﾀｶﾅ")
+    assert !has_japanese("neko")
+}
+
+test "katakana fallback only for hiragana queries" {
+    let fb = katakana_fallbacks("てすと")
+    assert fb.len() == 1u64 && fb[0] == "テスト"
+    let fb2 = katakana_fallbacks("びいる")
+    assert fb2.len() == 2u64 && fb2[0] == "ビイル" && fb2[1] == "ビール"
+    assert katakana_fallbacks("猫").len() == 0u64
+    assert katakana_fallbacks("テスト").len() == 0u64
+}
+
+test "input scope trims and caps at twenty characters" {
+    assert input_scope("食べる") == "食べる"
+    assert input_scope("  食べる") == "食べる"
+    assert input_scope("   ") == ""
+    let long: str = ""
+    let i: u64 = 0u64
+    while i < 21u64 { long.push_scalar(0x3042u32); i += 1u64 }
+    let capped = input_scope(long)
+    assert capped.len == std.text.repeat("あ", 20u64).len
+    assert std.text.char_count(capped) == 20u64
+    assert std.text.char_count(input_scope("")) == 0u64
+}
