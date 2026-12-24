@@ -1,0 +1,156 @@
+/// Geometry types ported from `jpdict-core/src/models.rs`.
+namespace jp.core
+
+/// Mobile `RotatedGeometry.VERTICAL_MIN_ASPECT`: a frame whose reading axis is
+/// at least 1.25x its cross axis is vertical; near-square counts as horizontal.
+pub const VERTICAL_MIN_ASPECT: f32 = 1.25
+
+/// Mobile `RotatedGeometry.AXIS_ALIGNED_TOL_DEG`: 1 degree of upright tolerance.
+pub const AXIS_ALIGNED_TOL_RAD: f32 = 0.017453292519943295
+
+/// Extra straightness allowance for pixel-corner quantization.
+pub const AXIS_ALIGNED_QUANT_TOL_PX: f32 = 1.5
+
+/// Axis-aligned OCR/UI rectangle, matching `models::BoundingBox`.
+@derive(Copy)
+pub struct BoundingBox {
+    pub x: i32
+    pub y: i32
+    pub w: i32
+    pub h: i32
+    pub confidence: f32 = 0.0
+}
+
+pub fn BoundingBox.new(x: i32, y: i32, w: i32, h: i32, confidence: f32) -> BoundingBox {
+    BoundingBox { x, y, w, h, confidence }
+}
+
+pub fn BoundingBox.from_ltrb(left: i32, top: i32, right: i32, bottom: i32) -> BoundingBox {
+    BoundingBox { x: left, y: top, w: right - left, h: bottom - top, confidence: 0.0 }
+}
+
+pub fn BoundingBox.left(b: BoundingBox) -> i32 { b.x }
+pub fn BoundingBox.top(b: BoundingBox) -> i32 { b.y }
+pub fn BoundingBox.right(b: BoundingBox) -> i32 { b.x + b.w }
+pub fn BoundingBox.bottom(b: BoundingBox) -> i32 { b.y + b.h }
+pub fn BoundingBox.width(b: BoundingBox) -> i32 { b.w }
+pub fn BoundingBox.height(b: BoundingBox) -> i32 { b.h }
+pub fn BoundingBox.center_x(b: BoundingBox) -> i32 { b.x + b.w / 2 }
+pub fn BoundingBox.center_y(b: BoundingBox) -> i32 { b.y + b.h / 2 }
+pub fn BoundingBox.is_empty(b: BoundingBox) -> bool { b.w <= 0 || b.h <= 0 }
+
+pub fn BoundingBox.ltrb(b: BoundingBox) -> (i32, i32, i32, i32) {
+    (b.left(), b.top(), b.right(), b.bottom())
+}
+
+/// One line's upright-crop frame, matching `models::RotatedBox`.
+@derive(Copy)
+pub struct RotatedBox {
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub angle: f32 = 0.0
+    pub confidence: f32 = 0.0
+}
+
+pub fn RotatedBox.new(cx: f32, cy: f32, w: f32, h: f32, angle: f32, confidence: f32) -> RotatedBox {
+    let a = angle
+    let half_pi = std.f32.PI / 2.0
+    while a >= half_pi { a -= std.f32.PI }
+    while a < -half_pi { a += std.f32.PI }
+    RotatedBox { cx, cy, w, h, angle: a, confidence }
+}
+
+pub fn RotatedBox.x_axis(b: RotatedBox) -> (f32, f32) {
+    (std.f32.cos(b.angle), std.f32.sin(b.angle))
+}
+
+pub fn RotatedBox.y_axis(b: RotatedBox) -> (f32, f32) {
+    let (x, y) = b.x_axis()
+    (-y, x)
+}
+
+pub fn RotatedBox.origin(b: RotatedBox) -> (f32, f32) {
+    let (xa, ya) = (b.x_axis(), b.y_axis())
+    (
+        b.cx - b.w / 2.0 * xa.0 - b.h / 2.0 * ya.0,
+        b.cy - b.w / 2.0 * xa.1 - b.h / 2.0 * ya.1,
+    )
+}
+
+pub fn RotatedBox.tilt_deg(b: RotatedBox) -> f32 {
+    b.angle * 180.0 / std.f32.PI
+}
+
+pub fn RotatedBox.corners(b: RotatedBox) -> [(f32, f32); 4] {
+    let (ox, oy) = b.origin()
+    let (xa, ya) = (b.x_axis(), b.y_axis())
+    [
+        (ox, oy),
+        (ox + b.w * xa.0, oy + b.w * xa.1),
+        (ox + b.w * xa.0 + b.h * ya.0, oy + b.w * xa.1 + b.h * ya.1),
+        (ox + b.h * ya.0, oy + b.h * ya.1),
+    ]
+}
+
+pub fn RotatedBox.is_vertical(b: RotatedBox) -> bool {
+    b.h >= b.w * VERTICAL_MIN_ASPECT
+}
+
+pub fn RotatedBox.is_axis_aligned(b: RotatedBox) -> bool {
+    let long = std.f32.max(std.f32.max(b.w, b.h), 1.0)
+    let quantization = std.f32.atan(AXIS_ALIGNED_QUANT_TOL_PX / long)
+    std.f32.abs(b.angle) <= std.f32.max(AXIS_ALIGNED_TOL_RAD, quantization)
+}
+
+pub fn RotatedBox.is_rotated(b: RotatedBox) -> bool {
+    !b.is_axis_aligned()
+}
+
+pub fn RotatedBox.unclip(b: RotatedBox, ratio: f32) -> RotatedBox {
+    if b.w <= 1e-6 || b.h <= 1e-6 { return b }
+    let expand = b.w * b.h * ratio / (2.0 * (b.w + b.h))
+    b.inset(-expand, -expand)
+}
+
+pub fn RotatedBox.inset(b: RotatedBox, x_inset: f32, y_inset: f32) -> RotatedBox {
+    RotatedBox { w: b.w - 2.0 * x_inset, h: b.h - 2.0 * y_inset, ..b }
+}
+
+pub fn RotatedBox.contains_point(b: RotatedBox, p: (f32, f32)) -> bool {
+    let (xa, ya) = (b.x_axis(), b.y_axis())
+    let dx = p.0 - b.cx
+    let dy = p.1 - b.cy
+    let lx = dx * xa.0 + dy * xa.1
+    let ly = dx * ya.0 + dy * ya.1
+    std.f32.abs(lx) <= b.w / 2.0 && std.f32.abs(ly) <= b.h / 2.0
+}
+
+test "bounding box helpers" {
+    let b = BoundingBox.from_ltrb(10, 20, 50, 80)
+    assert b.x == 10 && b.y == 20 && b.w == 40 && b.h == 60
+    assert b.right() == 50 && b.bottom() == 80
+    assert b.center_x() == 30 && b.center_y() == 50
+    assert !b.is_empty()
+    assert BoundingBox.new(0, 0, 0, 4, 0.5).is_empty()
+    let (l, t, r, bot) = b.ltrb()
+    assert l == 10 && t == 20 && r == 50 && bot == 80
+}
+
+test "rotated box axes, corners and alignment" {
+    let b = RotatedBox.new(100.0, 200.0, 40.0, 20.0, 0.0, 0.9)
+    let (xa, ya) = b.x_axis()
+    assert std.f32.abs(xa - 1.0) < 1e-6 && std.f32.abs(ya) < 1e-6
+    let (ya2, yb2) = b.y_axis()
+    assert std.f32.abs(ya2) < 1e-6 && std.f32.abs(yb2 - 1.0) < 1e-6
+    let c = b.corners()
+    assert std.f32.abs(c[0].0 - 80.0) < 1e-4 && std.f32.abs(c[0].1 - 190.0) < 1e-4
+    assert b.is_axis_aligned() && !b.is_rotated() && !b.is_vertical()
+    assert RotatedBox.new(0.0, 0.0, 20.0, 40.0, 0.0, 0.0).is_vertical()
+    // angle wraps into [-90°, 90°)
+    let wrapped = RotatedBox.new(0.0, 0.0, 10.0, 10.0, 3.0 * std.f32.PI / 2.0, 0.0)
+    assert wrapped.angle < std.f32.PI / 2.0 && wrapped.angle >= -std.f32.PI / 2.0
+    assert b.contains_point((100.0, 200.0))
+    assert !b.contains_point((121.0, 200.0))
+}

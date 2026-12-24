@@ -1,0 +1,161 @@
+/// Furigana (ruby) geometry rules ported from `jpdict-core/src/furigana.rs`.
+namespace jp.core
+
+const SIZE_RATIO: f32 = 0.3
+const THIN_RATIO: f32 = 0.75
+const HSHORT_RATIO: f32 = 0.85
+const WIDTH_RATIO: f32 = 0.65
+const HWIDTH_RATIO: f32 = 0.65
+const GAP_RATIO: f32 = 0.5
+const OVERLAP_RATIO: f32 = 0.5
+const MAX_FRAC: f32 = 0.12
+const BIG_MIN_FRAC: f32 = 0.2
+
+priv fn i32_min(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+priv fn i32_max(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+priv fn overlap_len(a1: i32, a2: i32, b1: i32, b2: i32) -> i32 {
+    i32_max(i32_min(a2, b2) - i32_max(a1, b1), 0)
+}
+
+priv fn gap_len(a1: i32, a2: i32, b1: i32, b2: i32) -> i32 {
+    i32_max(i32_max(a1, b1) - i32_min(a2, b2), 0)
+}
+
+/// Tiny vertical box hugging a much larger vertical box (either side).
+pub fn is_ruby_vertical(
+    s_raw: BoundingBox,
+    b_raw: BoundingBox,
+    s_un: BoundingBox,
+    b_un: BoundingBox,
+    img_h: i32,
+) -> bool {
+    let img_h = img_h.to_f32()
+    if b_raw.h.to_f32() < img_h * BIG_MIN_FRAC { return false }
+    if s_raw.h.to_f32() >= b_raw.h.to_f32() * SIZE_RATIO { return false }
+    if s_raw.h.to_f32() >= img_h * MAX_FRAC { return false }
+    if s_un.w.to_f32() >= b_un.w.to_f32() * WIDTH_RATIO { return false }
+    let cx = (s_raw.left() + s_raw.right()).to_f32() / 2.0
+    if cx >= b_raw.left().to_f32() && cx <= b_raw.right().to_f32() { return false }
+    if gap_len(s_un.left(), s_un.right(), b_un.left(), b_un.right()).to_f32() > b_un.w.to_f32() * GAP_RATIO {
+        return false
+    }
+    if overlap_len(s_raw.top(), s_raw.bottom(), b_raw.top(), b_raw.bottom()).to_f32() < s_raw.h.to_f32() * OVERLAP_RATIO {
+        return false
+    }
+    true
+}
+
+/// Tiny horizontal box right above a much larger horizontal box; smaller in both axes.
+pub fn is_ruby_horizontal(
+    s_raw: BoundingBox,
+    b_raw: BoundingBox,
+    s_un: BoundingBox,
+    b_un: BoundingBox,
+    img_w: i32,
+    img_h: i32,
+) -> bool {
+    let img_w = img_w.to_f32()
+    let img_h = img_h.to_f32()
+    if b_raw.w.to_f32() < img_w * BIG_MIN_FRAC { return false }
+    if s_raw.h.to_f32() >= b_raw.h.to_f32() * THIN_RATIO { return false }
+    if s_raw.h.to_f32() >= img_h * MAX_FRAC { return false }
+    if s_un.h.to_f32() >= b_un.h.to_f32() * HSHORT_RATIO { return false }
+    if s_un.w.to_f32() >= b_un.w.to_f32() * HWIDTH_RATIO { return false }
+    if s_raw.bottom() > b_raw.top() + 2 { return false }
+    if (b_un.top() - s_un.bottom()).to_f32() > b_un.h.to_f32() * GAP_RATIO { return false }
+    if overlap_len(s_raw.left(), s_raw.right(), b_raw.left(), b_raw.right()).to_f32() < s_raw.w.to_f32() * OVERLAP_RATIO {
+        return false
+    }
+    true
+}
+
+pub fn is_vertical_box(b: BoundingBox) -> bool {
+    b.h.to_f32() >= b.w.to_f32() * VERTICAL_MIN_ASPECT
+}
+
+pub fn is_square_box(b: BoundingBox) -> bool {
+    let w = b.w.to_f32()
+    let h = b.h.to_f32()
+    std.f32.min(w, h) >= std.f32.max(w, h) / VERTICAL_MIN_ASPECT
+}
+
+/// Keep-flags for likely-furigana boxes; `raw`/`uncl` are index-aligned.
+pub fn filter_furigana(raw: [BoundingBox], uncl: [BoundingBox], img_w: i32, img_h: i32) -> Vec<bool> {
+    let n = raw.len
+    let out: Vec<bool> = []
+    if n < 2 {
+        let i: u64 = 0
+        while i < n { out.push(true); i += 1 }
+        return out
+    }
+    let i: u64 = 0
+    while i < n {
+        let small = raw[i]
+        let check_vert = is_vertical_box(small) || is_square_box(small)
+        let check_horiz = !is_vertical_box(small) || is_square_box(small)
+        let keep: bool = true
+        let j: u64 = 0
+        while j < n {
+            if j != i {
+                let big = raw[j]
+                if (check_vert && is_vertical_box(big)
+                        && is_ruby_vertical(small, big, uncl[i], uncl[j], img_h))
+                    || (check_horiz && !is_vertical_box(big)
+                        && is_ruby_horizontal(small, big, uncl[i], uncl[j], img_w, img_h)) {
+                    keep = false
+                    break
+                }
+            }
+            j += 1
+        }
+        out.push(keep)
+        i += 1
+    }
+    out
+}
+
+priv fn rect(l: i32, t: i32, r: i32, b: i32) -> BoundingBox {
+    BoundingBox.new(l, t, r - l, b - t, 1.0)
+}
+
+test "thin ruby strip above its line is ruby" {
+    let big = rect(100, 300, 600, 360)
+    let small = rect(200, 276, 320, 300)
+    let small_un = rect(188, 266, 332, 308)
+    let big_un = rect(90, 290, 610, 370)
+    assert is_ruby_horizontal(small, big, small_un, big_un, 1000, 1000)
+}
+
+test "thin but wide real line is not ruby" {
+    let big = rect(100, 300, 600, 360)
+    let small = rect(100, 270, 600, 300)
+    let small_un = rect(85, 258, 615, 312)
+    let big_un = rect(90, 290, 610, 370)
+    assert !is_ruby_horizontal(small, big, small_un, big_un, 1000, 1000)
+}
+
+test "narrow short column beside its column is ruby" {
+    let big = rect(300, 50, 360, 850)
+    let small = rect(276, 200, 300, 300)
+    let small_un = rect(266, 190, 310, 310)
+    let big_un = rect(290, 40, 370, 860)
+    assert is_ruby_vertical(small, big, small_un, big_un, 1000)
+}
+
+test "full width short column is not ruby" {
+    let big = rect(300, 50, 360, 850)
+    let small = rect(300, 200, 360, 300)
+    let small_un = rect(290, 190, 370, 310)
+    let big_un = rect(290, 40, 370, 860)
+    assert !is_ruby_vertical(small, big, small_un, big_un, 1000)
+}
+
+test "filter keeps ruby out of image lines" {
+    let big = rect(100, 300, 600, 330)
+    let small = rect(200, 286, 320, 300)
+    let raw: [BoundingBox] = [big, small]
+    let uncl: [BoundingBox] = [rect(90, 290, 610, 340), rect(188, 276, 332, 310)]
+    let keep = filter_furigana(raw, uncl, 1000, 1000)
+    assert keep.len() == 2 && keep[0] && !keep[1]
+}

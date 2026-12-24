@@ -1,0 +1,51 @@
+/// Ruby style resolution ported from `jpdict-core/src/ruby_style.rs`.
+namespace jp.core
+
+/// Resolved ruby treatment for one renderer input, as plain data.
+@derive(Copy)
+pub struct RubyStyle {
+    pub base_size: f32
+    pub ruby_size: f32
+    pub base: [f32; 3]
+    pub ruby: [f32; 3]
+    pub bold: bool
+}
+
+pub const BODY_TEXT_SIZE: f32 = 15.0
+pub const BODY_RUBY_SIZE: f32 = 9.0
+pub const RUBY_GRAY: [f32; 3] = [0.75, 0.75, 0.75]
+
+/// Resolve the ruby treatment: `is_mini = true` is the definition body
+/// (white regular base at body size); false is the headword/term display
+/// (32pt bold cyan base).
+pub fn ruby_style(is_mini: bool) -> RubyStyle {
+    if is_mini {
+        RubyStyle {
+            base_size: BODY_TEXT_SIZE,
+            ruby_size: BODY_RUBY_SIZE,
+            base: [1.0, 1.0, 1.0],
+            ruby: RUBY_GRAY,
+            bold: false,
+        }
+    } else {
+        RubyStyle {
+            base_size: 32.0,
+            ruby_size: 13.0,
+            base: [0.0, 1.0, 1.0],
+            ruby: RUBY_GRAY,
+            bold: true,
+        }
+    }
+}
+
+test "mini ruby is white regular at body size" {
+    let s = ruby_style(true)
+    assert s.base_size == BODY_TEXT_SIZE && s.ruby_size == BODY_RUBY_SIZE
+    assert s.base == [1.0, 1.0, 1.0] && s.ruby == RUBY_GRAY && !s.bold
+}
+
+test "term ruby is bold cyan at 32pt" {
+    let s = ruby_style(false)
+    assert s.base_size == 32.0 && s.ruby_size == 13.0
+    assert s.base == [0.0, 1.0, 1.0] && s.ruby == RUBY_GRAY && s.bold
+}

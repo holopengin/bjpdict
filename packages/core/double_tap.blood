@@ -1,0 +1,86 @@
+/// Pure double-tap zoom math ported from `jpdict-core/src/overlay/double_tap.rs`.
+namespace jp.core
+
+pub const ZOOMED_SCALE: f32 = 2.5
+pub const MIN_SCALE: f32 = 0.5
+pub const REST_SCALE: f32 = 1.0
+pub const MAX_SCALE: f32 = 5.0
+pub const ANIM_DURATION_MS: u64 = 200
+pub const REST_THRESHOLD: f32 = 1.05
+
+/// Plain camera state after a double-tap (`screen = local * scale + trans`).
+@derive(Copy)
+pub struct ZoomState {
+    pub scale: f32 = REST_SCALE
+    pub trans_x: f32 = 0.0
+    pub trans_y: f32 = 0.0
+}
+
+pub fn ZoomState.new(scale: f32, trans_x: f32, trans_y: f32) -> ZoomState {
+    ZoomState { scale, trans_x, trans_y }
+}
+
+pub fn toggle(
+    current_scale: f32,
+    current_trans_x: f32,
+    current_trans_y: f32,
+    focus_x: f32,
+    focus_y: f32,
+) -> ZoomState {
+    toggle_to(current_scale, current_trans_x, current_trans_y, focus_x, focus_y, ZOOMED_SCALE)
+}
+
+pub fn toggle_to(
+    current_scale: f32,
+    current_trans_x: f32,
+    current_trans_y: f32,
+    focus_x: f32,
+    focus_y: f32,
+    zoomed_scale: f32,
+) -> ZoomState {
+    if current_scale > REST_THRESHOLD {
+        return ZoomState {}
+    }
+    let target = std.f32.clamp(zoomed_scale, MIN_SCALE, MAX_SCALE)
+    let safe_scale = std.f32.max(current_scale, 0.01)
+    let factor = target / safe_scale
+    ZoomState {
+        scale: target,
+        trans_x: focus_x - (focus_x - current_trans_x) * factor,
+        trans_y: focus_y - (focus_y - current_trans_y) * factor,
+    }
+}
+
+test "toggle from rest zooms to default level" {
+    let next = toggle(1.0, 0.0, 0.0, 100.0, 200.0)
+    assert next.scale == 2.5
+    // tap point stays stationary
+    assert std.f32.abs(100.0 - (100.0 * next.scale + next.trans_x)) < 1e-3
+    assert std.f32.abs(200.0 - (200.0 * next.scale + next.trans_y)) < 1e-3
+}
+
+test "toggle from zoomed resets to identity" {
+    let next = toggle(2.5, -300.0, -400.0, 100.0, 200.0)
+    assert next.scale == 1.0 && next.trans_x == 0.0 && next.trans_y == 0.0
+    let from_pinch = toggle(1.8, 10.0, 20.0, 100.0, 200.0)
+    assert from_pinch.scale == 1.0 && from_pinch.trans_x == 0.0 && from_pinch.trans_y == 0.0
+    let drift = toggle(1.02, 0.0, 0.0, 100.0, 200.0)
+    assert drift.scale == 2.5
+}
+
+test "zoom from panned state keeps focus stationary" {
+    let next = toggle(1.0, 50.0, -30.0, 400.0, 500.0)
+    assert next.scale == 2.5
+    let local_x = 400.0 - 50.0
+    let local_y = 500.0 + 30.0
+    assert std.f32.abs(400.0 - (local_x * next.scale + next.trans_x)) < 1e-3
+    assert std.f32.abs(500.0 - (local_y * next.scale + next.trans_y)) < 1e-3
+}
+
+test "zoom target clamps to max scale and floor differs from rest" {
+    let clamped = toggle_to(1.0, 0.0, 0.0, 100.0, 200.0, 9.0)
+    assert clamped.scale == 5.0
+    assert MIN_SCALE < REST_SCALE && REST_SCALE == 1.0
+    let from_zoomed = toggle(ZOOMED_SCALE, 0.0, 0.0, 0.0, 0.0)
+    assert from_zoomed.scale == REST_SCALE
+}

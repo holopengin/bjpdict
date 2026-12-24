@@ -1,0 +1,159 @@
+/// Pitch-accent payload parsing ported from `jpdict-core/src/util/pitch.rs`.
+namespace jp.core
+
+/// Gson `JsonPrimitive.asInt` semantics: integer numbers, truncating floats,
+/// and numeric strings; booleans/objects/arrays/null are skipped.
+priv fn gson_int(c: std.json.Cursor) -> Option<i64> fails { std.json.Bad } {
+    match c.kind()? {
+        .Number => {
+            try {
+                .Some(c.as_i64()?)
+            } catch {
+                std.json.Bad { .. } => {
+                    // A float number must still be valid JSON; as_f64 low-level
+                    // accepts numeric text, so try that and truncate.
+                    try {
+                        let f = c.as_f64()?
+                        if std.f64.is_finite(f) {
+                            .Some(std.f64.trunc(f).to_i64())
+                        } else {
+                            .None
+                        }
+                    } catch {
+                        std.json.Bad { .. } => .None
+                    }
+                }
+            }
+        }
+        .Str => {
+            let s = c.as_str()?
+            try {
+                .Some(std.num.parse_i64(s)?)
+            } catch {
+                std.Malformed { .. } | std.Overflow { .. } => .None
+            }
+        }
+        .Bool | .Null | .Object | .Array => .None,
+    }
+}
+
+priv fn elem_position(elem: std.json.Cursor) -> Option<i32> fails { std.json.Bad } {
+    if !(elem.kind()? is .Object) { return .None }
+    let pos_cursor = match elem.get_field("position")? {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    match gson_int(pos_cursor)? {
+        .Some(n) => .Some(n.to_i32()),
+        .None => .None,
+    }
+}
+
+priv fn positions_impl(text: str) -> Option<Vec<i32>> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(text)
+    if !(root.kind()? is .Object) { return .None }
+
+    let reading_present = match root.get_field("reading")? {
+        .Some(_) => true,
+        .None => false,
+    }
+    if !reading_present { return .None }
+
+    let pitches = match root.get_field("pitches")? {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if !(pitches.kind()? is .Array) { return .None }
+
+    let out: Vec<i32> = []
+    let cur = pitches
+    loop {
+        match cur.next_elem()? {
+            .None => break,
+            .Some(elem) => match elem_position(elem)? {
+                .Some(n) => out.push(n),
+                .None => (),
+            },
+        }
+    }
+    out.sort()
+    out.dedup()
+    .Some(out)
+}
+
+/// Downstep positions from a stored pitch payload, or None when the entry is
+/// not pitch data (`{"reading":…, "pitches":[{"position":N},…]}`).
+pub fn pitch_positions_of(definitions_json: str) -> Option<Vec<i32>> {
+    try {
+        positions_impl(definitions_json)?
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+pub fn pitch_reading_of(definitions_json: str) -> Option<str> {
+    let root = std.json.Cursor.new(definitions_json)
+    let reading: Option<str> = try {
+        if !(root.kind()? is .Object) { return .None }
+        match root.get_field("reading")? {
+            .Some(r) => {
+                if r.kind()? is .Str {
+                    .Some(r.as_str()?)
+                } else {
+                    .None
+                }
+            }
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    reading
+}
+
+test "positions parsed from kanjium payload" {
+    let got = pitch_positions_of("{\"reading\":\"ひと\",\"pitches\":[{\"position\":0},{\"position\":2}]}")
+    match got {
+        .Some(v) => assert v.len() == 2 && v[0] == 0 && v[1] == 2,
+        .None => assert false,
+    }
+    let got2 = pitch_positions_of("{\"reading\":\"あ\",\"pitches\":[{\"position\":3},{\"position\":0},{\"position\":3}]}")
+    match got2 {
+        .Some(v) => assert v.len() == 2 && v[0] == 0 && v[1] == 3,
+        .None => assert false,
+    }
+}
+
+test "float and string positions follow gson semantics" {
+    match pitch_positions_of("{\"reading\":\"きみ\",\"pitches\":[{\"position\":1.0}]}") {
+        .Some(v) => assert v.len() == 1 && v[0] == 1,
+        .None => assert false,
+    }
+    match pitch_positions_of("{\"reading\":\"きみ\",\"pitches\":[{\"position\":2.0},{\"position\":1.9}]}") {
+        .Some(v) => assert v.len() == 2 && v[0] == 1 && v[1] == 2,
+        .None => assert false,
+    }
+    match pitch_positions_of("{\"reading\":\"きみ\",\"pitches\":[{\"position\":\"3\"},{\"position\":1}]}") {
+        .Some(v) => assert v.len() == 2 && v[0] == 1 && v[1] == 3,
+        .None => assert false,
+    }
+    match pitch_positions_of("{\"reading\":\"きみ\",\"pitches\":[{\"position\":true},{\"position\":1}]}") {
+        .Some(v) => assert v.len() == 1 && v[0] == 1,
+        .None => assert false,
+    }
+}
+
+test "non pitch payloads are rejected" {
+    assert pitch_positions_of("\"just a gloss\"") == .None
+    assert pitch_positions_of("{\"glossary\":\"x\"}") == .None
+    assert pitch_positions_of("{\"pitches\":[{\"position\":1}]}") == .None
+    assert pitch_positions_of("{\"reading\":\"きみ\"}") == .None
+    assert pitch_positions_of("not json{[") == .None
+    assert pitch_positions_of("") == .None
+}
+
+test "reading extracted" {
+    assert pitch_reading_of("{\"reading\":\"きみ\",\"pitches\":[{\"position\":1}]}") == .Some("きみ")
+    assert pitch_reading_of("{\"pitches\":[]}") == .None
+    assert pitch_reading_of("nope") == .None
+}
