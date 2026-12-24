@@ -565,6 +565,115 @@ priv fn ov_render_panel(
     }
 }
 
+/// Build the shared overlay UI model from a core `OverlaySession`
+/// `ViewSnapshot`, bridging the pure state machine to the renderer.
+pub fn overlay_model_from_snapshot(snapshot: jp.core.ViewSnapshot) -> OverlayModel {
+    let lines: Vec<GlyphLine> = []
+    for sl in snapshot.lines {
+        lines.push(GlyphLine {
+            index: sl.index,
+            text: sl.text.clone(),
+            chars: sl.chars.clone(),
+            boxes: sl.boxes.clone(),
+            tilt: sl.tilt,
+            vertical: sl.vertical,
+            screen_text: sl.screen_text,
+            glyph_scale: sl.glyph_scale,
+            char_scales: sl.char_scales.clone(),
+            half_width: sl.half_width.clone(),
+            quad: sl.quad,
+        })
+    }
+    let selection: Option<GlyphSelection> = match snapshot.selection {
+        .Some(sel) => .Some(glyph_selection_new(sel.line, sel.char_idx, sel.length)),
+        .None => .None,
+    }
+    let lookup: Option<LookupPanelModel> = match snapshot.lookup {
+        .Some(lk) => .Some(LookupPanelModel {
+            line: lk.line,
+            char: lk.char_idx,
+            word: lk.word.clone(),
+            loading: lk.loading,
+            entries: lk.entries.clone(),
+            show_pitch: snapshot.show_pitch,
+            show_bookmark: true,
+            show_alternatives: true,
+            show_copy: true,
+            show_close: true,
+        }),
+        .None => .None,
+    }
+    let alternatives: Option<AlternativesModel> = match snapshot.alternatives {
+        .Some(alt) => {
+            let cands: Vec<CandidateModel> = []
+            for c in alt.candidates {
+                cands.push(CandidateModel {
+                    ch: c.ch.clone(),
+                    selected: c.selected,
+                    source: c.source.clone(),
+                })
+            }
+            .Some(AlternativesModel {
+                line: alt.line,
+                char: alt.char_idx,
+                manual: alt.manual,
+                candidates: cands,
+                allow_manual: true,
+                fallback_glyph: .None,
+                manual_text: "",
+                preview_image: .None,
+                preview_line: 0u64,
+                preview_char: 0u64,
+            })
+        }
+        .None => .None,
+    }
+    let neighbors: Option<NeighborsModel> = match snapshot.neighbors {
+        .Some(nb) => {
+            let nls: Vec<NeighborLineModel> = []
+            for nl in nb.lines {
+                nls.push(NeighborLineModel { line: nl.line, chars: nl.chars.clone() })
+            }
+            .Some(NeighborsModel {
+                lines: nls,
+                selected_line: nb.selected_line,
+                selected_char: nb.selected_char,
+            })
+        }
+        .None => .None,
+    }
+    let panel: Option<PanelKind> = match snapshot.panel {
+        .Some(.Lookup) => .Some(PanelKind.Lookup),
+        .Some(.Alternatives) => .Some(PanelKind.Alternatives),
+        _ => .None,
+    }
+    let progress = match snapshot.progress {
+        .Some(v) => v,
+        .None => -1.0,
+    }
+    OverlayModel {
+        generation: snapshot.generation,
+        status: snapshot.status.clone(),
+        progress,
+        loading: snapshot.loading,
+        density: snapshot.density,
+        status_bar_height: snapshot.status_bar_height,
+        image_width: snapshot.image_width,
+        image_height: snapshot.image_height,
+        lines,
+        selection,
+        lookup,
+        alternatives,
+        neighbors,
+        toast: snapshot.toast.clone(),
+        panel,
+        show_back: snapshot.show_back,
+        show_diff: snapshot.show_diff,
+        diff: false,
+        overlay_screenshot_alpha: snapshot.overlay_screenshot_alpha,
+    }
+}
+
 priv fn ov_sample_model() -> OverlayModel {
     let line = GlyphLine {
         index: 0u64,
@@ -718,4 +827,29 @@ test "overlay alternatives panel with side column flow" {
     let root = ui.key("overlay-root")
     assert w.slab.v.decl.find(root.child("overlay-panel-wrap").child("alternatives-panel-0-0")) is Option.Some(_)
     assert w.slab.v.decl.find(root.child("overlay-neighbors-wrap").child("neighbor-column")) is Option.Some(_)
+}
+
+test "snapshot bridge builds overlay lines panel and selection" {
+    let s = jp.core.OverlaySession.new(400u32, 800u32, 411.0, 914.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あ".clone()
+    lr.char_boxes = [jp.core.BoundingBox.new(10, 20, 30, 40, 1.0)]
+    s.set_lines([lr], [])
+    s.set_cursor(0u64, 0u64)
+    s.panel = .Lookup
+    s.show_back = true
+    s.show_diff = true
+    s.status = "ok".clone()
+    s.toast = .Some("Copied".clone())
+    let snap = s.view_snapshot()
+    let model = overlay_model_from_snapshot(snap)
+    assert model.image_width == 400u32 && model.image_height == 800u32
+    assert model.lines.len() == 1u64
+    assert model.lines[0u64].index == 0u64
+    assert model.lines[0u64].text == "あ"
+    assert model.lines[0u64].boxes[0u64] == [10.0, 20.0, 40.0, 60.0]
+    assert model.selection == .Some(glyph_selection_new(0u64, 0u64, 1u64))
+    assert model.panel == .Some(PanelKind.Lookup)
+    assert model.show_back && model.show_diff
+    assert model.status == "ok" && model.toast == .Some("Copied".clone())
 }

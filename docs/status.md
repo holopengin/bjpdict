@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 304 workspace tests (core 184, data 72, ocr 14, ui 33, app 1).
+- Tests now 306 workspace tests (core 184, data 72, ocr 14, ui 35, app 1).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -293,5 +293,8 @@ Next Stage 3 slices: font registration and screenshot goldens. See
   and full overlay composition (image/diff background, glyph layer, back/diff
   chrome, status/progress chip, lookup/alternatives panels, neighbour strip or
   column, toast) with headless activation tests.
-- Still to port in Stage 4: drag/pan gesture tracker + pinch/wheel/zoom, long
-  press copy, rotated glyph rendering and visual goldens.
+- `overlay_model_from_snapshot` bridges `jp.core.OverlaySession`'s
+  `ViewSnapshot` directly into `OverlayModel`; pure `PanProgress`/`pan_step`
+  value transitions port `DragTracker` for host-owned drag state.
+- Still to port in Stage 4: wiring pan/pinch/wheel/zoom into the overlay view,
+  long-press copy, rotated glyph rendering and visual goldens.

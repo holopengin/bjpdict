@@ -53,6 +53,7 @@ pub fn glyph_line_from_result(index: u64, line: jp.core.LineResult) -> GlyphLine
     }
 }
 
+@derive(std.Eq)
 pub struct GlyphSelection {
     pub line: u64 = 0u64
     pub char: u64 = 0u64
@@ -248,6 +249,54 @@ pub fn blue_scan(rgba: [u8]) -> Vec<u8> {
 
 pub fn diff_pixels(rgba: [u8]) -> Vec<u8> {
     blue_scan(rgba)
+}
+
+/// Persistent per-gesture pan state, exposed as pure value transitions so
+/// hosts can keep it across view rebuilds (ported from `DragTracker`).
+@derive(Copy)
+pub struct PanProgress {
+    pub dragged: bool = false
+    pub prev_x: f32 = 0.0
+    pub prev_y: f32 = 0.0
+    pub disabled: bool = false
+    pub long_pressed: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct DragEnd {
+    pub dragged: bool = false
+    pub long_pressed: bool = false
+}
+
+pub fn pan_begin() -> PanProgress { PanProgress {} }
+
+pub fn pan_begin_disabled() -> PanProgress {
+    PanProgress { disabled: true, ..PanProgress {} }
+}
+
+pub fn pan_step(st: PanProgress, threshold: f32, dx: f32, dy: f32) -> (PanProgress, Option<(f32, f32)>) {
+    if st.disabled { return (st.clone(), .None) }
+    let dragged = st.dragged || std.f32.abs(dx) > threshold || std.f32.abs(dy) > threshold
+    if !dragged { return (st.clone(), .None) }
+    let step_x = dx - st.prev_x
+    let step_y = dy - st.prev_y
+    let next = PanProgress {
+        dragged: true,
+        prev_x: dx,
+        prev_y: dy,
+        disabled: false,
+        long_pressed: st.long_pressed,
+    }
+    if step_x != 0.0 || step_y != 0.0 { (next, .Some((step_x, step_y))) }
+    else { (next, .None) }
+}
+
+pub fn pan_mark_long_pressed(st: PanProgress) -> PanProgress {
+    PanProgress { long_pressed: true, ..st.clone() }
+}
+
+pub fn pan_end(st: PanProgress) -> (PanProgress, DragEnd) {
+    (PanProgress {}, DragEnd { dragged: st.dragged, long_pressed: st.long_pressed })
 }
 
 /// Render the glyph world layer with positioned paint marks and tap hit
@@ -480,4 +529,26 @@ test "glyph layer paints marks and routes taps" {
     w.input_with(mut state, .Down { x: 90.0, y: 90.0 }, glyph_test_draw, glyph_test_on)
     w.input_with(mut state, .Up { x: 90.0, y: 90.0 }, glyph_test_draw, glyph_test_on)
     assert state.tap_away == 1u64
+}
+
+test "pan tracker keeps incremental deltas across rebuilds" {
+    let st = pan_begin()
+    let (st, d0) = pan_step(st, 8.0, 5.0, 0.0)
+    assert d0 is .None
+    let (st, d1) = pan_step(st, 8.0, 10.0, 2.0)
+    assert d1 == .Some((10.0, 2.0))
+    let (st, d2) = pan_step(st, 8.0, 14.0, 5.0)
+    assert d2 == .Some((4.0, 3.0))
+    let (st, d3) = pan_step(st, 8.0, 14.0, 5.0)
+    assert d3 is .None
+    let (_st, end) = pan_end(st)
+    assert end.dragged && !end.long_pressed
+    let dis = pan_begin_disabled()
+    let (dis, d4) = pan_step(dis, 8.0, 100.0, 100.0)
+    assert d4 is .None
+    let (_dis, end2) = pan_end(dis)
+    assert !end2.dragged
+    let lp = pan_mark_long_pressed(pan_begin())
+    let (_lp, end3) = pan_end(lp)
+    assert !end3.dragged && end3.long_pressed
 }
