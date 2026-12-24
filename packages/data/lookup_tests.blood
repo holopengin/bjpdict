@@ -1,0 +1,253 @@
+/// Database-bound lookup tests ported from `jpdict-core/src/lookup.rs`.
+namespace jp.data
+
+priv fn lt_entry(
+    kanji: str,
+    reading: str,
+    rules: str,
+    definitions: str,
+    did: i64,
+) -> jp.core.DictionaryEntry {
+    jp.core.DictionaryEntry.new(
+        kanji.clone(),
+        reading.clone(),
+        definitions.clone(),
+        rules.clone(),
+        0i32,
+        did,
+    )
+}
+
+priv fn lt_kanji_entry(
+    kanji: str,
+    reading: str,
+    rules: str,
+    definitions: str,
+    did: i64,
+    move onyomi: Option<str>,
+    move kunyomi: Option<str>,
+) -> jp.core.DictionaryEntry {
+    let e = lt_entry(kanji, reading, rules, definitions, did)
+    e.onyomi = onyomi
+    e.kunyomi = kunyomi
+    e
+}
+
+priv fn lt_terms(out: Vec<jp.core.FormattedEntry>) -> Vec<str> {
+    let terms: Vec<str> = []
+    for e in out { terms.push(e.term.clone()) }
+    terms
+}
+
+test "lookup text resolves a word through the shared chain" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", did)])?
+        let .Some(out) = lookup_text(mut db, jp.core.Deinflector.empty(), "食べる") else {
+            assert false
+            return
+        }
+        assert out.matches.len() == 1u64
+        assert out.matches[0].term == "食べる"
+        assert out.matches[0].dictionary_name == .Some("JMdict")
+    }
+}
+
+test "lookup text deinflects and returns the chain without a surface duplicate" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", did)])?
+        let raw = "{\"past\":[{\"kanaIn\":\"た\",\"kanaOut\":\"る\",\"rulesIn\":[],\"rulesOut\":[\"v1\"]}]}"
+        let .Some(d) = jp.core.Deinflector.from_json_str(raw) else { assert false; return }
+        let .Some(out) = lookup_text(mut db, d, "食べた") else { assert false; return }
+        let hit: Option<jp.core.FormattedEntry> = .None
+        for e in out.matches { if e.term == "食べる" { hit = .Some(e.clone()) } }
+        let .Some(h) = hit else { assert false; return }
+        let .Some(chain) = h.deinflection else { assert false; return }
+        assert chain.steps == ["past"]
+        assert chain.surface == "食べた"
+        for e in out.matches { assert e.term != "食べた" }
+    }
+}
+
+test "lookup text searches the longest match from the first character" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", did)])?
+        let .Some(out) = lookup_text(mut db, jp.core.Deinflector.empty(), "食べる。") else {
+            assert false
+            return
+        }
+        assert lt_terms(out.matches) == ["食べる"]
+    }
+}
+
+test "lookup appends per kanji second pass entries" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let jm = db.insert_dictionary("JMdict", 0i32)?
+        let kd = db.insert_dictionary("KANJIDIC", 1i32)?
+        db.insert_entries([
+            lt_entry("食", "たべる", "v1", "[\"eat\"]", jm),
+            lt_kanji_entry("食", "ショク", "", "[\"eat\",\"food\"]", kd, .Some("ショク"), .Some("たべる")),
+        ])?
+        let .Some(out) = lookup_text(mut db, jp.core.Deinflector.empty(), "食") else {
+            assert false
+            return
+        }
+        let saw_kd: bool = false
+        for e in out.matches {
+            if e.dictionary_name == .Some("KANJIDIC") { saw_kd = true }
+        }
+        assert saw_kd
+
+        let jm2 = db.insert_dictionary("JMdict2", 2i32)?
+        let kd2 = db.insert_dictionary("KANJIDIC2", 3i32)?
+        db.insert_entries([
+            lt_entry("日本語", "にほんご", "n", "[\"Japanese language\"]", jm2),
+            lt_kanji_entry("日", "にち", "", "[\"day\"]", kd2, .Some("ニチ"), .Some("ひ")),
+        ])?
+        let .Some(out2) = lookup_text(mut db, jp.core.Deinflector.empty(), "日本語") else {
+            assert false
+            return
+        }
+        assert lt_terms(out2.matches) == ["日本語", "日"]
+        assert out2.matches[1].dictionary_name == .Some("KANJIDIC2")
+    }
+}
+
+test "definition lookup searches glosses and ranks results" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries_with_gloss([lt_entry("食べる", "たべる", "", "[\"to eat\"]", did)], true)?
+        let out = lookup_definition_text(mut db, "eat")?
+        assert out.len() == 1u64 && out[0].term == "食べる"
+        assert out[0].dictionary_name == .Some("JMdict")
+
+        let did2 = db.insert_dictionary("JMdict2", 1i32)?
+        db.insert_entries_with_gloss([
+            lt_entry("立てる", "たてる", "", "[\"to stand\",\"to set up\",\"to erect\",\"to plant\"]", did2),
+            lt_entry("植物", "しょくぶつ", "", "[\"plant\",\"vegetation\"]", did2),
+        ], true)?
+        let ranked = lookup_definition_text(mut db, "plant")?
+        let terms: Vec<str> = []
+        for e in ranked { terms.push(e.term.clone()) }
+        assert terms == ["植物", "立てる"]
+    }
+}
+
+test "definition lookup ignores json markup keys" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries_with_gloss([
+            lt_entry("日本語", "にほんご", "", "[{\"tag\":\"span\",\"content\":\"日本語\"}]", did),
+            lt_entry("スパン", "スパン", "", "[\"span\"]", did),
+        ], true)?
+        let out = lookup_definition_text(mut db, "span")?
+        let terms: Vec<str> = []
+        for e in out { terms.push(e.term.clone()) }
+        assert terms == ["スパン"]
+    }
+}
+
+test "romaji uses the same kana chain and katakana fallbacks" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([
+            lt_entry("猫", "ねこ", "", "[\"cat\"]", did),
+            lt_entry("手", "て", "", "[\"hand\"]", did),
+            lt_entry("テスト", "テスト", "", "[\"test\"]", did),
+            lt_entry("美", "び", "", "[\"beauty\"]", did),
+            lt_entry("ビール", "ビール", "", "[\"beer\"]", did),
+        ])?
+        let .Some(kana) = lookup_text(mut db, jp.core.Deinflector.empty(), "ねこ") else {
+            assert false
+            return
+        }
+        let .Some(romaji) = lookup_japanese_text(mut db, jp.core.Deinflector.empty(), "neko") else {
+            assert false
+            return
+        }
+        assert lt_terms(kana.matches.clone()) == lt_terms(romaji.matches.clone())
+
+        let .Some(tesuto) = lookup_japanese_text(mut db, jp.core.Deinflector.empty(), "tesuto") else {
+            assert false
+            return
+        }
+        assert tesuto.matches[0].term == "テスト"
+
+        let .Some(biiru) = lookup_japanese_text(mut db, jp.core.Deinflector.empty(), "biiru") else {
+            assert false
+            return
+        }
+        assert biiru.matches[0].term == "ビール"
+    }
+}
+
+test "blank input returns nothing and blanks expand the highlight" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", did)])?
+        assert lookup_text(mut db, jp.core.Deinflector.empty(), "   ") is .None
+        assert lookup_text(mut db, jp.core.Deinflector.empty(), "") is .None
+
+        let active: [str; 4] = ["食", "\u{3000}", "べ", "る"]
+        let following = jp.core.following_text(active, 0u64)
+        assert following == "食べる"
+        let .Some(out) = lookup_term_with_kanji(
+            mut db, jp.core.Deinflector.empty(), active, 0u64, following,
+        ) else {
+            assert false
+            return
+        }
+        assert out.max_len == 4u64
+        assert out.matches[0].term == "食べる"
+
+        let .Some(manual) = lookup_text(mut db, jp.core.Deinflector.empty(), "食\u{3000}べる") else {
+            assert false
+            return
+        }
+        assert manual.max_len == 4u64
+        assert manual.matches[0].term == "食べる"
+    }
+}
+
+test "bookmark candidate and saved state are stamped by lookup" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", did)])?
+        let .Some(out) = lookup_text(mut db, jp.core.Deinflector.empty(), "食べる") else {
+            assert false
+            return
+        }
+        let .Some(candidate) = out.matches[0].bookmark.clone() else { assert false; return }
+        assert candidate.kanji == "食べる"
+        assert candidate.reading == "たべる"
+        assert candidate.dictionary_name == "JMdict"
+        assert candidate.definitions_text == "to eat"
+        assert !out.matches[0].bookmark_saved
+        assert toggle_bookmark(mut db, candidate)?
+        let .Some(saved) = lookup_text(mut db, jp.core.Deinflector.empty(), "食べる") else {
+            assert false
+            return
+        }
+        assert saved.matches[0].bookmark_saved
+    }
+}

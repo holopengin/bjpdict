@@ -1,0 +1,78 @@
+/// Bundled dictionary auto-install ported from `jpdict-core/src/data/bundled.rs`.
+namespace jp.data
+
+/// One zip shipped in `assets/dictionaries/`.
+pub struct BundledDictionary {
+    pub file: str
+    pub family: str
+    pub id: str
+    pub source: str
+}
+
+/// The one bundled zip this build ships.
+pub const BUNDLED_DICTIONARIES: [BundledDictionary; 1] = [BundledDictionary {
+    file: "kanjium_pitch_accents.zip",
+    family: "Kanjium Pitch Accents",
+    id: "kanjium-pitch-accents",
+    source: "mifunetoshiro/kanjium @ 685d4d723d6d",
+}]
+
+priv fn bd_get_all(mut db: DictionaryDatabase) -> Vec<jp.core.DictionaryMeta> needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.get_all_dictionaries()?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn bd_join(dir: str, file: str) -> str {
+    if dir.len == 0u64 { return file.clone() }
+    if dir.byte(dir.len - 1u64) == 47u8 {
+        "${dir}${file}"
+    } else {
+        "${dir}/${file}"
+    }
+}
+
+priv fn bd_present(rows: [jp.core.DictionaryMeta], spec: BundledDictionary) -> bool {
+    let blocked: bool = false
+    for d in rows {
+        if name_matches_family(d.name, spec.family) {
+            if d.built_in { return true }
+            let own: bool = match d.catalog_id {
+                .Some(id) => id == spec.id,
+                .None => false,
+            }
+            if !own { blocked = true }
+        }
+    }
+    blocked
+}
+
+/// Install every bundled zip missing from `db`, reading zips from `dict_dir`.
+/// Returns how many imports were performed.
+pub fn ensure_bundled_dictionaries(
+    mut db: DictionaryDatabase,
+    dict_dir: str,
+    specs: [BundledDictionary],
+) -> u64 needs { std.sys.Fs } fails { ImportError } {
+    let installed: u64 = 0u64
+    for spec in specs {
+        let rows = bd_get_all(mut db)?
+        if bd_present(rows.view_of(), spec) { continue }
+        let path = bd_join(dict_dir, spec.file)
+        let exists: bool = try {
+            std.sys.Fs.exists(path)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !exists { continue }
+        let options = ImportOptions {
+            built_in: true,
+            catalog_id: Option<str>.Some(spec.id.clone()),
+        }
+        let _ = import_zip_with(mut db, path, options)?
+        installed += 1u64
+    }
+    installed
+}

@@ -1,0 +1,108 @@
+/// Catalog download integrity verification ported from
+/// `jpdict-core/src/data/download.rs`.
+namespace jp.data
+
+/// Failure raised by download verification.
+pub struct DownloadError {
+    pub message: str
+}
+
+priv fn dl_remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+/// SHA-256 of `data` as lower-case hex.
+pub fn sha256_hex(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+/// Verify an already-downloaded file against the catalog's pinned byte size
+/// and SHA-256. Deletes the file when it does not match.
+pub fn verify_file(
+    path: str,
+    expected_bytes: u64,
+    expected_sha256: str,
+) needs { std.sys.Fs } fails { DownloadError } {
+    let stat_opt: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let Some(check) = stat_opt else {
+        fail DownloadError { message: "cannot open ${path}" }
+    }
+    let actual_bytes = check.len
+    if actual_bytes != expected_bytes {
+        dl_remove_quiet(path)
+        fail DownloadError {
+            message: "size mismatch: got ${actual_bytes} bytes, expected ${expected_bytes}",
+        }
+    }
+    let data_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let Some(data) = data_opt else {
+        dl_remove_quiet(path)
+        fail DownloadError { message: "cannot read ${path}" }
+    }
+    let digest = sha256_hex(data.view_of())
+    if digest != expected_sha256 {
+        dl_remove_quiet(path)
+        fail DownloadError {
+            message: "SHA-256 mismatch: got ${digest}, expected ${expected_sha256}",
+        }
+    }
+}
+
+/// Stream simulated chunks from an in-memory payload into `dest`, hashing as
+/// it goes, then check the pinned size and SHA-256. Deletes `dest` on failure.
+pub fn write_verified(
+    data: [u8],
+    dest: str,
+    expected_bytes: u64,
+    expected_sha256: str,
+    progress: |u64, u64| -> () from { progress },
+) needs { std.sys.Fs } fails { DownloadError } {
+    // Match Rust's 64 KiB read chunks for progress reporting; the whole file
+    // is then checked before it becomes visible at dest.
+    let hasher = std.crypto.Sha256.new()
+    let written: u64 = 0u64
+    let at: u64 = 0u64
+    let chunk: u64 = 65_536u64
+    while at < data.len {
+        let n = std.num.min<u64>(chunk, data.len - at)
+        hasher.update(data[at..at + n])
+        written += n
+        at += n
+        progress(written, expected_bytes)
+    }
+    let digest = std.enc.hex_32(hasher.finish())
+    if written != expected_bytes {
+        dl_remove_quiet(dest)
+        fail DownloadError {
+            message: "size mismatch: got ${written} bytes, expected ${expected_bytes}",
+        }
+    }
+    if digest != expected_sha256 {
+        dl_remove_quiet(dest)
+        fail DownloadError {
+            message: "SHA-256 mismatch: got ${digest}, expected ${expected_sha256}",
+        }
+    }
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(data)
+    let _ = try {
+        std.sys.Fs.write(dest, bytes)?
+    } catch {
+        std.sys.IoError { .. } => {
+            dl_remove_quiet(dest)
+            fail DownloadError { message: "cannot create ${dest}" }
+        },
+    }
+}

@@ -1,0 +1,357 @@
+/// Database-bound dictionary lookup ported from `jpdict-core/src/lookup.rs`.
+namespace jp.data
+
+priv fn ldb_find_by_texts(mut db: DictionaryDatabase, texts: [str]) -> Vec<jp.core.DictionaryEntry> needs { std.sys.Fs } {
+    try {
+        db.find_by_texts(texts)?
+    } catch {
+        _ => [],
+    }
+}
+
+priv fn ldb_dictionary_names(mut db: DictionaryDatabase) -> std.Map<i64, str> needs { std.sys.Fs } {
+    try {
+        db.dictionary_names()?
+    } catch {
+        _ => std.Map.new<i64, str>(),
+    }
+}
+
+priv fn ldb_is_bookmarked(mut db: DictionaryDatabase, key: jp.core.BookmarkKey) -> bool needs { std.sys.Fs } {
+    try {
+        db.is_bookmarked(key)?
+    } catch {
+        _ => false,
+    }
+}
+
+priv fn ldb_stamp_bookmarks(mut db: DictionaryDatabase, mut entries: Vec<jp.core.FormattedEntry>) needs { std.sys.Fs } {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let saved: bool = match entries[i].bookmark.clone() {
+            .Some(candidate) => {
+                let key = jp.core.BookmarkCandidate.key(candidate)
+                ldb_is_bookmarked(mut db, key)
+            }
+            .None => false,
+        }
+        entries[i].bookmark_saved = saved
+        i += 1u64
+    }
+}
+
+priv fn ldb_emit_term(
+    term: str,
+    originals: [jp.core.TermMatch],
+    resolved: std.Map<str, jp.core.TermMatch>,
+    children: std.Map<str, Vec<str>>,
+    mut out: Vec<jp.core.TermMatch>,
+) {
+    let found: bool = false
+    for item in originals {
+        if item.term == term {
+            out.push(item.clone())
+            found = true
+            break
+        }
+    }
+    if !found {
+        match resolved.get_cloned(term) {
+            .Some(tm) => out.push(tm),
+            .None => (),
+        }
+    }
+    match children.get_cloned(term) {
+        .Some(child_terms) => {
+            for child in child_terms {
+                ldb_emit_term(child, originals, resolved, children, mut out)
+            }
+        }
+        .None => (),
+    }
+}
+
+priv fn ldb_lookup_inner(
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+    active_all_chars: [str],
+    global_idx: u64,
+    following: str,
+    include_kanji_pass: bool,
+) -> Option<jp.core.LookupOutcome> needs { std.sys.Fs } {
+    if following.len == 0u64 || global_idx > active_all_chars.len { return .None }
+
+    let prepared = jp.core.prepare_search_candidates(following, deinflector)
+    if prepared.terms.len() == 0u64 { return .None }
+
+    let all_terms = prepared.terms.items()
+    let db_results = ldb_find_by_texts(mut db, all_terms.view_of())
+    let dict_names = ldb_dictionary_names(mut db)
+    let processed = jp.core.process_results(db_results.view_of(), prepared, following)
+
+    let max_len = jp.core.expand_max_len(active_all_chars, global_idx, processed.max_len)
+    if processed.matches.len() == 0u64 { return .None }
+
+    // ── Redirect pass: resolve pointer-only rows breadth-first, 3 hops max.
+    let redirect_via: std.Map<str, str> = std.Map.new<str, str>()
+    let resolved_by_term: std.Map<str, jp.core.TermMatch> = std.Map.new<str, jp.core.TermMatch>()
+    let children_of: std.Map<str, Vec<str>> = std.Map.new<str, Vec<str>>()
+    let visited = std.Set.new<str>()
+    let queue: Vec<jp.core.TermMatch> = []
+    for tm in processed.matches {
+        visited.insert(tm.term.clone())
+        queue.push(tm.clone())
+    }
+    let q_start: u64 = 0u64
+    let hops: u64 = 0u64
+    while q_start < queue.len() && hops < 3u64 {
+        let level_end = queue.len()
+        while q_start < level_end {
+            let term_match = queue[q_start].clone()
+            q_start += 1u64
+            for entry in term_match.entries {
+                let targets = jp.core.extract_redirect_targets(entry.definitions, 3u64)
+                for target in targets {
+                    if !visited.insert(target.clone()) { continue }
+                    let one: [str; 1] = [target.clone()]
+                    let target_results = ldb_find_by_texts(mut db, one)
+                    if target_results.len() == 0u64 { continue }
+                    let seen_ids = std.Set.new<i64>()
+                    let entries: Vec<jp.core.DictionaryEntry> = []
+                    for tr in target_results {
+                        if seen_ids.insert(tr.id) { entries.push(tr.clone()) }
+                    }
+                    redirect_via.insert(target.clone(), term_match.term.clone())
+                    let resolved = jp.core.TermMatch {
+                        term: target.clone(),
+                        entries: entries.clone(),
+                        chain: .None,
+                    }
+                    resolved_by_term.insert(target.clone(), resolved.clone())
+                    let kids: Vec<str> = match children_of.get_cloned(term_match.term) {
+                        .Some(v) => v,
+                        .None => [],
+                    }
+                    kids.push(target.clone())
+                    children_of.insert(term_match.term.clone(), kids)
+                    queue.push(resolved)
+                }
+            }
+        }
+        hops += 1u64
+    }
+
+    let resolved_matches: Vec<jp.core.TermMatch> = []
+    for tm in processed.matches {
+        ldb_emit_term(
+            tm.term,
+            processed.matches.view_of(),
+            resolved_by_term.clone(),
+            children_of.clone(),
+            mut resolved_matches,
+        )
+    }
+
+    let formatted = jp.core.format_dictionary_results(resolved_matches.view_of(), dict_names)
+    let i: u64 = 0u64
+    while i < formatted.len() {
+        if formatted[i].deinflection is .None {
+            match redirect_via.get_cloned(formatted[i].term) {
+                .Some(via) => {
+                    formatted[i].deinflection = .Some(jp.core.DeinflectionChain {
+                        surface: via,
+                        steps: ["redirect"],
+                    })
+                }
+                .None => (),
+            }
+        }
+        i += 1u64
+    }
+
+    if include_kanji_pass {
+        let matched_term = jp.core.matched_term_at(active_all_chars, global_idx, max_len)
+        let append_kanji: Vec<jp.core.FormattedEntry> = []
+        for ch in matched_term.chars() {
+            if !((ch >= 0x4E00u32 && ch <= 0x9FFFu32) || (ch >= 0x3400u32 && ch <= 0x4DBFu32)) {
+                continue
+            }
+            let kanji_str: str = ""
+            kanji_str.push_scalar(ch)
+            let already: bool = false
+            for fe in formatted { if fe.term == kanji_str { already = true } }
+            for fe in append_kanji { if fe.term == kanji_str { already = true } }
+            if already { continue }
+            let one: [str; 1] = [kanji_str.clone()]
+            let found = ldb_find_by_texts(mut db, one)
+            let kanji_only: Vec<jp.core.DictionaryEntry> = []
+            for entry in found {
+                let is_kanji = match entry.onyomi { .Some(_) => true, .None => false }
+                    || match entry.kunyomi { .Some(_) => true, .None => false }
+                if is_kanji { kanji_only.push(entry.clone()) }
+            }
+            if kanji_only.len() == 0u64 { continue }
+            let single: [jp.core.TermMatch; 1] = [jp.core.TermMatch {
+                term: kanji_str,
+                entries: kanji_only,
+                chain: .None,
+            }]
+            let extra = jp.core.format_dictionary_results(single, dict_names)
+            for fe in move extra { append_kanji.push(fe) }
+        }
+        if append_kanji.len() > 0u64 {
+            for fe in move append_kanji { formatted.push(fe) }
+        }
+    }
+
+    ldb_stamp_bookmarks(mut db, mut formatted)
+    return .Some(jp.core.LookupOutcome { matches: formatted, max_len })
+}
+
+pub fn lookup_term(
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+    active_all_chars: [str],
+    global_idx: u64,
+    following: str,
+) -> Option<jp.core.LookupOutcome> needs { std.sys.Fs } {
+    ldb_lookup_inner(mut db, deinflector, active_all_chars, global_idx, following, false)
+}
+
+pub fn lookup_term_with_kanji(
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+    active_all_chars: [str],
+    global_idx: u64,
+    following: str,
+) -> Option<jp.core.LookupOutcome> needs { std.sys.Fs } {
+    ldb_lookup_inner(mut db, deinflector, active_all_chars, global_idx, following, true)
+}
+
+priv fn ldb_lookup_scope(
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+    scope: str,
+) -> Option<jp.core.LookupOutcome> needs { std.sys.Fs } {
+    if scope.len == 0u64 { return .None }
+    let chars: Vec<str> = []
+    for c: u32 in scope.chars() {
+        let s: str = ""
+        s.push_scalar(c)
+        chars.push(s)
+    }
+    let following = jp.core.following_text(chars.view_of(), 0u64)
+    lookup_term_with_kanji(mut db, deinflector, chars.view_of(), 0u64, following)
+}
+
+/// Manual JP→EN lookup: user text becomes the same 20-character window.
+pub fn lookup_text(
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+    text: str,
+) -> Option<jp.core.LookupOutcome> needs { std.sys.Fs } {
+    let scope = jp.core.input_scope(text)
+    if scope.len == 0u64 { return .None }
+    ldb_lookup_scope(mut db, deinflector, scope)
+}
+
+/// Manual Japanese-mode lookup with romaji conversion and katakana fallbacks.
+pub fn lookup_japanese_text(
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+    text: str,
+) -> Option<jp.core.LookupOutcome> needs { std.sys.Fs } {
+    let Some(primary) = jp.core.primary_query(text) else { return .None }
+    let primary_scope = jp.core.input_scope(primary)
+    let primary_len = std.text.char_count(primary_scope)
+    let primary_result = ldb_lookup_scope(mut db, deinflector, primary_scope)
+    let best_matches: Vec<jp.core.FormattedEntry> = []
+    let best_length: u64 = 0u64
+    match primary_result {
+        .Some(result) => {
+            if result.max_len >= primary_len { return .Some(result) }
+            best_length = result.max_len
+            for m in move result.matches { best_matches.push(m) }
+        }
+        .None => (),
+    }
+
+    for variant in jp.core.katakana_fallbacks(primary) {
+        let scope = jp.core.input_scope(variant)
+        if scope.len == 0u64 { continue }
+        let scope_len = std.text.char_count(scope)
+        match ldb_lookup_scope(mut db, deinflector, scope) {
+            .Some(result) => {
+                if result.max_len > best_length {
+                    best_length = result.max_len
+                    best_matches.clear()
+                    for m in move result.matches { best_matches.push(m) }
+                }
+                if best_length >= scope_len {
+                    return .Some(jp.core.LookupOutcome {
+                        matches: best_matches.clone(),
+                        max_len: best_length,
+                    })
+                }
+            }
+            .None => (),
+        }
+    }
+    if best_matches.len() == 0u64 {
+        .None
+    } else {
+        .Some(jp.core.LookupOutcome {
+            matches: best_matches,
+            max_len: best_length,
+        })
+    }
+}
+
+/// EN→JP gloss search returning formatted cards, grouped by (dictionary,
+/// headword) and stamped with bookmark state.
+pub fn lookup_search_definitions(
+    mut db: DictionaryDatabase,
+    query: str,
+    limit: u64,
+) -> Vec<jp.core.FormattedEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let ranked = search_definitions(mut db, query, limit)?
+    if ranked.len() == 0u64 { return [] }
+    let dict_names = db.dictionary_names()?
+    let grouped: Vec<((i64, str), Vec<jp.core.DictionaryEntry>)> = []
+    for entry in ranked {
+        let headword = if entry.kanji.len == 0u64 { entry.reading.clone() } else { entry.kanji.clone() }
+        let did = entry.dictionary_id
+        let found: Option<u64> = .None
+        for j in 0..grouped.len() {
+            if grouped[j].0.0 == did && grouped[j].0.1 == headword {
+                found = .Some(j)
+                break
+            }
+        }
+        match found {
+            .Some(idx) => grouped[idx].1.push(entry.clone()),
+            .None => {
+                let rows: Vec<jp.core.DictionaryEntry> = []
+                rows.push(entry.clone())
+                grouped.push(((did, headword.clone()), rows))
+            }
+        }
+    }
+    let matches: Vec<jp.core.TermMatch> = []
+    for group in move grouped {
+        let headword = group.0.1
+        let entries = group.1
+        matches.push(jp.core.TermMatch { term: headword, entries, chain: .None })
+    }
+    let formatted = jp.core.format_dictionary_results(matches.view_of(), dict_names)
+    ldb_stamp_bookmarks(mut db, mut formatted)
+    formatted
+}
+
+/// Convenience manual EN→JP lookup with the standard result cap.
+pub fn lookup_definition_text(
+    mut db: DictionaryDatabase,
+    query: str,
+) -> Vec<jp.core.FormattedEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    lookup_search_definitions(mut db, query, RESULT_LIMIT)?
+}

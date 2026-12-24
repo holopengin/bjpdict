@@ -1,0 +1,124 @@
+/// Bundled dictionary install tests ported from
+/// `jpdict-core/src/data/bundled.rs`.
+namespace jp.data
+
+priv const BT_SPECS: [BundledDictionary; 2] = [
+    BundledDictionary {
+        file: "exact.zip",
+        family: "Exact Family",
+        id: "exact",
+        source: "test",
+    },
+    BundledDictionary {
+        file: "revised.zip",
+        family: "Revised Family",
+        id: "revised",
+        source: "test",
+    },
+]
+
+priv fn bt_write_zip(path: str, files: [(str, str)]) needs { std.sys.Fs } fails { zip.Error, std.sys.IoError } {
+    let archive = zip.Archive.new()
+    for file in files {
+        zip.Archive.put(mut archive, file.0, file.1, .Deflated)?
+    }
+    let bytes = zip.Archive.to_bytes(archive)
+    let _ = std.sys.Fs.write(path, bytes)?
+}
+
+priv fn bt_write_test_zips() needs { std.sys.Fs } fails { zip.Error, std.sys.IoError } {
+    let _ = std.sys.Fs.make_dir_all("/bundle")?
+    bt_write_zip("/bundle/exact.zip", [
+        ("index.json", "{\"title\":\"Exact Family\"}"),
+        ("term_bank_1.json", "[[\"分\",\"ぶん\",\"\",\"\",0,[\"exact\"],1,\"\"]]"),
+    ])?
+    bt_write_zip("/bundle/revised.zip", [
+        ("index.json", "{\"title\":\"Revised Family [2026-01-01]\"}"),
+        ("term_bank_1.json", "[[\"時\",\"とき\",\"\",\"\",0,[\"revised\"],1,\"\"]]"),
+    ])?
+}
+
+test "first run installs each missing zip as built in" {
+    provide { std.sys.MemFs } {
+        bt_write_test_zips()?
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let installed = ensure_bundled_dictionaries(mut db, "/bundle", BT_SPECS)?
+        assert installed == 2u64
+        assert db.get_entry_count()? == 2i64
+        let metas = db.get_all_dictionaries()?
+        assert metas.len() == 2u64
+        for meta in metas {
+            assert meta.built_in
+            if meta.name == "Exact Family" {
+                assert meta.catalog_id == .Some("exact")
+            }
+            if meta.name == "Revised Family [2026-01-01]" {
+                assert meta.catalog_id == .Some("revised")
+            }
+        }
+    }
+}
+
+test "second run skips present dictionaries without duplicating" {
+    provide { std.sys.MemFs } {
+        bt_write_test_zips()?
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        assert ensure_bundled_dictionaries(mut db, "/bundle", BT_SPECS)? == 2u64
+        assert ensure_bundled_dictionaries(mut db, "/bundle", BT_SPECS)? == 0u64
+        assert db.get_all_dictionaries()?.len() == 2u64
+        assert db.get_entry_count()? == 2i64
+    }
+}
+
+test "a user imported family blocks the bundled install" {
+    provide { std.sys.MemFs } {
+        bt_write_test_zips()?
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let user_id = db.insert_dictionary("Revised Family [2020-05-05]", 0i32)?
+        db.insert_entries([jp.core.DictionaryEntry.new(
+            "時".clone(), "とき".clone(), "[\"mine\"]".clone(), "".clone(), 0i32, user_id,
+        )])?
+        let installed = ensure_bundled_dictionaries(mut db, "/bundle", BT_SPECS)?
+        assert installed == 1u64
+        let metas = db.get_all_dictionaries()?
+        for d in metas {
+            if d.name.starts_with("Revised Family") {
+                assert !d.built_in && d.catalog_id is .None
+            }
+            if d.name == "Exact Family" { assert d.built_in }
+        }
+        assert db.get_entry_count()? == 2i64
+        let rows = db.find_by_texts(["時"])?
+        assert rows.len() == 1u64 && rows[0].definitions.contains("mine")
+    }
+}
+
+test "an interrupted bundled install is replaced" {
+    provide { std.sys.MemFs } {
+        bt_write_test_zips()?
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let partial_id = db.insert_dictionary_with(
+            "Revised Family [2026-01-01]", 0i32, false, .Some("revised"),
+        )?
+        db.insert_entries([jp.core.DictionaryEntry.new(
+            "時".clone(), "とき".clone(), "[\"stale\"]".clone(), "".clone(), 0i32, partial_id,
+        )])?
+        assert ensure_bundled_dictionaries(mut db, "/bundle", BT_SPECS)? == 2u64
+        let metas = db.get_all_dictionaries()?
+        assert metas.len() == 2u64
+        for m in metas { assert m.built_in }
+        assert db.get_entry_count()? == 2i64
+        let rows = db.find_by_texts(["時"])?
+        assert rows.len() == 1u64 && rows[0].definitions.contains("revised")
+    }
+}
+
+test "bundled spec matches the shipped asset provenance" {
+    assert BUNDLED_DICTIONARIES[0].file == "kanjium_pitch_accents.zip"
+    assert BUNDLED_DICTIONARIES[0].family == "Kanjium Pitch Accents"
+    assert BUNDLED_DICTIONARIES[0].id == "kanjium-pitch-accents"
+}

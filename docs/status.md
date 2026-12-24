@@ -117,7 +117,7 @@ fixture tests using `std.sys.SystemFs`):
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
-- Tests now 176 workspace tests (core 122, data 51, other package skeletons 3).
+- Tests now 193 workspace tests (core 122, data 68, other package skeletons 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -139,6 +139,13 @@ Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 - `importer.blood`: in-memory ZIP archive importer with bank ordering, title
   replacement, term/kanji/meta/tag parsing, gloss indexing, built-in markers
   and progress callbacks.
+- `bundled.blood`: bundled dictionary install-once rules (completed/user/
+  interrupted family matching) and first-run Kanjium pitch install.
+- `download.blood`: SHA-256 hex/file verification with deletion on mismatch and
+  chunked progress verified writes (HTTP transport seam remains for the host).
+- `lookup.blood`: DB-bound lookup chain with redirect BFS (dedup, 3-hop cap),
+  per-kanji second pass, bookmark stamping, manual/romaji queries and formatted
+  English-gloss search.
 - `pkg/bsqlite` and `pkg/zip` dependencies resolved through pinned Blood lock.
 
 Next Stage 1 slices: continue pure core port (deinflection, char LM, kanji

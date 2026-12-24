@@ -1,0 +1,114 @@
+/// Download integrity tests ported from
+/// `jpdict-core/src/data/download.rs`.
+namespace jp.data
+
+priv fn dtv_payload(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < n {
+        out.push((i % 251u64).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+test "verified write lands and reports chunked progress" {
+    provide { std.sys.MemFs } {
+        let payload = dtv_payload(200_000u64)
+        let dest = "/dl_ok.zip"
+        let seen: Vec<(u64, u64)> = []
+        write_verified(
+            payload.view_of(),
+            dest,
+            payload.len(),
+            sha256_hex(payload.view_of()),
+            |written: u64, total: u64| { seen.push((written, total)) },
+        )?
+        let got = std.sys.Fs.read(dest)?
+        assert std.bytes.eq(got.view_of(), payload.view_of())
+        assert seen.len() > 1u64
+        let last = seen[seen.len() - 1u64]
+        assert last.0 == payload.len() && last.1 == payload.len()
+        let _ = std.sys.Fs.remove(dest)?
+    }
+}
+
+test "wrong size or hash leaves no file after verified write" {
+    provide { std.sys.MemFs } {
+        let payload = b"dictionary bytes"
+        let dest = "/dl_bad.zip"
+        let too_big = try {
+            write_verified(
+                payload,
+                dest,
+                payload.len() + 1u64,
+                sha256_hex(payload),
+                |_w: u64, _t: u64| (),
+            )?
+            false
+        } catch {
+            DownloadError { .. } => true,
+        }
+        assert too_big
+        assert !std.sys.Fs.exists(dest)?
+
+        let wrong_hash = try {
+            write_verified(
+                payload,
+                dest,
+                payload.len(),
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                |_w: u64, _t: u64| (),
+            )?
+            false
+        } catch {
+            DownloadError { .. } => true,
+        }
+        assert wrong_hash
+        assert !std.sys.Fs.exists(dest)?
+    }
+}
+
+test "verify file accepts matching pins and deletes mismatches" {
+    provide { std.sys.MemFs } {
+        let payload = dtv_payload(150_000u64)
+        let hex = sha256_hex(payload.view_of())
+        let good = "/vf_good.zip"
+        let _ = std.sys.Fs.write(good, payload)?
+        verify_file(good, payload.len(), hex)?
+        assert std.sys.Fs.exists(good)?
+        let _ = std.sys.Fs.remove(good)?
+
+        let _ = std.sys.Fs.write("/vf_bad_size.zip", payload)?
+        let bad_size = try {
+            verify_file("/vf_bad_size.zip", payload.len() + 1u64, hex)?
+            false
+        } catch {
+            DownloadError { .. } => true,
+        }
+        assert bad_size
+        assert !std.sys.Fs.exists("/vf_bad_size.zip")?
+
+        let _ = std.sys.Fs.write("/vf_bad_hash.zip", payload)?
+        let bad_hash = try {
+            verify_file(
+                "/vf_bad_hash.zip",
+                payload.len(),
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            )?
+            false
+        } catch {
+            DownloadError { .. } => true,
+        }
+        assert bad_hash
+        assert !std.sys.Fs.exists("/vf_bad_hash.zip")?
+
+        let missing = try {
+            verify_file("/vf_missing.zip", 1u64, "0000000000000000000000000000000000000000000000000000000000000000")?
+            false
+        } catch {
+            DownloadError { .. } => true,
+        }
+        assert missing
+    }
+}
