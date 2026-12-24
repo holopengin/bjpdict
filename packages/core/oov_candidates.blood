@@ -1,0 +1,236 @@
+/// Component-level OOV candidate policy ported from
+/// `jpdict-core/src/util/oov_candidates.rs`.
+namespace jp.core
+
+pub struct OovCandidates {
+    priv table: ComponentTable
+}
+
+pub fn OovCandidates.new(move table: ComponentTable) -> OovCandidates {
+    OovCandidates { table }
+}
+
+pub fn OovCandidates.table(o: OovCandidates) -> ComponentTable {
+    o.table.clone()
+}
+
+pub struct Candidate {
+    pub ch: u32
+    pub idf_fraction: f32
+    pub shares_all_components: bool
+}
+
+priv fn vec_has(v: [u32], x: u32) -> bool {
+    for c in v { if c == x { return true } }
+    false
+}
+
+priv fn vec_has_vec(v: Vec<u32>, x: u32) -> bool {
+    for c in v { if c == x { return true } }
+    false
+}
+
+/// Candidate characters for an emitted character, ordered by IDF fraction
+/// descending then codepoint ascending.
+pub fn OovCandidates.neighbours_of(o: OovCandidates, emitted: u32) -> Vec<Candidate> {
+    let emitted_components = o.table.components_of(emitted)
+    if emitted_components.len() == 0u64 { return [] }
+    let emitted_set: Vec<u32> = []
+    for c in emitted_components {
+        if !vec_has_vec(emitted_set, c) { emitted_set.push(c) }
+    }
+    let denominator: f64 = 0.0
+    for c in emitted_components {
+        denominator += o.table.idf_of(c).to_f64()
+    }
+    if denominator <= 0.0 { return [] }
+
+    let pool: Vec<u32> = []
+    for comp in emitted_set {
+        let ks = o.table.kanji_with([comp])
+        for k in ks {
+            if !vec_has_vec(pool, k) { pool.push(k) }
+        }
+    }
+
+    let out: Vec<Candidate> = []
+    for k in pool {
+        if k == emitted { continue }
+        let comps = o.table.components_of(k)
+        let shared: f64 = 0.0
+        for c in comps {
+            if vec_has_vec(emitted_set, c) { shared += o.table.idf_of(c).to_f64() }
+        }
+        let shares_all: bool = true
+        for need in emitted_set {
+            if !vec_has_vec(comps, need) { shares_all = false; break }
+        }
+        out.push(Candidate {
+            ch: k,
+            idf_fraction: (shared / denominator).to_f32(),
+            shares_all_components: shares_all,
+        })
+    }
+    out.sort_by(|a: Candidate, b: Candidate| -> std.Ordering {
+        if a.idf_fraction > b.idf_fraction { .Less }
+        else if a.idf_fraction < b.idf_fraction { .Greater }
+        else { a.ch.cmp(b.ch) }
+    })
+    out
+}
+
+pub fn OovCandidates.has_discriminating_components(o: OovCandidates, emitted: u32) -> bool {
+    o.table.components_of(emitted).len() >= 2u64
+}
+
+priv fn count_of(counts: Vec<(u32, u64)>, ch: u32) -> u64 {
+    for pair in counts {
+        if pair.0 == ch { return pair.1 }
+    }
+    0u64
+}
+
+/// Components shared by a majority of `top_k`, strongest first then codepoint.
+pub fn OovCandidates.majority_components(
+    o: OovCandidates,
+    top_k: [u32],
+    need_fraction: f64,
+) -> Vec<u32> {
+    if top_k.len == 0u64 { return [] }
+    let counts: Vec<(u32, u64)> = []
+    for ch in top_k {
+        let comps = o.table.components_of(ch)
+        let seen: Vec<u32> = []
+        for c in comps {
+            if !vec_has_vec(seen, c) { seen.push(c) }
+        }
+        for c in seen {
+            let found: bool = false
+            let i: u64 = 0u64
+            while i < counts.len() {
+                if counts[i].0 == c {
+                    counts[i].1 += 1u64
+                    found = true
+                    break
+                }
+                i += 1u64
+            }
+            if !found { counts.push((c, 1u64)) }
+        }
+    }
+    if counts.len() == 0u64 { return [] }
+    let raw_need = (top_k.len.to_f64() * need_fraction + 0.9999).to_u64()
+    let need = if raw_need < 1u64 { 1u64 } else { raw_need }
+    let picked: Vec<u32> = []
+    for pair in counts {
+        if pair.1 >= need { picked.push(pair.0) }
+    }
+    if picked.len() == 0u64 {
+        let best: u32 = counts[0].0
+        let best_n: u64 = counts[0].1
+        let i: u64 = 1u64
+        while i < counts.len() {
+            if counts[i].1 > best_n { best = counts[i].0; best_n = counts[i].1 }
+            i += 1u64
+        }
+        picked.push(best)
+    }
+    // insertion sort: higher count first, then lower codepoint
+    let i: u64 = 1u64
+    while i < picked.len() {
+        let key = picked[i]
+        let key_n = count_of(counts, key)
+        let j = i
+        while j > 0u64 {
+            let prev = picked[j - 1u64]
+            let prev_n = count_of(counts, prev)
+            if prev_n > key_n || (prev_n == key_n && prev < key) { break }
+            picked[j] = prev
+            j -= 1u64
+        }
+        picked[j] = key
+        i += 1u64
+    }
+    picked
+}
+
+priv fn load_real_oov() -> Option<OovCandidates> needs { std.sys.Fs } {
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text("assets/components/krad_components.txt")?)
+    } catch {
+        _ => .None
+    }
+    match text {
+        .Some(s) => .Some(OovCandidates.new(ComponentTable.parse(s))),
+        .None => .None,
+    }
+}
+
+priv fn has_ch(cs: Vec<u32>, ch: u32) -> bool {
+    for c in cs { if c == ch { return true } }
+    false
+}
+
+test "majority vote of measured top5 matches fukan components" {
+    provide { std.sys.SystemFs } {
+    let Some(oov) = load_real_oov() else { return }
+    let top: [u32; 5] = [0x54B3u32, 0x54ACu32, 0x5566u32, 0x54EEu32, 0x7729u32]
+    let got = oov.majority_components(top, 0.5)
+    assert got.len() == 2u64 && got[0] == 0x53E3u32 && got[1] == 0x4EA0u32
+    let unanimous = oov.majority_components(top, 1.0)
+    assert unanimous.len() == 1u64 && unanimous[0] == 0x53E3u32
+    assert oov.majority_components([], 0.5).len() == 0u64
+    assert oov.majority_components([0xE000u32, 0xE001u32], 0.5).len() == 0u64
+    }
+}
+
+test "neighbours find the measured substitution and intersect IDF mass" {
+    provide { std.sys.SystemFs } {
+    let Some(oov) = load_real_oov() else { return }
+    let neighbours = oov.neighbours_of(0x66C7u32) // 曇
+    assert neighbours.len() > 1000u64
+    let ban: bool = false
+    let ta: bool = false
+    let ban_fraction: f32 = 0.0
+    let ta_fraction: f32 = 0.0
+    let full: Vec<u32> = []
+    let i: u64 = 0u64
+    while i < neighbours.len() {
+        let c = neighbours[i]
+        if c.ch == 0x58DCu32 { // 壜
+            ban = c.shares_all_components
+            ban_fraction = c.idf_fraction
+        }
+        if c.ch == 0x4F46u32 { // 但
+            ta = !c.shares_all_components
+            ta_fraction = c.idf_fraction
+        }
+        if c.shares_all_components { full.push(c.ch) }
+        if i > 0u64 { assert neighbours[i - 1u64].idf_fraction >= c.idf_fraction }
+        assert c.ch != 0x66C7u32
+        assert c.idf_fraction > 0.0 && c.idf_fraction <= 1.0
+        i += 1u64
+    }
+    assert ban && std.f32.abs(ban_fraction - 1.0) < 1e-6
+    assert ta && std.f32.abs(ta_fraction - 0.1798134) < 1e-4
+    assert full.len() == 2u64 && full[0] == 0x58DCu32 && full[1] == 0x7F4Eu32
+    assert neighbours[0].ch == 0x58DCu32
+
+    let kai = oov.neighbours_of(0x545Fu32) // 呟
+    let kai_fraction: f32 = -1.0
+    let kai_all: bool = true
+    let i2: u64 = 0u64
+    while i2 < kai.len() {
+        if kai[i2].ch == 0x54B3u32 {
+            kai_fraction = kai[i2].idf_fraction
+            kai_all = kai[i2].shares_all_components
+        }
+        assert kai[i2].ch != 0x545Fu32
+        i2 += 1u64
+    }
+    assert std.f32.abs(kai_fraction - 0.3229068) < 1e-4
+    assert !kai_all
+    assert oov.neighbours_of(0xE000u32).len() == 0u64
+    assert oov.neighbours_of(0x3042u32).len() == 0u64
+    }
+}

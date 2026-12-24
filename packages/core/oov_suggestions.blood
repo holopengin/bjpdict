@@ -1,0 +1,192 @@
+/// OOV suggestion assembly ported from
+/// `jpdict-core/src/util/oov_suggestions.rs`.
+namespace jp.core
+
+pub const MIN_IDF_FRACTION: f32 = 0.7
+pub const MAX_COMPONENT_CANDIDATES: u64 = 15
+pub const MAX_VARIANT_CANDIDATES: u64 = 15
+
+@derive(Copy, Eq)
+pub enum OovSource {
+    Head
+    Components
+    Variant
+    Lm
+}
+
+@derive(Copy)
+pub struct Suggestion {
+    pub ch: u32
+    pub source: OovSource
+}
+
+priv fn oov_has(v: Vec<u32>, x: u32) -> bool {
+    for c in v { if c == x { return true } }
+    false
+}
+
+/// Assemble popup entries: head list first, then component neighbours by
+/// descending IDF mass, then variant forms, each group capped and deduped;
+/// the current character is always present.
+pub fn assemble_oov(
+    current: u32,
+    head_alternatives: [u32],
+    oov: Option<OovCandidates>,
+    variant_forms: Vec<u32>,
+) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    let seen: Vec<u32> = []
+    for c in head_alternatives {
+        if !oov_has(seen, c) {
+            seen.push(c)
+            out.push(Suggestion { ch: c, source: .Head })
+        }
+    }
+    if !oov_has(seen, current) {
+        seen.push(current)
+        out.push(Suggestion { ch: current, source: .Head })
+    }
+    match oov {
+        .Some(model) => {
+            if model.has_discriminating_components(current) {
+                let added: u64 = 0u64
+                let neighbours = model.neighbours_of(current)
+                for candidate in neighbours {
+                    if added >= MAX_COMPONENT_CANDIDATES { break }
+                    if candidate.idf_fraction < MIN_IDF_FRACTION { break }
+                    if !oov_has(seen, candidate.ch) {
+                        seen.push(candidate.ch)
+                        out.push(Suggestion { ch: candidate.ch, source: .Components })
+                        added += 1u64
+                    }
+                }
+            }
+        }
+        .None => (),
+    }
+    let variants: u64 = 0u64
+    for form in variant_forms {
+        if variants >= MAX_VARIANT_CANDIDATES { break }
+        if !oov_has(seen, form) {
+            seen.push(form)
+            out.push(Suggestion { ch: form, source: .Variant })
+            variants += 1u64
+        }
+    }
+    out
+}
+
+priv fn fixture_oov() -> OovCandidates {
+    let text: str = "仲:化 中\n伜:化 九 十\n"
+    let i: u64 = 0u64
+    while i < 19u64 {
+        text.push_scalar(0x4E00u32 + i.to_u32())
+        text.push(":中\n")
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 29u64 {
+        text.push_scalar(0x5E00u32 + j.to_u32())
+        text.push(":水\n")
+        j += 1u64
+    }
+    OovCandidates.new(ComponentTable.parse(text))
+}
+
+priv fn oov_chars(out: Vec<Suggestion>) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for s in out { v.push(s.ch) }
+    v
+}
+
+test "component neighbour appended after head list" {
+    let oov = fixture_oov()
+    let out = assemble_oov(0x4EF2u32, [0x4EF2u32], .Some(oov), [])
+    let cs = oov_chars(out.clone())
+    assert cs.len() == 2u64 && cs[0] == 0x4EF2u32 && cs[1] == 0x4F1Cu32
+    assert out[0].source == .Head && out[1].source == .Components
+}
+
+test "head order preserved and repeated candidates not appended twice" {
+    let oov = fixture_oov()
+    let out = assemble_oov(0x4EF2u32, [0x4F1Cu32, 0x4EF2u32], .Some(oov), [])
+    let cs = oov_chars(out.clone())
+    assert cs.len() == 2u64 && cs[0] == 0x4F1Cu32 && cs[1] == 0x4EF2u32
+    assert out[0].source == .Head && out[1].source == .Head
+}
+
+test "variant group walks the current selection" {
+    let from_old = assemble_oov(0x6451u32, [0x6451u32], .None, [0x63B4u32])
+    assert from_old.len() == 2u64 && from_old[1].source == .Variant && from_old[1].ch == 0x63B4u32
+    let from_modern = assemble_oov(0x63B4u32, [0x63B4u32], .None, [0x6451u32])
+    assert from_modern.len() == 2u64 && from_modern[1].source == .Variant && from_modern[1].ch == 0x6451u32
+}
+
+test "single-component characters get no component suggestions" {
+    let oov = fixture_oov()
+    let one: u32 = 0x4E00u32
+    let out = assemble_oov(one, [one], .Some(oov), [])
+    assert out.len() == 1u64 && out[0].ch == one && out[0].source == .Head
+}
+
+test "variant forms offered last and capped; components capped" {
+    let oov = fixture_oov()
+    let forms: Vec<u32> = []
+    let i: u64 = 0u64
+    while i < 20u64 { forms.push(0x5F00u32 + i.to_u32()); i += 1u64 }
+    let out = assemble_oov(0x4EF2u32, [0x4EF2u32], .Some(oov), forms)
+    let variants: u64 = 0u64
+    let first_variant = out.len()
+    let first: u64 = out.len()
+    let i2: u64 = 0u64
+    while i2 < out.len() {
+        if out[i2].source == .Variant {
+            variants += 1u64
+            if first == out.len() { first = i2 }
+        }
+        i2 += 1u64
+    }
+    assert variants == MAX_VARIANT_CANDIDATES
+    assert first <= first_variant
+    assert out.len() - first == MAX_VARIANT_CANDIDATES
+
+    let small = assemble_oov(0x56DEu32, [0x56DEu32], .Some(fixture_oov()), [0x56D8u32, 0x6B1Du32])
+    let got: Vec<u32> = []
+    for s in small { if s.source == .Variant { got.push(s.ch) } }
+    assert got.len() == 2u64 && got[0] == 0x56D8u32 && got[1] == 0x6B1Du32
+
+    // wide fixture: component group is capped at 15
+    let wide: str = "仲:化 中\n"
+    let a: u64 = 0u64
+    while a < 16u64 {
+        wide.push_scalar(0x6C00u32 + a.to_u32())
+        wide.push(":化\n")
+        a += 1u64
+    }
+    let b: u64 = 0u64
+    while b < 894u64 {
+        wide.push_scalar(0x4E00u32 + b.to_u32())
+        wide.push(":中\n")
+        b += 1u64
+    }
+    let oov_wide = OovCandidates.new(ComponentTable.parse(wide))
+    let wide_out = assemble_oov(0x4EF2u32, [0x4EF2u32], .Some(oov_wide), [])
+    let comp_count: u64 = 0u64
+    for s in wide_out { if s.source == .Components { comp_count += 1u64 } }
+    assert comp_count == MAX_COMPONENT_CANDIDATES
+}
+
+test "without table and missing current character" {
+    let head: Vec<u32> = [0x3042u32, 0x4EF2u32, 0x3044u32]
+    let out = assemble_oov(0x4EF2u32, head.view_of(), .None, [])
+    let cs = oov_chars(out.clone())
+    assert cs.len() == 3u64 && cs[0] == 0x3042u32 && cs[1] == 0x4EF2u32 && cs[2] == 0x3044u32
+    for s in out { assert s.source == .Head }
+
+    let oov = fixture_oov()
+    let cur = assemble_oov(0x4F1Cu32, [0x4EF2u32], .Some(oov), [])
+    let has_current: bool = false
+    for s in cur { if s.ch == 0x4F1Cu32 { has_current = true } }
+    assert has_current
+    assert cur[0].ch == 0x4EF2u32
+}

@@ -1,0 +1,261 @@
+/// Glyph geometry and sizing helpers ported from
+/// `jpdict-core/src/overlay/glyph.rs`.
+namespace jp.core
+
+pub const ASCII_GLYPH_SCALE: f32 = 0.9
+pub const BOX_FIT_SCALE_FLOOR: f32 = 0.85
+pub const GLYPH_FIT_RATIO: f32 = 0.92
+pub const GLYPH_FILL_RATIO: f32 = 0.98
+pub const DEFAULT_INK_RATIO: f32 = 0.85
+pub const GLYPH_PAINT_RATIO: f32 = 0.90
+
+pub fn line_glyph_px(line: LineResult) -> f32 {
+    line.glyph_size_px()
+}
+
+/// Text size for a line at `0.90 × tallest char box × glyphScale`, falling
+/// back to `fixed_size` when the line has no boxes.
+pub fn paint_size_for(line: LineResult, fixed_size: f32) -> f32 {
+    let box_height: f32 = 0.0
+    for b in line.char_boxes {
+        let h = b.h.to_f32()
+        if h > box_height { box_height = h }
+    }
+    let basis = if box_height > 0.0 { box_height } else { fixed_size }
+    basis * GLYPH_PAINT_RATIO * std.f32.max(line.glyph_scale, 0.1)
+}
+
+pub fn line_text_px(line: LineResult) -> f32 {
+    line_glyph_px(line) * GLYPH_FILL_RATIO / DEFAULT_INK_RATIO
+}
+
+pub fn glyph_font_size(
+    box_h: f32,
+    glyph_scale: f32,
+    char_scale: Option<f32>,
+    is_half_width: bool,
+) -> f32 {
+    let size = box_h * GLYPH_PAINT_RATIO * std.f32.max(glyph_scale, 0.1)
+    let sized = if is_half_width { size * ASCII_GLYPH_SCALE } else { size }
+    let scaled = match char_scale {
+        .Some(s) => sized * std.f32.clamp(s, 0.1, 2.0),
+        .None => sized,
+    }
+    std.f32.max(scaled, 6.0)
+}
+
+pub fn glyph_fit_scale(
+    is_vertical: bool,
+    is_half: bool,
+    cell: (f32, f32),
+    ink: (f32, f32),
+) -> f32 {
+    let base = if is_vertical { cell.1 } else { cell.0 }
+    let limit_base = base * GLYPH_FIT_RATIO
+    let limit = if is_half { limit_base * 2.0 } else { limit_base }
+    let measured = if is_vertical { ink.1 } else { ink.0 }
+    if measured > limit { limit / measured } else { 1.0 }
+}
+
+pub fn glyph_box_fit_scale(
+    is_vertical: bool,
+    is_half: bool,
+    cell: (f32, f32),
+    glyph_ink: (f32, f32),
+) -> f32 {
+    let max_w = cell.0 * GLYPH_FIT_RATIO
+    let max_h = cell.1 * GLYPH_FIT_RATIO
+    let raw = if is_vertical {
+        let limit = if is_half { max_h * 2.0 } else { max_h }
+        if glyph_ink.1 > limit { limit / std.f32.max(glyph_ink.1, 1.0) } else { 1.0 }
+    } else {
+        let limit = if is_half { max_w * 2.0 } else { max_w }
+        if glyph_ink.0 > limit { limit / std.f32.max(glyph_ink.0, 1.0) } else { 1.0 }
+    }
+    std.f32.max(raw, BOX_FIT_SCALE_FLOOR)
+}
+
+pub fn glyph_draw_scale(fit_scale: f32, is_half_width: bool, char_scale: f32) -> f32 {
+    fit_scale
+        * if is_half_width { ASCII_GLYPH_SCALE } else { 1.0 }
+        * std.f32.clamp(char_scale, 0.1, 2.0)
+}
+
+pub fn glyph_rect_points(b: [f32; 4], points_per_px: f32) -> (f32, f32, f32, f32) {
+    let box_x = b[0] * points_per_px
+    let box_y = b[1] * points_per_px
+    let box_w = std.f32.max((b[2] - b[0]) * points_per_px, 1.0)
+    let box_h = std.f32.max((b[3] - b[1]) * points_per_px, 1.0)
+    let pad = std.f32.clamp(box_h * 0.15, 2.0, 8.0)
+    (box_x - pad, box_y - pad, box_w + pad * 2.0, box_h + pad * 2.0)
+}
+
+pub fn glyph_hit_rect_image(b: BoundingBox, density: f32) -> (f32, f32, f32, f32) {
+    let pp = 1.0 / std.f32.max(density, 0.1)
+    let (x, y, w, h) = glyph_rect_points([
+        b.x.to_f32(), b.y.to_f32(), b.right().to_f32(), b.bottom().to_f32(),
+    ], pp)
+    (x / pp, y / pp, w / pp, h / pp)
+}
+
+/// Choose the candidate whose padded rect contains `(x, y)` and whose centre
+/// is nearest; ties prefer smaller rect then earlier candidate.
+pub fn nearest_glyph(
+    candidates: [(u64, u64, (f32, f32, f32, f32))],
+    x: f32,
+    y: f32,
+) -> Option<(u64, u64)> {
+    let found: bool = false
+    let best_line: u64 = 0u64
+    let best_char: u64 = 0u64
+    let best_dist2: f32 = 0.0
+    let best_area: f32 = 0.0
+    for cand in candidates {
+        let (line, char_idx, r) = cand
+        let (rx, ry, rw, rh) = r
+        if x < rx || x > rx + rw || y < ry || y > ry + rh { continue }
+        let dx = x - (rx + rw * 0.5)
+        let dy = y - (ry + rh * 0.5)
+        let dist2 = dx * dx + dy * dy
+        let area = rw * rh
+        let better = if !found {
+            true
+        } else {
+            dist2 < best_dist2 || (dist2 == best_dist2 && area < best_area)
+        }
+        if better {
+            best_line = line
+            best_char = char_idx
+            best_dist2 = dist2
+            best_area = area
+            found = true
+        }
+    }
+    if found { .Some((best_line, best_char)) } else { .None }
+}
+
+pub fn vertical_glyph(ch: u32) -> u32 {
+    to_vertical_glyph(ch)
+}
+
+pub fn vertical_text(text: str) -> str {
+    let out: str = ""
+    for c: u32 in text.chars() { out.push_scalar(to_vertical_glyph(c)) }
+    out
+}
+
+pub fn chip_text(text: str, is_landscape: bool) -> str {
+    if is_landscape { vertical_text(text) } else { text.clone() }
+}
+
+pub fn is_halfwidth(ch: u32) -> bool {
+    is_half_width(ch)
+}
+
+pub fn refit_rotated_box(quad: RotatedBox, refit: Refit) -> RotatedBox {
+    if refit.is_identity() { return quad }
+    let corners = quad.corners()
+    let moved: [(f32, f32); 4] = [
+        (refit.fx(corners[0].0), refit.fy(corners[0].1)),
+        (refit.fx(corners[1].0), refit.fy(corners[1].1)),
+        (refit.fx(corners[2].0), refit.fy(corners[2].1)),
+        (refit.fx(corners[3].0), refit.fy(corners[3].1)),
+    ]
+    let cx = (moved[0].0 + moved[1].0 + moved[2].0 + moved[3].0) / 4.0
+    let cy = (moved[0].1 + moved[1].1 + moved[2].1 + moved[3].1) / 4.0
+    let ex = (moved[1].0 - moved[0].0, moved[1].1 - moved[0].1)
+    let ey = (moved[3].0 - moved[0].0, moved[3].1 - moved[0].1)
+    let w = std.f32.max(std.f32.sqrt(ex.0 * ex.0 + ex.1 * ex.1), 1.0)
+    let h = std.f32.max(std.f32.sqrt(ey.0 * ey.0 + ey.1 * ey.1), 1.0)
+    let angle = std.f32.atan2(ex.1, ex.0)
+    RotatedBox.new(cx, cy, w, h, angle, quad.confidence)
+}
+
+priv fn glyph_close(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "glyph rect pads box and hit rect uses density" {
+    let r = glyph_rect_points([100.0, 100.0, 140.0, 180.0], 0.5)
+    assert r.0 == 44.0 && r.1 == 44.0 && r.2 == 32.0 && r.3 == 52.0
+}
+
+test "nearest glyph picks nearest centre and tie-breaks" {
+    let c1: [(u64, u64, (f32, f32, f32, f32)); 2] = [
+        (0u64, 0u64, (0.0, 0.0, 20.0, 20.0)),
+        (0u64, 1u64, (16.0, 0.0, 20.0, 20.0)),
+    ]
+    assert nearest_glyph(c1, 17.0, 10.0) == .Some((0u64, 0u64))
+    assert nearest_glyph(c1, 19.0, 10.0) == .Some((0u64, 1u64))
+    let c2: [(u64, u64, (f32, f32, f32, f32)); 1] = [(0u64, 0u64, (0.0, 0.0, 20.0, 20.0))]
+    assert nearest_glyph(c2, 30.0, 10.0) is .None
+    assert nearest_glyph(c2, 10.0, 30.0) is .None
+    let none: [(u64, u64, (f32, f32, f32, f32)); 0] = []
+    assert nearest_glyph(none, 10.0, 10.0) is .None
+
+    let c3: [(u64, u64, (f32, f32, f32, f32)); 2] = [
+        (0u64, 0u64, (0.0, 0.0, 40.0, 40.0)),
+        (0u64, 1u64, (10.0, 10.0, 20.0, 20.0)),
+    ]
+    assert nearest_glyph(c3, 20.0, 20.0) == .Some((0u64, 1u64))
+    let c4: [(u64, u64, (f32, f32, f32, f32)); 2] = [
+        (0u64, 0u64, (0.0, 0.0, 40.0, 40.0)),
+        (0u64, 1u64, (0.0, 0.0, 40.0, 40.0)),
+    ]
+    assert nearest_glyph(c4, 20.0, 20.0) == .Some((0u64, 0u64))
+}
+
+test "glyph font size and fit scales" {
+    assert glyph_close(glyph_font_size(40.0, 1.0, .None, false), 36.0, 1e-4)
+    assert glyph_close(glyph_font_size(40.0, 1.0, .None, true), 32.4, 1e-4)
+    assert glyph_close(glyph_font_size(40.0, 2.0, .Some(0.5), false), 36.0, 1e-4)
+    assert glyph_font_size(1.0, 1.0, .None, false) == 6.0
+    assert glyph_fit_scale(false, false, (100.0, 40.0), (184.0, 40.0)) == 0.5
+    assert glyph_fit_scale(false, true, (100.0, 40.0), (184.0, 40.0)) == 1.0
+    assert glyph_box_fit_scale(false, false, (100.0, 40.0), (184.0, 40.0)) == 0.85
+    assert glyph_box_fit_scale(false, false, (100.0, 40.0), (20.0, 40.0)) == 1.0
+    assert glyph_close(glyph_draw_scale(1.0, true, 0.5), 0.45, 1e-4)
+}
+
+test "line paint and glyph sizes use tallest box or rotated cross axis" {
+    let line = LineResult {}
+    line.char_boxes.push(BoundingBox.new(0, 0, 10, 30, 1.0))
+    line.char_boxes.push(BoundingBox.new(10, 0, 10, 50, 1.0))
+    assert glyph_close(paint_size_for(line, 99.0), 45.0, 1e-4)
+    let empty = LineResult {}
+    assert glyph_close(paint_size_for(empty, 100.0), 90.0, 1e-4)
+    let scaled = LineResult {}
+    scaled.char_boxes.push(BoundingBox.new(0, 0, 10, 30, 1.0))
+    scaled.char_boxes.push(BoundingBox.new(10, 0, 10, 50, 1.0))
+    scaled.glyph_scale = 0.5
+    assert glyph_close(paint_size_for(scaled, 99.0), 22.5, 1e-4)
+
+    let l2 = LineResult {}
+    l2.char_boxes.push(BoundingBox.new(0, 0, 10, 30, 1.0))
+    assert line_glyph_px(l2) == 30.0
+    l2.quad = .Some(RotatedBox.new(20.0, 20.0, 40.0, 30.0, 0.0, 1.0))
+    l2.crop_w = 40
+    l2.crop_h = 30
+    assert l2.glyph_size_px() == 30.0
+    l2.is_vertical = true
+    assert l2.glyph_size_px() == 40.0
+    assert l2.tilt_deg() == 0.0
+}
+
+test "vertical glyph forms, chip text and refit rotated box" {
+    assert vertical_glyph('ー') == 0xFE31u32
+    assert chip_text("あー", true) == "あ︱"
+    assert chip_text("あー", false) == "あー"
+    let refit = Refit { scale_x: 2.0, scale_y: 2.0, offset_x: 10.0, offset_y: 20.0 }
+    let quad = RotatedBox.new(20.0, 30.0, 20.0, 10.0, 0.0, 1.0)
+    let moved = refit_rotated_box(quad, refit)
+    assert glyph_close(moved.cx, 50.0, 0.01)
+    assert glyph_close(moved.cy, 80.0, 0.01)
+    assert glyph_close(moved.w, 40.0, 0.01)
+    assert glyph_close(moved.h, 20.0, 0.01)
+    assert glyph_close(moved.angle, 0.0, 0.01)
+    let corners = moved.corners()
+    assert glyph_close(corners[0].0, 30.0, 0.01) && glyph_close(corners[0].1, 70.0, 0.01)
+    assert glyph_close(corners[1].0, 70.0, 0.01) && glyph_close(corners[1].1, 70.0, 0.01)
+    assert glyph_close(corners[3].0, 30.0, 0.01) && glyph_close(corners[3].1, 90.0, 0.01)
+}

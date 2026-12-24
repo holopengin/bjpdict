@@ -83,6 +83,20 @@ fixture tests using `std.sys.SystemFs`):
   menus, long-press targets and copied confirmation strings.
 - `image_refit.blood`: EXIF orientation, share-fit placement/refit,
   image rotation and re-fit transform math.
+- `geometry.blood`: added `RotatedBox.aabb`/`map_local_rect`,
+  `filter_enclosing_blobs`, convex hull and minimum-area `fit_quad` with
+  model geometry tests.
+- `oov_candidates.blood`: component-posting OOV neighbours with intersected
+  IDF fractions, discriminating-components guard and majority-vote
+  components over the committed KRADFILE asset.
+- `oov_suggestions.blood`: head/current dedup, capped component and variant
+  groups, source tags and fixture coverage.
+- `japanese_text.blood`: halfwidth classification, vertical glyph forms,
+  `estimate_em`, kana-list split, katakana→hiragana, emphatic collapse,
+  morae and pitch contour helpers.
+- `glyph.blood` + `LineResult` model: glyph paint/text/fit sizing, padded
+  hit rects, nearest-glyph selection, vertical chip text and refit quad.
+- Tests now 94 workspace tests (core 94).
 
 Data probe in `packages/data`:
 

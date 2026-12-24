@@ -127,6 +127,243 @@ pub fn RotatedBox.contains_point(b: RotatedBox, p: (f32, f32)) -> bool {
     std.f32.abs(lx) <= b.w / 2.0 && std.f32.abs(ly) <= b.h / 2.0
 }
 
+pub fn RotatedBox.aabb(b: RotatedBox) -> (f32, f32, f32, f32) {
+    let c = b.corners()
+    let min_x = c[0].0
+    let min_y = c[0].1
+    let max_x = c[0].0
+    let max_y = c[0].1
+    let i: u64 = 1u64
+    while i < 4u64 {
+        if c[i].0 < min_x { min_x = c[i].0 }
+        if c[i].0 > max_x { max_x = c[i].0 }
+        if c[i].1 < min_y { min_y = c[i].1 }
+        if c[i].1 > max_y { max_y = c[i].1 }
+        i += 1u64
+    }
+    (min_x, min_y, max_x - min_x, max_y - min_y)
+}
+
+/// A box in the frame's local crop space as a source-space AABB.
+pub fn RotatedBox.map_local_rect(b: RotatedBox, bx: f32, by: f32, bw: f32, bh: f32) -> BoundingBox {
+    let (xa, ya) = (b.x_axis(), b.y_axis())
+    let (ox, oy) = b.origin()
+    let pts: [(f32, f32); 4] = [
+        (bx, by),
+        (bx + bw, by),
+        (bx + bw, by + bh),
+        (bx, by + bh),
+    ]
+    let min_x = std.f32.MAX
+    let min_y = std.f32.MAX
+    let max_x = -std.f32.MAX
+    let max_y = -std.f32.MAX
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let ix = ox + pts[i].0 * xa.0 + pts[i].1 * ya.0
+        let iy = oy + pts[i].0 * xa.1 + pts[i].1 * ya.1
+        if ix < min_x { min_x = ix }
+        if iy < min_y { min_y = iy }
+        if ix > max_x { max_x = ix }
+        if iy > max_y { max_y = iy }
+        i += 1u64
+    }
+    let w_raw = (max_x - min_x).round()
+    let h_raw = (max_y - min_y).round()
+    BoundingBox.new(
+        min_x.round().to_i32(),
+        min_y.round().to_i32(),
+        if w_raw < 1.0 { 1 } else { w_raw.to_i32() },
+        if h_raw < 1.0 { 1 } else { h_raw.to_i32() },
+        b.confidence,
+    )
+}
+
+/// Drop frames enclosing at least two line-shaped smaller frames.
+pub fn filter_enclosing_blobs(quads: [RotatedBox]) -> Vec<RotatedBox> {
+    let out: Vec<RotatedBox> = Vec.with_capacity(quads.len)
+    if quads.len <= 2u64 {
+        for q in quads { out.push(q) }
+        return out
+    }
+    let areas: Vec<f32> = Vec.with_capacity(quads.len)
+    for q in quads { areas.push(q.w * q.h) }
+    let i: u64 = 0u64
+    while i < quads.len {
+        let quad = quads[i]
+        let enclosed: u64 = 0u64
+        let j: u64 = 0u64
+        while j < quads.len {
+            if j != i && areas[j] < areas[i] * 0.6 {
+                let inner = quads[j]
+                let long = std.f32.max(inner.w, inner.h)
+                let short = std.f32.min(inner.w, inner.h)
+                if long >= 2.0 * short && quad.contains_point((inner.cx, inner.cy)) {
+                    enclosed += 1u64
+                    if enclosed >= 2u64 { break }
+                }
+            }
+            j += 1u64
+        }
+        if enclosed < 2u64 { out.push(quad) }
+        i += 1u64
+    }
+    out
+}
+
+priv fn rg_cross(points: [(f32, f32)], o: u64, a: u64, b: u64) -> f32 {
+    (points[a].0 - points[o].0) * (points[b].1 - points[o].1)
+        - (points[a].1 - points[o].1) * (points[b].0 - points[o].0)
+}
+
+priv fn rg_convex_hull(points: [(f32, f32)]) -> Option<Vec<(f32, f32)>> {
+    if points.len < 3u64 { return .None }
+    let order: Vec<u64> = Vec.with_capacity(points.len)
+    let i: u64 = 0u64
+    while i < points.len { order.push(i); i += 1u64 }
+    order.sort_by(|ia: u64, ib: u64| -> std.Ordering {
+        if points[ia].0 < points[ib].0 { .Less }
+        else if points[ia].0 > points[ib].0 { .Greater }
+        else if points[ia].1 < points[ib].1 { .Less }
+        else if points[ia].1 > points[ib].1 { .Greater }
+        else { .Equal }
+    })
+    let hull: Vec<u64> = Vec.with_capacity(2u64 * points.len)
+    for p in order {
+        while hull.len() >= 2u64
+            && rg_cross(points, hull[hull.len() - 2u64], hull[hull.len() - 1u64], p) <= 0.0 {
+            let _ = hull.pop() ?? 0u64
+        }
+        hull.push(p)
+    }
+    if hull.len() < 3u64 { return .None }
+    let lower = hull.len() + 1u64
+    let rev: u64 = order.len() - 1u64
+    while rev > 0u64 {
+        rev -= 1u64
+        let p = order[rev]
+        while hull.len() >= lower
+            && rg_cross(points, hull[hull.len() - 2u64], hull[hull.len() - 1u64], p) <= 0.0 {
+            let _ = hull.pop() ?? 0u64
+        }
+        hull.push(p)
+    }
+    let _ = hull.pop() ?? 0u64
+    let out: Vec<(f32, f32)> = Vec.with_capacity(hull.len())
+    for idx in hull { out.push(points[idx]) }
+    .Some(out)
+}
+
+/// Minimum-area rectangle fit to boundary points, returning the upright-crop frame.
+pub fn fit_quad(points: [(f32, f32)]) -> Option<RotatedBox> {
+    let eps = 1e-6
+    if points.len < 3u64 { return .None }
+    let hull_opt = rg_convex_hull(points)
+    let Some(hull) = hull_opt else { return .None }
+    let h = hull.len()
+    let best_area = std.f32.MAX
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    let ax: f32 = 1.0
+    let ay: f32 = 0.0
+    let a_len: f32 = 0.0
+    let b_len: f32 = 0.0
+    let i: u64 = 0u64
+    while i < h {
+        let j = (i + 1u64) % h
+        let dx = hull[j].0 - hull[i].0
+        let dy = hull[j].1 - hull[i].1
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        if len > eps {
+            dx /= len
+            dy /= len
+            let nx = -dy
+            let ny = dx
+            let t_min = std.f32.MAX
+            let t_max = -std.f32.MAX
+            let s_min = std.f32.MAX
+            let s_max = -std.f32.MAX
+            for p in hull {
+                let t = p.0 * dx + p.1 * dy
+                let s = p.0 * nx + p.1 * ny
+                if t < t_min { t_min = t }
+                if t > t_max { t_max = t }
+                if s < s_min { s_min = s }
+                if s > s_max { s_max = s }
+            }
+            let area = (t_max - t_min) * (s_max - s_min)
+            if area < best_area - eps {
+                best_area = area
+                let tc = (t_min + t_max) * 0.5
+                let sc = (s_min + s_max) * 0.5
+                cx = tc * dx + sc * nx
+                cy = tc * dy + sc * ny
+                ax = dx
+                ay = dy
+                a_len = t_max - t_min
+                b_len = s_max - s_min
+            }
+        }
+        i += 1u64
+    }
+    if best_area == std.f32.MAX { return .None }
+    let lx: f32 = 0.0
+    let ly: f32 = 0.0
+    let long_len: f32 = 0.0
+    let short_len: f32 = 0.0
+    if a_len >= b_len {
+        lx = ax
+        ly = ay
+        long_len = a_len
+        short_len = b_len
+    } else {
+        lx = -ay
+        ly = ax
+        long_len = b_len
+        short_len = a_len
+    }
+    let vertical = long_len >= short_len * VERTICAL_MIN_ASPECT
+        && std.f32.abs(ly) > std.f32.abs(lx)
+    let xa_x: f32 = 0.0
+    let xa_y: f32 = 0.0
+    let w: f32 = 0.0
+    let hgt: f32 = 0.0
+    if vertical {
+        if ly < 0.0 {
+            lx = -lx
+            ly = -ly
+        }
+        xa_x = ly
+        xa_y = -lx
+        w = short_len
+        hgt = long_len
+    } else {
+        let use_d = std.f32.abs(ax) >= std.f32.abs(ay)
+        if use_d {
+            lx = ax
+            ly = ay
+        } else {
+            lx = -ay
+            ly = ax
+        }
+        if lx < 0.0 {
+            lx = -lx
+            ly = -ly
+        }
+        xa_x = lx
+        xa_y = ly
+        if use_d {
+            w = a_len
+            hgt = b_len
+        } else {
+            w = b_len
+            hgt = a_len
+        }
+    }
+    let angle = std.f32.atan2(xa_y, xa_x)
+    .Some(RotatedBox.new(cx, cy, w, hgt, angle, 0.0))
+}
+
 test "bounding box helpers" {
     let b = BoundingBox.from_ltrb(10, 20, 50, 80)
     assert b.x == 10 && b.y == 20 && b.w == 40 && b.h == 60
@@ -153,4 +390,118 @@ test "rotated box axes, corners and alignment" {
     assert wrapped.angle < std.f32.PI / 2.0 && wrapped.angle >= -std.f32.PI / 2.0
     assert b.contains_point((100.0, 200.0))
     assert !b.contains_point((121.0, 200.0))
+}
+
+priv fn rg_close(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "fit_quad axis-aligned, rotated and vertical rectangles" {
+    let pts: [(f32, f32); 4] = [(10.0, 30.0), (30.0, 30.0), (30.0, 40.0), (10.0, 40.0)]
+    let Some(q) = fit_quad(pts) else { assert false; return }
+    let (x, y, w, h) = q.aabb()
+    assert rg_close(x, 10.0, 0.01) && rg_close(y, 30.0, 0.01)
+    assert rg_close(w, 20.0, 0.01) && rg_close(h, 10.0, 0.01)
+    assert rg_close(q.w, 20.0, 0.01) && rg_close(q.h, 10.0, 0.01)
+    assert rg_close(q.tilt_deg(), 0.0, 0.01)
+    assert !q.is_vertical() && !q.is_rotated()
+
+    let rot: [(f32, f32); 4] = [
+        (85.17949, 85.66987), (119.82051, 105.66987),
+        (114.82051, 114.33013), (80.17949, 94.33013),
+    ]
+    let Some(rq) = fit_quad(rot) else { assert false; return }
+    assert rg_close(rq.cx, 100.0, 0.01) && rg_close(rq.cy, 100.0, 0.01)
+    assert rg_close(rq.w, 40.0, 0.01) && rg_close(rq.h, 10.0, 0.01)
+    assert rg_close(rq.tilt_deg(), 30.0, 0.01)
+    assert !rq.is_vertical() && rq.is_rotated()
+
+    let vert: [(f32, f32); 4] = [
+        (50.34675, 39.38739), (60.00601, 41.97558),
+        (49.65325, 80.61261), (39.99399, 78.02442),
+    ]
+    let Some(vq) = fit_quad(vert) else { assert false; return }
+    assert vq.is_vertical()
+    assert rg_close(vq.w, 10.0, 0.01) && rg_close(vq.h, 40.0, 0.01)
+    assert rg_close(vq.tilt_deg(), 15.0, 0.01)
+    assert rg_close(vq.cx, 50.0, 0.01) && rg_close(vq.cy, 60.0, 0.01)
+
+    let sq: [(f32, f32); 4] = [(0.0, 0.0), (20.0, 0.0), (20.0, 22.0), (0.0, 22.0)]
+    let Some(s) = fit_quad(sq) else { assert false; return }
+    assert !s.is_vertical() && !s.is_rotated()
+    assert rg_close(s.w, 20.0, 0.01) && rg_close(s.h, 22.0, 0.01)
+}
+
+test "fit_quad degenerate, duplicate and tolerance cases" {
+    assert fit_quad([(1.0, 1.0)]) is .None
+    assert fit_quad([(0.0, 0.0), (10.0, 10.0)]) is .None
+    assert fit_quad([(0.0, 0.0), (5.0, 5.0), (10.0, 10.0)]) is .None
+    let pts: [(f32, f32); 7] = [
+        (0.0, 0.0), (10.0, 0.0), (10.0, 20.0), (0.0, 20.0), (5.0, 10.0),
+        (10.0, 0.0), (5.0, 0.0),
+    ]
+    let Some(q) = fit_quad(pts) else { assert false; return }
+    let (x, y, w, h) = q.aabb()
+    assert rg_close(x, 0.0, 0.01) && rg_close(y, 0.0, 0.01)
+    assert rg_close(w, 10.0, 0.01) && rg_close(h, 20.0, 0.01)
+
+    let level = fit_quad([(90.0, 95.0), (110.0, 95.0), (110.0, 105.0), (90.0, 105.0)])
+    match level { .Some(q) => assert !q.is_rotated(), .None => assert false }
+    let half = fit_quad([
+        (90.04401, 94.91293), (110.04325, 95.08746),
+        (109.95599, 105.08707), (89.95675, 104.91254),
+    ])
+    match half { .Some(q) => { assert rg_close(q.tilt_deg(), 0.5, 0.01); assert !q.is_rotated() }, .None => assert false }
+    let five = fit_quad([
+        (90.47383, 94.14747), (110.39773, 95.89058),
+        (109.52617, 105.85253), (89.60227, 104.10942),
+    ])
+    match five { .Some(q) => { assert rg_close(q.tilt_deg(), 5.0, 0.01); assert q.is_rotated() }, .None => assert false }
+}
+
+test "rotated box unclip, aabb, local rect and short noisy straight snap" {
+    let q = RotatedBox.new(20.0, 5.0, 40.0, 10.0, 0.0, 1.0)
+    let out = q.unclip(1.5)
+    assert rg_close(out.w, 52.0, 0.01) && rg_close(out.h, 22.0, 0.01)
+    assert rg_close(out.cx, q.cx, 0.001) && rg_close(out.cy, q.cy, 0.001)
+    let (x, y, w, h) = out.aabb()
+    assert rg_close(x, -6.0, 0.01) && rg_close(y, -6.0, 0.01)
+    assert rg_close(w, 52.0, 0.01) && rg_close(h, 22.0, 0.01)
+
+    let q2 = RotatedBox.new(20.0, 35.0, 20.0, 10.0, 0.0, 1.0)
+    let mapped = q2.map_local_rect(2.0, 4.0, 8.0, 8.0)
+    assert mapped.x == 12 && mapped.y == 34 && mapped.w == 8 && mapped.h == 8
+
+    let short = RotatedBox.new(0.0, 0.0, 70.0, 6.0, 1.2 * std.f32.PI / 180.0, 1.0)
+    assert !short.is_rotated()
+    let tilted = RotatedBox.new(0.0, 0.0, 70.0, 6.0, 2.0 * std.f32.PI / 180.0, 1.0)
+    assert tilted.is_rotated()
+    let long = RotatedBox.new(0.0, 0.0, 500.0, 30.0, 0.9 * std.f32.PI / 180.0, 1.0)
+    assert !long.is_rotated()
+    let long_tilted = RotatedBox.new(0.0, 0.0, 500.0, 30.0, 3.0 * std.f32.PI / 180.0, 1.0)
+    assert long_tilted.is_rotated()
+}
+
+priv fn rg_rect(x: f32, y: f32, w: f32, h: f32) -> RotatedBox {
+    RotatedBox.new(x + w / 2.0, y + h / 2.0, w, h, 0.0, 1.0)
+}
+
+test "enclosing blob filter matches android" {
+    let blob = rg_rect(0.0, 0.0, 300.0, 300.0)
+    let line_a = rg_rect(10.0, 10.0, 200.0, 25.0)
+    let line_b = rg_rect(10.0, 100.0, 200.0, 25.0)
+    let q1: [RotatedBox; 3] = [blob, line_a, line_b]
+    let f1 = filter_enclosing_blobs(q1)
+    assert f1.len() == 2u64 && f1[0].cx == line_a.cx && f1[1].cy == line_b.cy
+    let q2: [RotatedBox; 2] = [blob, line_a]
+    assert filter_enclosing_blobs(q2).len() == 2u64
+    let mark_a = rg_rect(10.0, 10.0, 30.0, 30.0)
+    let mark_b = rg_rect(100.0, 100.0, 30.0, 30.0)
+    let q3: [RotatedBox; 3] = [blob, mark_a, mark_b]
+    assert filter_enclosing_blobs(q3).len() == 3u64
+    let outer = rg_rect(0.0, 0.0, 300.0, 300.0)
+    let inner_a = rg_rect(10.0, 10.0, 250.0, 250.0)
+    let inner_b = rg_rect(20.0, 20.0, 220.0, 20.0)
+    let q4: [RotatedBox; 3] = [outer, inner_a, inner_b]
+    assert filter_enclosing_blobs(q4).len() == 3u64
 }

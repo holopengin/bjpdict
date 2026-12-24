@@ -1,0 +1,237 @@
+/// Japanese text helpers ported from `jpdict-core/src/util/japanese.rs`
+/// (the pure subset needed by shared UI/OCR geometry).
+namespace jp.core
+
+pub const FUSING_KANA: str = "ぁぃぅぇぉゃゅょゎゕゖァィゥェォャュョヮヵヶ"
+
+/// Mobile `OcrEngine.isHalfWidth`: ASCII + halfwidth katakana advance at 0.5 em.
+pub fn is_half_width(ch: u32) -> bool {
+    ch <= 0x7Eu32 || (ch >= 0xFF61u32 && ch <= 0xFFDCu32)
+}
+
+/// Vertical presentation forms from `to_vertical_glyph`.
+pub fn to_vertical_glyph(ch: u32) -> u32 {
+    match ch {
+        0x2Cu32 | 0xFF0Cu32 => 0xFE10u32,
+        0x3001u32 => 0xFE11u32,
+        0x3002u32 | 0xFF0Eu32 => 0xFE12u32,
+        0x3Au32 | 0xFF1Au32 => 0xFE13u32,
+        0x3Bu32 | 0xFF1Bu32 => 0xFE14u32,
+        0x21u32 | 0xFF01u32 => 0xFE15u32,
+        0x3Fu32 | 0xFF1Fu32 => 0xFE16u32,
+        0x3016u32 => 0xFE17u32,
+        0x3017u32 => 0xFE18u32,
+        0x2026u32 => 0xFE19u32,
+        0x2025u32 => 0xFE30u32,
+        0x2014u32 | 0x30FCu32 => 0xFE31u32,
+        0x2013u32 => 0xFE32u32,
+        0x5Fu32 => 0xFE33u32,
+        0x28u32 | 0xFF08u32 => 0xFE35u32,
+        0x29u32 | 0xFF09u32 => 0xFE36u32,
+        0x7Bu32 => 0xFE37u32,
+        0x7Du32 => 0xFE38u32,
+        0x3014u32 => 0xFE39u32,
+        0x3015u32 => 0xFE3Au32,
+        0x3010u32 => 0xFE3Bu32,
+        0x3011u32 => 0xFE3Cu32,
+        0x300Au32 => 0xFE3Du32,
+        0x300Bu32 => 0xFE3Eu32,
+        0x3008u32 => 0xFE3Fu32,
+        0x3009u32 => 0xFE40u32,
+        0x300Cu32 => 0xFE41u32,
+        0x300Du32 => 0xFE42u32,
+        0x300Eu32 => 0xFE43u32,
+        0x300Fu32 => 0xFE44u32,
+        0x5Bu32 | 0xFF3Bu32 => 0xFE47u32,
+        0x5Du32 | 0xFF3Du32 => 0xFE48u32,
+        _ => ch,
+    }
+}
+
+/// Mobile `OcrEngine.estimateEm`: median width-normalized pitch gap.
+pub fn estimate_em(text: str, centers: [f32]) -> f32 {
+    let chars: Vec<u32> = []
+    for c: u32 in text.chars() { chars.push(c) }
+    if chars.len() != centers.len || centers.len < 2u64 { return 0.0 }
+    let norm: Vec<f32> = Vec.with_capacity(centers.len - 1u64)
+    let i: u64 = 0u64
+    while i + 1u64 < centers.len() {
+        let gap = std.f32.abs(centers[i + 1u64] - centers[i])
+        if gap > 0.0 {
+            let a = if is_half_width(chars[i]) { 0.5 } else { 1.0 }
+            let b = if is_half_width(chars[i + 1u64]) { 0.5 } else { 1.0 }
+            norm.push(gap / ((a + b) / 2.0))
+        }
+        i += 1u64
+    }
+    if norm.len() == 0u64 { return 0.0 }
+    std.slice.sort_f32(mut norm.view_of_mut())
+    norm[norm.len() / 2u64]
+}
+
+pub fn split_kana_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in raw.split(" ") {
+        let s = std.text.trim(piece)
+        if s.starts_with("-") { s = s[1u64..s.len].clone() }
+        if s.len > 0u64 { out.push(s) }
+    }
+    out
+}
+
+pub fn is_kanji_char(c: u32) -> bool {
+    c == 0x3005u32 || c == 0x303Bu32
+        || (c >= 0x3400u32 && c <= 0x4DBFu32)
+        || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+        || (c >= 0xF900u32 && c <= 0xFAFFu32)
+}
+
+pub fn katakana_to_hiragana(text: str) -> str {
+    let chars: Vec<u32> = []
+    for c: u32 in text.chars() { chars.push(c) }
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        if c >= 0x30A1u32 && c <= 0x30F6u32 {
+            out.push_scalar(c - 0x60u32)
+        } else if c == 0x30FCu32 && i > 0u64 {
+            out.push_scalar(prolonged_hiragana(chars[i - 1u64]))
+        } else {
+            out.push_scalar(c)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn prolonged_hiragana(prev: u32) -> u32 {
+    match prev {
+        0x3042|0x304B|0x3055|0x305F|0x306A|0x306F|0x307E|0x3084|0x3089|0x308F
+        |0x30A1|0x30AB|0x30B5|0x30BF|0x30CA|0x30CF|0x30DE|0x30E4|0x30E9|0x30EF => 0x3042,
+        0x3044|0x304D|0x3057|0x3061|0x306B|0x3072|0x307F|0x308A
+        |0x30A3|0x30AD|0x30B7|0x30C1|0x30CB|0x30D2|0x30DF|0x30EA => 0x3044,
+        0x3046|0x304F|0x3059|0x3064|0x306C|0x3075|0x3080|0x3086|0x308B
+        |0x30A5|0x30AF|0x30B9|0x30C4|0x30CC|0x30D5|0x30E0|0x30E6|0x30EB|0x30F4 => 0x3046,
+        0x3048|0x3051|0x305B|0x3066|0x306D|0x3078|0x3081|0x308C
+        |0x30A7|0x30B1|0x30BB|0x30C6|0x30CD|0x30D8|0x30E1|0x30EC => 0x3048,
+        0x304A|0x3053|0x305D|0x3068|0x306E|0x307B|0x3082|0x3088|0x308D
+        |0x30A9|0x30B3|0x30BD|0x30C8|0x30CE|0x30DB|0x30E2|0x30E8|0x30ED => 0x3046,
+        _ => 0x3046,
+    }
+}
+
+pub fn collapse_emphatic(text: str) -> str {
+    if text.len == 0u64 { return "" }
+    let chars: Vec<u32> = []
+    for c: u32 in text.chars() { chars.push(c) }
+    let out: str = ""
+    let first = chars[0]
+    out.push_scalar(first)
+    let last = first
+    let i: u64 = 1u64
+    while i < chars.len() {
+        let c = chars[i]
+        let emphatic = c == 0x3063u32 || c == 0x30C3u32 || c == 0x30FCu32 || c == 0xFF5Eu32
+        if !(emphatic && c == last) {
+            out.push_scalar(c)
+            last = c
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn morae_of(reading: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c: u32 in reading.chars() {
+        if out.len() > 0u64 && std.text.contains(FUSING_KANA, std.text.from_scalar(c)) {
+            let i = out.len() - 1u64
+            out[i].push_scalar(c)
+        } else {
+            let s = ""
+            s.push_scalar(c)
+            out.push(s)
+        }
+    }
+    out
+}
+
+/// High/low per mora for Yomitan downstep position (0 = heiban).
+pub fn pitch_pattern(mora_count: u64, position: i32) -> Vec<bool> {
+    let out: Vec<bool> = []
+    if mora_count == 0u64 { return out }
+    let i: u64 = 0u64
+    if position <= 0i32 {
+        while i < mora_count { out.push(i >= 1u64); i += 1u64 }
+    } else if position == 1i32 {
+        while i < mora_count { out.push(i == 0u64); i += 1u64 }
+    } else {
+        let pos = position.to_u64()
+        while i < mora_count { out.push(i >= 1u64 && i < pos); i += 1u64 }
+    }
+    out
+}
+
+pub fn falls_beyond_word(mora_count: u64, position: i32) -> bool {
+    mora_count > 0u64 && position > 0i32 && position.to_u64() >= mora_count
+}
+
+test "halfwidth classification and estimate_em normalize halfwidth advances" {
+    assert is_half_width('A')
+    assert is_half_width('~')
+    assert is_half_width(0xFF76u32)
+    assert !is_half_width('あ')
+    assert !is_half_width('漢')
+    assert !is_half_width('。')
+    let e1 = estimate_em("AB日本CD", [5.0, 15.0, 30.0, 50.0, 65.0, 75.0])
+    assert std.f32.abs(e1 - 20.0) < 1e-3
+    let e2 = estimate_em("日本語", [10.0, 30.0, 50.0])
+    assert std.f32.abs(e2 - 20.0) < 1e-3
+    let e3 = estimate_em("ABCD", [5.0, 15.0, 25.0, 35.0])
+    assert std.f32.abs(e3 - 20.0) < 1e-3
+    let e4 = estimate_em("ＡＢ", [10.0, 30.0])
+    assert std.f32.abs(e4 - 20.0) < 1e-3
+    let e5 = estimate_em("ｱｲ", [5.0, 15.0])
+    assert std.f32.abs(e5 - 20.0) < 1e-3
+    assert estimate_em("あ", [10.0]) == 0.0
+    assert estimate_em("", []) == 0.0
+    assert estimate_em("あい", [10.0]) == 0.0
+}
+
+test "split kana list, morae and pitch patterns" {
+    let k = split_kana_list("しじぐい しじくい")
+    assert k.len() == 2u64 && k[0] == "しじぐい" && k[1] == "しじくい"
+    let k2 = split_kana_list("ぶん -ぶん")
+    assert k2.len() == 2u64 && k2[0] == "ぶん" && k2[1] == "ぶん"
+    assert split_kana_list("  ").len() == 0u64
+
+    let mo = morae_of("きょう")
+    assert mo.len() == 2u64 && mo[0] == "きょ" && mo[1] == "う"
+    assert morae_of("がっこう").len() == 4u64
+    assert morae_of("コーヒー").len() == 4u64
+    assert pitch_pattern(4u64, 0i32) == [false, true, true, true]
+    assert pitch_pattern(4u64, 1i32) == [true, false, false, false]
+    assert pitch_pattern(4u64, 3i32) == [false, true, true, false]
+    assert falls_beyond_word(4u64, 4i32)
+    assert !falls_beyond_word(4u64, 3i32)
+    assert !falls_beyond_word(0u64, 0i32)
+}
+
+test "katakana to hiragana, emphatic collapse and vertical glyphs" {
+    assert katakana_to_hiragana("テスト") == "てすと"
+    assert katakana_to_hiragana("コーヒー") == "こうひい"
+    assert katakana_to_hiragana("タベル") == "たべる"
+    assert katakana_to_hiragana("カタカナ") == "かたかな"
+    assert katakana_to_hiragana("ヴァイオリン") == "ゔぁいおりん"
+    assert katakana_to_hiragana("ー") == "ー"
+    assert katakana_to_hiragana("食べル") == "食べる"
+    assert katakana_to_hiragana("ABC") == "ABC"
+    assert katakana_to_hiragana("アー") == "あう"
+    assert collapse_emphatic("すごーーい") == "すごーい"
+    assert collapse_emphatic("あっっっ") == "あっ"
+    assert to_vertical_glyph('ー') == 0xFE31u32
+    assert to_vertical_glyph('。') == 0xFE12u32
+    assert to_vertical_glyph('「') == 0xFE41u32
+    assert to_vertical_glyph('あ') == 'あ'
+}

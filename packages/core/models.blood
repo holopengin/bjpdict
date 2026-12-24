@@ -115,6 +115,69 @@ pub struct FormattedEntry {
     pub bookmark_saved: bool
 }
 
+/// OCR result line shared by hosts and the overlay geometry helpers.
+pub struct LineResult {
+    pub text: str = ""
+    pub char_boxes: Vec<BoundingBox> = []
+    pub alternatives: Vec<Vec<(u32, f32)>> = []
+    pub raw_alternatives: Vec<Vec<(u32, f32)>> = []
+    pub is_vertical: bool = false
+    pub chunk_boxes: Vec<BoundingBox> = []
+    pub char_cols: Vec<f32> = []
+    pub crop_w: i32 = 0
+    pub crop_h: i32 = 0
+    pub crop_x: i32 = 0
+    pub crop_y: i32 = 0
+    pub seq_len_total: i32 = 0
+    pub quad: Option<RotatedBox> = .None
+    pub from_screen_text: bool = false
+    pub glyph_scale: f32 = 1.0
+    pub char_scales: Option<Vec<f32>> = .None
+}
+
+/// Clockwise glyph rotation in degrees, 0 when axis-aligned / no quad.
+pub fn LineResult.tilt_deg(line: LineResult) -> f32 {
+    match line.quad {
+        .Some(q) => q.tilt_deg(),
+        .None => 0.0,
+    }
+}
+
+/// The source-pixel size a line's glyphs are measured against.
+pub fn LineResult.glyph_size_px(line: LineResult) -> f32 {
+    match line.quad {
+        .None => {
+            let max_h: f32 = 0.0
+            for b in line.char_boxes {
+                let h = b.h.to_f32()
+                if h > max_h { max_h = h }
+            }
+            max_h
+        }
+        .Some(q) => {
+            if line.is_vertical {
+                if line.crop_w > 0 { line.crop_w.to_f32() } else { std.f32.max(q.w, 1.0) }
+            } else if line.crop_h > 0 {
+                line.crop_h.to_f32()
+            } else {
+                std.f32.max(q.h, 1.0)
+            }
+        }
+    }
+}
+
+pub fn LineResult.set_char_at(mut line: LineResult, char_idx: u64, new_char: u32) -> Option<u32> {
+    let chars: Vec<u32> = []
+    for c: u32 in line.text.chars() { chars.push(c) }
+    if char_idx >= chars.len() { return .None }
+    let old = chars[char_idx]
+    chars[char_idx] = new_char
+    let out: str = ""
+    for c in chars { out.push_scalar(c) }
+    line.text = out
+    .Some(old)
+}
+
 test "bookmark candidate key carries the natural identity" {
     let c = BookmarkCandidate {
         kanji: "食",
