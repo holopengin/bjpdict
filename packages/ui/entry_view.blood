@@ -1,0 +1,829 @@
+/// Rich dictionary entry card renderer ported from `jpdict-ui/src/entry.rs`.
+/// Draws directly from `jp.core.FormattedEntry` using the shared theme tokens,
+/// Blood UI layout primitives and `OverlayAction` message ids.
+namespace jp.ui
+
+@derive(std.Eq)
+pub struct EntryOptions {
+    pub show_pitch: bool = true
+    pub show_bookmark: bool = true
+    pub bookmark_saved: bool = false
+    pub bookmark_key: Option<str> = .None
+    pub text_width: f32 = SHEET_DESCRIPTION_WIDTH
+    pub show_copy_actions: bool = true
+}
+
+pub fn bookmark_candidate_key(b: jp.core.BookmarkCandidate) -> str {
+    "${b.kanji}｜${b.reading}｜${b.dictionary_name}"
+}
+
+priv fn ev_text<Msg>(mut v: ui.View<Msg>, key: str, text: str, style: TypeStyle, color: ui.Color) {
+    let st = v.style(ui.Style { font: type_font(style), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+priv fn ev_tag_chip(mut v: ui.View<OverlayAction>, key: str, tag: str, theme: Theme) {
+    let bg = tag_color(tag.clone(), theme)
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        radius: RADIUS_TAG,
+        pad: ui.Insets.xy(4.0, 1.0),
+    })
+    let fg = tag_colors(theme).text
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }, |mut v| {
+        let ts = v.style(ui.Style { font: type_font(TYPE_ENTRY_TAG), color: .Some(fg) })
+        v.text("label", tag.clone(), ts)
+    })
+}
+
+priv fn ev_tag_rows(mut v: ui.View<OverlayAction>, key: str, tags: [str], width: f32, theme: Theme) {
+    if tags.len() == 0u64 { return }
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let used: f32 = 0.0
+    let avail = if width > 1.0 { width } else { 1.0 }
+    for tag in tags {
+        let tw = inline_text_width(tag.clone(), 10.0) + 8.0
+        if row.len() > 0u64 && used + tw > avail {
+            rows.push(row.clone())
+            row.clear()
+            used = 0.0
+        }
+        row.push(tag.clone())
+        used += tw + 3.0
+    }
+    if row.len() > 0u64 { rows.push(row.clone()) }
+    v.col("${key}/tags", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+        for ri in 0..rows.len() {
+            let r = rows[ri].clone()
+            v.row("row${ri}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }, |mut v| {
+                for ti in 0..r.len() {
+                    ev_tag_chip(mut v, "tag${ti}", r[ti].clone(), theme)
+                }
+            })
+        }
+    })
+}
+
+priv fn ev_ruby_view(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    term: str,
+    reading: str,
+    is_mini: bool,
+    reserve_ruby_space: bool,
+    theme: Theme,
+) {
+    let rs = jp.core.ruby_style(is_mini)
+    let base_color = theme.text
+    let tint = theme.text_secondary
+    if term == reading {
+        if !reserve_ruby_space {
+            let st = v.style(ui.Style {
+                font: type_font_pt(rs.base_size, if rs.bold { 700 } else { 400 }),
+                color: .Some(base_color),
+            })
+            v.text("${key}/base", term.clone(), st)
+            return
+        }
+        v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Center }, |mut v| {
+            let sp = v.style(ui.Style {
+                font: type_font_pt(rs.ruby_size, 400),
+                color: .Some(tint),
+            })
+            v.text("space", " ", sp)
+            let bs = v.style(ui.Style {
+                font: type_font_pt(rs.base_size, if rs.bold { 700 } else { 400 }),
+                color: .Some(base_color),
+            })
+            v.text("base", term.clone(), bs)
+        })
+        return
+    }
+    let aligned = jp.core.align_furigana(term.clone(), reading.clone())
+    match aligned {
+        .Some(segments) => {
+            let any_ruby: bool = false
+            for seg in segments {
+                if seg.ruby is .Some { any_ruby = true }
+            }
+            if !any_ruby {
+                ev_full_ruby_view(mut v, key, term, reading, is_mini, theme)
+                return
+            }
+            v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .End }, |mut v| {
+                for si in 0..segments.len() {
+                    let seg = segments[si].clone()
+                    match seg.ruby {
+                        .Some(ruby) => {
+                            v.col("seg${si}", ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Center }, |mut v| {
+                                let rsty = v.style(ui.Style {
+                                    font: type_font_pt(rs.ruby_size, 400),
+                                    color: .Some(tint),
+                                })
+                                v.text("ruby", ruby.clone(), rsty)
+                                let bst = v.style(ui.Style {
+                                    font: type_font_pt(rs.base_size, if rs.bold { 700 } else { 400 }),
+                                    color: .Some(base_color),
+                                })
+                                v.text("base", seg.base.clone(), bst)
+                            })
+                        }
+                        .None => {
+                            let bst = v.style(ui.Style {
+                                font: type_font_pt(rs.base_size, if rs.bold { 700 } else { 400 }),
+                                color: .Some(base_color),
+                            })
+                            v.text("seg${si}", seg.base.clone(), bst)
+                        }
+                    }
+                }
+            })
+        }
+        .None => ev_full_ruby_view(mut v, key, term, reading, is_mini, theme),
+    }
+}
+
+priv fn ev_full_ruby_view(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    term: str,
+    reading: str,
+    is_mini: bool,
+    theme: Theme,
+) {
+    let rs = jp.core.ruby_style(is_mini)
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Center }, |mut v| {
+        let rsty = v.style(ui.Style {
+            font: type_font_pt(rs.ruby_size, 400),
+            color: .Some(theme.text_secondary),
+        })
+        v.text("reading", reading.clone(), rsty)
+        let bst = v.style(ui.Style {
+            font: type_font_pt(rs.base_size, if rs.bold { 700 } else { 400 }),
+            color: .Some(theme.text),
+        })
+        v.text("base", term.clone(), bst)
+    })
+}
+
+priv fn ev_pitch_line(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    items: Vec<(str, Vec<i32>)>,
+    theme: Theme,
+) {
+    let accent = theme.text
+    let plain = theme.text_secondary
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0, align: .Start }, |mut v| {
+        let ri: u64 = 0u64
+        for i in 0..items.len() {
+            let reading = items[i].0.clone()
+            let positions = items[i].1.clone()
+            let morae = jp.core.morae_of(reading)
+            if morae.len() == 0u64 { continue }
+            if i > 0u64 {
+                let st = v.style(ui.Style { font: type_font_pt(13.0, 400), color: .Some(plain) })
+                v.text("sep${ri}", "、", st)
+                ri += 1u64
+            }
+            let position = if positions.len() > 0u64 { positions[0] } else { 0i32 }
+            let contour = jp.core.pitch_pattern(morae.len(), position)
+            for mi in 0..morae.len() {
+                let c = if contour[mi] { accent } else { plain }
+                let st = v.style(ui.Style { font: type_font_pt(13.0, 400), color: .Some(c) })
+                v.text("m${ri}_${mi}", morae[mi].clone(), st)
+            }
+            if jp.core.falls_beyond_word(morae.len(), position) {
+                let st = v.style(ui.Style { font: type_font_pt(9.0, 400), color: .Some(plain) })
+                v.text("down${ri}", "↓", st)
+            }
+            ri += 1u64
+        }
+    })
+}
+
+priv fn ev_headword_block(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    entry: jp.core.FormattedEntry,
+    theme: Theme,
+    show_pitch: bool,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        // Kanji entries: large glyph + 訓/音 readings.
+        for gi in 0..entry.reading_groups.len() {
+            let group = entry.reading_groups[gi].clone()
+            if !group.is_kanji_entry { continue }
+            for hi in 0..group.headwords.len() {
+                let hw = group.headwords[hi].clone()
+                v.row("kanji${gi}_${hi}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    let kst = v.style(ui.Style {
+                        font: type_font(TYPE_ENTRY_KANJI),
+                        color: .Some(theme.text),
+                    })
+                    v.text("term", hw.kanji.clone(), kst)
+                    v.col("readings", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }, |mut v| {
+                        match hw.kunyomi {
+                            .Some(k) => {
+                                if k.len() > 0u64 {
+                                    let joined = ev_kana_list_text(k.clone())
+                                    ev_kun_row(mut v, "kun", "訓", joined, theme)
+                                }
+                            }
+                            .None => (),
+                        }
+                        match hw.onyomi {
+                            .Some(o) => {
+                                if o.len() > 0u64 {
+                                    let joined = ev_kana_list_text(o.clone())
+                                    ev_kun_row(mut v, "on", "音", joined, theme)
+                                }
+                            }
+                            .None => (),
+                        }
+                    })
+                })
+            }
+        }
+
+        // Term entries: ruby headwords separated by 、 then pitch line.
+        let groups: Vec<jp.core.FormattedReadingGroup> = []
+        for g in entry.reading_groups {
+            if !g.is_kanji_entry { groups.push(g.clone()) }
+        }
+        if groups.len() > 0u64 {
+            let pairs: Vec<(str, str)> = []
+            let reserve: bool = false
+            let any_diff = false
+            for g in groups {
+                for hw in g.headwords {
+                    if hw.kanji != g.reading { any_diff = true }
+                    pairs.push((hw.kanji.clone(), g.reading.clone()))
+                }
+            }
+            let _ = reserve
+            v.row("terms", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .End }, |mut v| {
+                for pi in 0..pairs.len() {
+                    ev_ruby_view(
+                        mut v,
+                        "term${pi}",
+                        pairs[pi].0.clone(),
+                        pairs[pi].1.clone(),
+                        false,
+                        any_diff,
+                        theme,
+                    )
+                    if pi + 1u64 < pairs.len() {
+                        let st = v.style(ui.Style {
+                            font: type_font_pt(24.0, 400),
+                            color: .Some(theme.text_secondary),
+                        })
+                        v.text("sep${pi}", "、", st)
+                    }
+                }
+            })
+
+            let pitch: Vec<(str, Vec<i32>)> = []
+            if show_pitch {
+                for g in entry.reading_groups {
+                    if g.is_kanji_entry || g.pitch_positions.len() == 0u64 { continue }
+                    pitch.push((g.reading.clone(), g.pitch_positions.clone()))
+                }
+            }
+            if pitch.len() > 0u64 {
+                ev_pitch_line(mut v, "pitch", pitch, theme)
+            }
+        }
+    })
+}
+
+priv fn ev_kana_list_text(raw: str) -> str {
+    let out = ""
+    let parts = jp.core.split_kana_list(raw)
+    let i: u64 = 0u64
+    while i < parts.len() {
+        if i > 0u64 { out.push("、") }
+        out.push(parts[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn ev_kun_row(mut v: ui.View<OverlayAction>, key: str, label: str, readings: str, theme: Theme) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        let ls = v.style(ui.Style {
+            font: type_font(TYPE_ENTRY_META),
+            color: .Some(theme.text_secondary),
+        })
+        v.text("label", label.clone(), ls)
+        let rs = v.style(ui.Style {
+            font: type_font_pt(13.0, 400),
+            color: .Some(theme.text_secondary),
+        })
+        v.text("readings", readings.clone(), rs)
+    })
+}
+
+priv fn ev_inline_flow(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    inline: Vec<jp.core.DefinitionNode>,
+    width: f32,
+    theme: Theme,
+) {
+    let cells = inline_cells(inline.view_of())
+    let lines = wrap_inline_cells(cells, width)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        for li in 0..lines.len() {
+            let line = lines[li].clone()
+            v.row("line${li}", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .End }, |mut v| {
+                let run = ""
+                let ri: u64 = 0u64
+                for ci in 0..line.len() {
+                    match line[ci].clone() {
+                        .Char(ch) => run.push_scalar(ch),
+                        .Ruby { term, reading, .. } => {
+                            if run.len() > 0u64 {
+                                let rs = run.clone()
+                                let st = v.style(ui.Style {
+                                    font: type_font(TYPE_ENTRY_BODY),
+                                    color: .Some(theme.text),
+                                })
+                                v.text("run${ri}", rs, st)
+                                run.clear()
+                                ri += 1u64
+                            }
+                            ev_ruby_view(mut v, "ruby${ci}", term, reading, true, false, theme)
+                        }
+                        .Tag { text, .. } => {
+                            if run.len() > 0u64 {
+                                let rs = run.clone()
+                                let st = v.style(ui.Style {
+                                    font: type_font(TYPE_ENTRY_BODY),
+                                    color: .Some(theme.text),
+                                })
+                                v.text("run${ri}", rs, st)
+                                run.clear()
+                                ri += 1u64
+                            }
+                            ev_tag_chip(mut v, "tag${ci}", text, theme)
+                        }
+                    }
+                }
+                if run.len() > 0u64 {
+                    let st = v.style(ui.Style {
+                        font: type_font(TYPE_ENTRY_BODY),
+                        color: .Some(theme.text),
+                    })
+                    v.text("run${ri}", run.clone(), st)
+                }
+            })
+        }
+    })
+}
+
+priv fn ev_example_box(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    ex: jp.core.ExampleNode,
+    width: f32,
+    theme: Theme,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(theme.control_off),
+        radius: RADIUS_CHIP_ALT,
+        border_w: 1.0,
+        border: .Some(theme.separator),
+        pad: ui.Insets.all(8.0),
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: st }, |mut v| {
+        match ex.japanese {
+            .Some(jp) => {
+                ev_text(mut v, "jp", jp.clone(), TYPE_ENTRY_EXAMPLE_JP, theme.text)
+                match ex.english {
+                    .Some(en) => ev_text(mut v, "en", en.clone(), TYPE_ENTRY_EXAMPLE_EN, theme.text_secondary),
+                    .None => (),
+                }
+            }
+            .None => {
+                if ex.parts.len() > 0u64 {
+                    for pi in 0..ex.parts.len() {
+                        ev_render_definition(
+                            mut v,
+                            "part${pi}",
+                            ex.parts[pi].clone(),
+                            if width > 16.0 { width - 16.0 } else { 1.0 },
+                            theme,
+                        )
+                    }
+                } else if ex.content.len() > 0u64 {
+                    ev_render_definition(
+                        mut v,
+                        "content",
+                        ex.content.clone(),
+                        if width > 16.0 { width - 16.0 } else { 1.0 },
+                        theme,
+                    )
+                }
+            }
+        }
+    })
+}
+
+priv fn ev_definition_table(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    rows: Vec<Vec<Vec<jp.core.DefinitionNode>>>,
+    width: f32,
+    theme: Theme,
+) {
+    let columns: u64 = 0u64
+    for r in rows {
+        if r.len() > columns { columns = r.len() }
+    }
+    if columns == 0u64 { return }
+    let cell_w = (width - (columns - 1u64).to_f32()) / columns.to_f32()
+    let border = theme.separator
+    let tst = v.style(ui.Style {
+        bg: .Some(theme.control_off),
+        radius: RADIUS_CHIP_ALT,
+        border_w: 1.0,
+        border: .Some(border),
+        clip_children: true,
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: tst }, |mut v| {
+        for ri in 0..rows.len() {
+            let cells = rows[ri].clone()
+            v.row("row${ri}", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start }, |mut v| {
+                for ci in 0..columns {
+                    if ci > 0u64 {
+                        let vst = v.style(ui.Style { bg: .Some(border) })
+                        v.rect("vsep${ri}_${ci}", ui.Box {
+                            style: vst,
+                            w: .Fixed { pt: 1.0 },
+                            h: .Fill,
+                            min_h: 1.0,
+                        })
+                    }
+                    let cst = v.style(ui.Style { pad: ui.Insets { left: 6.0, right: 6.0, top: 4.0, bottom: 4.0 } })
+                    v.col("cell${ri}_${ci}", ui.Box {
+                        style: cst,
+                        w: .Fixed { pt: cell_w },
+                        h: .Hug,
+                    }, |mut v| {
+                        if ci < cells.len() {
+                            ev_render_definition(
+                                mut v,
+                                "def",
+                                cells[ci].clone(),
+                                if cell_w > 12.0 { cell_w - 12.0 } else { 1.0 },
+                                theme,
+                            )
+                        }
+                    })
+                }
+            })
+            if ri + 1u64 < rows.len() {
+                let hst = v.style(ui.Style { bg: .Some(border) })
+                v.rect("hsep${ri}", ui.Box {
+                    style: hst,
+                    w: .Fill,
+                    h: .Fixed { pt: 1.0 },
+                })
+            }
+        }
+    })
+}
+
+priv fn ev_render_definition(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    nodes: Vec<jp.core.DefinitionNode>,
+    width: f32,
+    theme: Theme,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        let inline: Vec<jp.core.DefinitionNode> = []
+        let flush_i: u64 = 0u64
+        for ni in 0..nodes.len() {
+            let node = nodes[ni].clone()
+            match node {
+                .Text(_) | .Ruby { .. } | .Tag { .. } => inline.push(node.clone()),
+                .Citation(text) => {
+                    if inline.len() > 0u64 {
+                        ev_inline_flow(mut v, "flow${flush_i}", inline.clone(), width, theme)
+                        inline.clear()
+                        flush_i += 1u64
+                    }
+                    ev_text(mut v, "cite${ni}", text.clone(), TYPE_ENTRY_CITATION, theme.text_secondary)
+                }
+                .Example(ex) => {
+                    if inline.len() > 0u64 {
+                        ev_inline_flow(mut v, "flow${flush_i}", inline.clone(), width, theme)
+                        inline.clear()
+                        flush_i += 1u64
+                    }
+                    ev_example_box(mut v, "example${ni}", ex, width, theme)
+                }
+                .ListBlock { items, .. } => {
+                    if inline.len() > 0u64 {
+                        ev_inline_flow(mut v, "flow${flush_i}", inline.clone(), width, theme)
+                        inline.clear()
+                        flush_i += 1u64
+                    }
+                    let lst = v.style(ui.Style {
+                        pad: ui.Insets { left: 6.0, right: 4.0, top: 4.0, bottom: 4.0 },
+                    })
+                    v.col("list${ni}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: lst }, |mut v| {
+                        for ii in 0..items.len() {
+                            ev_render_definition(
+                                mut v,
+                                "item${ii}",
+                                items[ii].clone(),
+                                if width > 8.0 { width - 8.0 } else { 1.0 },
+                                theme,
+                            )
+                        }
+                    })
+                }
+                .Table { rows } => {
+                    if inline.len() > 0u64 {
+                        ev_inline_flow(mut v, "flow${flush_i}", inline.clone(), width, theme)
+                        inline.clear()
+                        flush_i += 1u64
+                    }
+                    if rows.len() > 0u64 {
+                        ev_definition_table(mut v, "table${ni}", rows, width, theme)
+                    }
+                }
+                .Group { nodes: gnodes, is_inline } => {
+                    if is_inline {
+                        for g in gnodes { inline.push(g.clone()) }
+                    } else {
+                        if inline.len() > 0u64 {
+                            ev_inline_flow(mut v, "flow${flush_i}", inline.clone(), width, theme)
+                            inline.clear()
+                            flush_i += 1u64
+                        }
+                        ev_render_definition(mut v, "group${ni}", gnodes, width, theme)
+                    }
+                }
+            }
+        }
+        if inline.len() > 0u64 {
+            ev_inline_flow(mut v, "flow${flush_i}", inline.clone(), width, theme)
+        }
+    })
+}
+
+priv fn ev_sense_group(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    sg: jp.core.FormattedSenseGroup,
+    width: f32,
+    theme: Theme,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+        if sg.tags.len() > 0u64 {
+            v.col("tags", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 4.0 } }, |mut v| {
+                ev_tag_rows(mut v, "tagsflow", sg.tags.view_of(), width, theme)
+            })
+        }
+        if sg.header.len() > 0u64 {
+            ev_render_definition(mut v, "header", sg.header, width, theme)
+        }
+        if sg.is_forms {
+            for si in 0..sg.senses.len() {
+                ev_render_definition(mut v, "sense${si}", sg.senses[si].nodes.clone(), width, theme)
+            }
+        } else {
+            for si in 0..sg.senses.len() {
+                let sense = sg.senses[si].clone()
+                v.row("sense${si}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Start }, |mut v| {
+                    ev_text(mut v, "index", "${sense.index}. ", TYPE_ENTRY_BODY, theme.text)
+                    ev_render_definition(
+                        mut v,
+                        "body",
+                        sense.nodes,
+                        if width > 20.0 { width - 20.0 } else { 1.0 },
+                        theme,
+                    )
+                })
+            }
+        }
+        if sg.trailing.len() > 0u64 {
+            ev_render_definition(mut v, "trailing", sg.trailing, width, theme)
+        }
+    })
+}
+
+/// Render a `FormattedEntry` column from shared core models.
+pub fn entry_view(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    entry: jp.core.FormattedEntry,
+    theme: Theme,
+    opts: EntryOptions,
+) {
+    let width = if opts.text_width > 1.0 { opts.text_width } else { 1.0 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+        match entry.deinflection {
+            .Some(chain) => {
+                v.row("deinflection", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    ev_text(
+                        mut v,
+                        "chain",
+                        "${chain.surface} → ${entry.term}",
+                        TYPE_ENTRY_META,
+                        theme.text_secondary,
+                    )
+                    for si in 0..chain.steps.len() {
+                        ev_tag_chip(mut v, "step${si}", chain.steps[si].clone(), theme)
+                    }
+                })
+            }
+            .None => (),
+        }
+
+        let bkey: Option<str> = match opts.bookmark_key.clone() {
+            .Some(k) => .Some(k),
+            .None => match entry.bookmark.clone() {
+                .Some(b) => .Some(bookmark_candidate_key(b)),
+                .None => .None,
+            },
+        }
+        if opts.show_bookmark {
+            match bkey {
+                .Some(k) => {
+                    let saved = opts.bookmark_saved || entry.bookmark_saved
+                    let star = if saved { "★" } else { "☆" }
+                    v.row("bookmark-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+                        let bst = v.style(ui.Style {
+                            bg: .Some(theme.control_off),
+                            radius: 15.0,
+                            font: type_font_pt(16.0, 500),
+                            color: .Some(if saved { theme.text } else { theme.text_secondary }),
+                        })
+                        v.button_box(
+                            "bookmark-${k}",
+                            star,
+                            .Fixed { pt: 30.0 },
+                            .Fixed { pt: 30.0 },
+                            bst,
+                            OverlayAction.ToggleBookmark { term: k.clone() },
+                        )
+                    })
+                }
+                .None => (),
+            }
+        }
+
+        ev_headword_block(mut v, "headwords", entry.clone(), theme, opts.show_pitch)
+
+        let last_rendered: Option<u64> = .None
+        for gi in 0..entry.reading_groups.len() {
+            if !entry.reading_groups[gi].render_senses { continue }
+            last_rendered = .Some(gi)
+        }
+        for gi in 0..entry.reading_groups.len() {
+            let group = entry.reading_groups[gi].clone()
+            if !group.render_senses { continue }
+            for sgi in 0..group.sense_groups.len() {
+                ev_sense_group(
+                    mut v,
+                    "sg${gi}_${sgi}",
+                    group.sense_groups[sgi].clone(),
+                    width,
+                    theme,
+                )
+            }
+            let is_last = match last_rendered {
+                .Some(last) => last == gi && entry.dictionary_name is .Some,
+                .None => false,
+            }
+            if !is_last {
+                let sep_st = v.style(ui.Style {
+                    pad: ui.Insets.xy(0.0, 10.0),
+                })
+                v.col("sep${gi}", ui.Box { w: .Fill, h: .Hug, style: sep_st }, |mut v| {
+                    let line_st = v.style(ui.Style { bg: .Some(theme.separator) })
+                    v.rect("line", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+                })
+            }
+        }
+
+        match entry.dictionary_name {
+            .Some(name) => {
+                v.row("dictionary", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    justify: .End,
+                    pad: ui.Insets { top: 4.0 },
+                }, |mut v| {
+                    ev_text(mut v, "name", name.clone(), TYPE_ENTRY_META, theme.text_secondary)
+                })
+            }
+            .None => (),
+        }
+    })
+}
+
+/// Render a mobile-style entry card (theme.bg, radius 10, padding 10).
+pub fn entry_card(
+    mut v: ui.View<OverlayAction>,
+    key: str,
+    entry: jp.core.FormattedEntry,
+    theme: Theme,
+    opts: EntryOptions,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(theme.bg),
+        radius: 10.0,
+        pad: ui.Insets.all(ENTRY_CARD_PADDING),
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: st }, |mut v| {
+        entry_view(mut v, "inner", entry.clone(), theme, opts.clone())
+    })
+}
+
+priv fn ev_sample_entry() -> jp.core.FormattedEntry {
+    let sense = jp.core.FormattedSense {
+        index: 1u64,
+        nodes: [
+            jp.core.DefinitionNode.Text("to eat; ".clone()),
+            jp.core.DefinitionNode.Ruby { term: "食べる".clone(), reading: "たべる".clone() },
+            jp.core.DefinitionNode.Tag { text: "v1".clone() },
+            jp.core.DefinitionNode.Example(jp.core.ExampleNode {
+                japanese: .Some("ご飯を食べる。".clone()),
+                english: .Some("to eat a meal".clone()),
+                content: [],
+                parts: [],
+            }),
+        ],
+    }
+    let sg = jp.core.FormattedSenseGroup {
+        tags: ["v1".clone()],
+        senses: [sense],
+        is_forms: false,
+        header: [],
+        trailing: [],
+    }
+    let rg = jp.core.FormattedReadingGroup {
+        reading: "たべる".clone(),
+        headwords: [jp.core.FormattedHeadword {
+            kanji: "食べる".clone(),
+            onyomi: .None,
+            kunyomi: .None,
+        }],
+        sense_groups: [sg],
+        is_kanji_entry: false,
+        pitch_positions: [1i32],
+        render_senses: true,
+    }
+    jp.core.FormattedEntry {
+        term: "食べる".clone(),
+        reading_groups: [rg],
+        deinflection: .Some(jp.core.DeinflectionChain {
+            surface: "食べた".clone(),
+            steps: ["past".clone()],
+        }),
+        dictionary_name: .Some("Jitendex".clone()),
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+}
+
+priv fn ev_test_draw(s: jp.ui.State, mut v: ui.View<OverlayAction>) {
+    let entry = ev_sample_entry()
+    let theme = overlay_theme()
+    let opts = EntryOptions {
+        bookmark_key: .Some("食べる｜たべる｜Jitendex".clone()),
+        bookmark_saved: true,
+        ..EntryOptions {}
+    }
+    v.col("root", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 600.0 }, style: v.style(ui.Style { bg: .Some(theme.bg) }) }, |mut v| {
+        entry_card(mut v, "card", entry, theme, opts)
+    })
+}
+
+priv fn ev_test_on(mut s: jp.ui.State, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
+    match msg {
+        .ToggleBookmark { .. } => s.count += 1u64,
+        _ => (),
+    }
+    cmds
+}
+
+test "entry card renders rich nodes and bookmark click emits action" {
+    let app = jp.ui.State {}
+    let w = ui.Scene.open<OverlayAction>(64, 320.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ev_test_draw)
+    let id = ui.key("root").child("card").child("inner").child("bookmark-row").child("bookmark-食べる｜たべる｜Jitendex")
+    assert w.slab.v.decl.find(id) is Option.Some(_)
+    let msg = OverlayAction.ToggleBookmark { term: "食べる｜たべる｜Jitendex".clone() }
+    let state = jp.ui.State {}
+    ui.dispatch_with(mut w, mut state, msg, ev_test_draw, ev_test_on)
+    assert state.count == 1u64
+}

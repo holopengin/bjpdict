@@ -1,0 +1,26 @@
+/// Shared action vocabulary ported from `jpdict-ui/src/action.rs`.
+/// Views emit these values through `ui.View<Msg>`; hosts map them to state
+/// changes and platform effects.
+namespace jp.ui
+
+@derive(std.Eq)
+pub enum OverlayAction {
+    Lookup { line: u64, char: u64 }
+    Alternatives { line: u64, char: u64 }
+    Candidate { line: u64, char: u64, ch: str, source: str }
+    Manual { line: u64, char: u64, text: str }
+    ClosePanel
+    TapAway
+    ToggleDiff
+    Copy { text: str, label: Option<str> }
+    ToggleBookmark { term: str }
+    LongPressCopy { line: u64, char: u64 }
+    Pan { dx: f32, dy: f32 }
+    Zoom { factor: f32, x: f32, y: f32 }
+}
+
+@derive(std.Eq)
+pub enum AppAction {
+    Click { id: str }
+    ClickValue { id: str, value: f32 }
+}

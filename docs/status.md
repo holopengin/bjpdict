@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 272 workspace tests (core 184, data 72, ocr 14, other skeletons 2).
+- Tests now 282 workspace tests (core 184, data 72, ocr 14, ui 11, app 1).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -241,5 +241,29 @@ lookup paths are ported).
   pass in Blood. `blood test` workspace: 272 tests passing; Android arm64
   cdylib links the OCR native archives and keeps 16 KiB LOAD alignment.
 
-Next: Stage 3 UI/shared app controllers and platform hosts. See
+## Stage 3 — Shared Blood UI foundation + rich entry cards: in progress
+
+- `packages/ui/theme.blood`: mobile-derived dark/light OKLCH theme tokens,
+  accent slots, exact overlay glyph palette (`#FF7777` OCR, `#FFA500`
+  screen/tree, `#FFFF00` highlight, diff red `#FF0000`, source tint
+  `#96CDFF`), tag palette, typography/face mapping and the shared
+  radius/spacing/sheet/glyph/chips/control metrics.
+- `packages/ui/action.blood`: `OverlayAction` and `AppAction` enums matching
+  the Rune action vocabulary.
+- `packages/ui/entry_layout.blood`: estimated halfwidth/fullwidth advances,
+  kinsoku line-start rules, rich inline cells, ASCII word splitting, kinetic
+  wrapping and semantic tag colours (ported entry layout tests).
+- `packages/ui/entry_view.blood`: Blood `ui.View<OverlayAction>` renderer for
+  `jp.core.FormattedEntry` cards — deinflection row, bookmark button,
+  kanji/term headwords, aligned/full ruby, pitch mora contour, tags, sense
+  groups, citations, examples, list blocks, tables and dictionary meta;
+  headless test verifies node tree and bookmark action dispatch.
+- `packages/ui/widgets.blood`: slider math, circle button, tag chips,
+  switch/radio, progress bar, card section, divider, toast and FAB
+  primitives with a headless render test.
+- Host ncnn is pinned to the AVX2/FMA dispatch path in `tools/build_ncnn.sh`
+  so recognition fixtures stay byte-exact on wide-vector CI runners.
+
+Next Stage 3 slices: lookup/alternatives/neighbours panels, app node/screen
+views, font registration and screenshot goldens, then Stage 4/5. See
 `docs/blood-port/`.

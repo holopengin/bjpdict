@@ -1,0 +1,224 @@
+/// Pure inline-flow layout ported from `jpdict-ui/src/entry.rs`: estimated
+/// CJK metrics, rich atomic cells, ASCII word splitting and kinsoku wrapping.
+namespace jp.ui
+
+pub const ENTRY_CARD_PADDING: f32 = 10.0
+pub const DEF_TEXT_SIZE: f32 = 15.0
+pub const DEF_RUBY_SIZE: f32 = 9.0
+
+/// Advance estimate for one scalar at `size`: ASCII/halfwidth kana are half
+/// an em, fullwidth ideographs one em, and U+3000 a full em.
+pub fn inline_char_width(ch: u32, size: f32) -> f32 {
+    if ch == 0x3000u32 { size }
+    else if jp.core.is_half_width(ch) { size * 0.5 }
+    else { size }
+}
+
+pub fn inline_text_width(text: str, size: f32) -> f32 {
+    let total: f32 = 0.0
+    for ch: u32 in text.chars() {
+        total += inline_char_width(ch, size)
+    }
+    total
+}
+
+/// Japanese line-start prohibition (kinsoku): these may not begin a line.
+pub fn must_not_start_line(ch: u32) -> bool {
+    ch == 0x3001u32 || ch == 0x3002u32 || ch == 0xFF0Cu32 || ch == 0xFF0Eu32
+        || ch == 0xFF01u32 || ch == 0xFF1Fu32 || ch == 0xFF1Au32 || ch == 0xFF1Bu32
+        || ch == 0xFF09u32 || ch == 0x29u32 || ch == 0xFF3Du32 || ch == 0x5Du32
+        || ch == 0xFF5Du32 || ch == 0x7Du32 || ch == 0x300Du32 || ch == 0x300Fu32
+        || ch == 0x3015u32 || ch == 0x3011u32 || ch == 0x3009u32 || ch == 0x300Bu32
+        || ch == 0x30FCu32 || ch == 0x3005u32
+        || ch == 0x3041u32 || ch == 0x3043u32 || ch == 0x3045u32 || ch == 0x3047u32
+        || ch == 0x3049u32 || ch == 0x3063u32 || ch == 0x3083u32 || ch == 0x3085u32
+        || ch == 0x3087u32 || ch == 0x308Eu32
+        || ch == 0x30A1u32 || ch == 0x30A3u32 || ch == 0x30A5u32 || ch == 0x30A7u32
+        || ch == 0x30A9u32 || ch == 0x30C3u32 || ch == 0x30E3u32 || ch == 0x30E5u32
+        || ch == 0x30E7u32 || ch == 0x30EEu32
+        || ch == 0x30FDu32
+}
+
+@derive(std.Eq)
+pub enum InlineCell {
+    Char(u32)
+    Ruby { term: str, reading: str, width: f32 }
+    Tag { text: str, width: f32 }
+}
+
+/// Width of one atomic inline cell.
+pub fn inline_cell_width(cell: InlineCell) -> f32 {
+    match cell {
+        .Char(ch) => inline_char_width(ch, DEF_TEXT_SIZE),
+        .Ruby { width, .. } => width,
+        .Tag { width, .. } => width,
+    }
+}
+
+/// Flatten inline nodes to cells.
+pub fn inline_cells(nodes: [jp.core.DefinitionNode]) -> Vec<InlineCell> {
+    let out: Vec<InlineCell> = []
+    for node in nodes {
+        match node.clone() {
+            .Text(text) => {
+                for ch: u32 in text.chars() { out.push(.Char(ch)) }
+            }
+            .Ruby { term, reading } => {
+                let wt = inline_text_width(term, DEF_TEXT_SIZE)
+                let wr = inline_text_width(reading, DEF_RUBY_SIZE)
+                out.push(.Ruby {
+                    term,
+                    reading,
+                    width: if wt > wr { wt } else { wr },
+                })
+            }
+            .Tag { text } => {
+                out.push(.Tag {
+                    text: text.clone(),
+                    width: inline_text_width(text, 10.0) + 12.0,
+                })
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
+priv fn el_line_width(line: [InlineCell]) -> f32 {
+    let total: f32 = 0.0
+    for cell in line {
+        total += inline_cell_width(cell.clone())
+    }
+    total
+}
+
+priv fn el_is_ascii_alnum(ch: u32) -> bool {
+    (ch >= 0x30u32 && ch <= 0x39u32)
+        || (ch >= 0x41u32 && ch <= 0x5Au32)
+        || (ch >= 0x61u32 && ch <= 0x7Au32)
+}
+
+/// Wrap inline cells to `width` points with CJK line-start prohibition and
+/// ASCII word splitting.
+pub fn wrap_inline_cells(cells: Vec<InlineCell>, width: f32) -> Vec<Vec<InlineCell>> {
+    let avail = if width > 1.0 { width } else { 1.0 }
+    let lines: Vec<Vec<InlineCell>> = []
+    let line: Vec<InlineCell> = []
+    let used: f32 = 0.0
+    for cell in cells {
+        let w = inline_cell_width(cell.clone())
+        if line.len() == 0u64 || used + w <= avail {
+            line.push(cell.clone())
+            used += w
+            continue
+        }
+        let split = line.len()
+        while split > 0u64 {
+            let prev = line[split - 1u64].clone()
+            match prev {
+                .Char(ch) => {
+                    if el_is_ascii_alnum(ch) { split -= 1u64 } else { break }
+                }
+                _ => break,
+            }
+        }
+        let tail: Vec<InlineCell> = []
+        if split > 0u64 && split < line.len() {
+            let i = split
+            while i < line.len() {
+                tail.push(line[i].clone())
+                i += 1u64
+            }
+            line.truncate(split)
+        }
+        let carry: Option<InlineCell> = .None
+        if tail.len() == 0u64 && line.len() >= 2u64 {
+            match cell.clone() {
+                .Char(ch) => {
+                    if must_not_start_line(ch) {
+                        carry = .Some(line.pop() ?? .Char(0u32))
+                    }
+                }
+                _ => (),
+            }
+        }
+        lines.push(line.clone())
+        line.clear()
+        for t in tail { line.push(t.clone()) }
+        match carry {
+            .Some(c) => line.push(c),
+            .None => (),
+        }
+        used = el_line_width(line.view_of())
+        line.push(cell.clone())
+        used += w
+    }
+    if line.len() > 0u64 {
+        lines.push(line.clone())
+    }
+    lines
+}
+
+/// Tag background colour for entry chips (single palette in theme).
+pub fn tag_color(tag: str, theme: Theme) -> ui.Color {
+    let colors = tag_colors(theme)
+    if tag == "pos" || tag.starts_with("v") || tag == "adj-i" || tag == "adj-na" {
+        colors.pos
+    } else if tag == "n" || tag == "adv" || tag == "pn" {
+        colors.noun
+    } else if tag.starts_with("jlpt") || tag.starts_with("grade") || tag == "★" || tag == "meta" {
+        colors.meta
+    } else {
+        colors.default
+    }
+}
+
+test "inline cells measure ruby and tag" {
+    let nodes: Vec<jp.core.DefinitionNode> = [
+        .Text("ab".clone()),
+        .Ruby { term: "食".clone(), reading: "た".clone() },
+        .Tag { text: "v1".clone() },
+    ]
+    let cells = inline_cells(nodes.view_of())
+    assert cells.len() == 4u64
+    let w: f32 = 0.0
+    for cell in cells { w += inline_cell_width(cell.clone()) }
+    assert w > 0.0
+}
+
+test "wrap inline breaks ascii words and respects kinsoku" {
+    let cells: Vec<InlineCell> = []
+    for ch: u32 in "hello world".chars() { cells.push(.Char(ch)) }
+    let lines = wrap_inline_cells(cells, inline_char_width('a', DEF_TEXT_SIZE) * 5.0)
+    assert lines.len() >= 2u64
+    let first = ""
+    for cell in lines[0] {
+        match cell {
+            .Char(ch) => first.push_scalar(ch),
+            _ => (),
+        }
+    }
+    assert first == "hello"
+
+    let kinsoku: Vec<InlineCell> = []
+    for ch: u32 in "あいう。え".chars() { kinsoku.push(.Char(ch)) }
+    let lines2 = wrap_inline_cells(kinsoku, inline_char_width('あ', DEF_TEXT_SIZE) * 3.0)
+    assert lines2[0].len() <= 3u64
+    for line in lines2 {
+        if line.len() > 0u64 {
+            match line[0].clone() {
+                .Char(ch) => assert !must_not_start_line(ch),
+                _ => (),
+            }
+        }
+    }
+}
+
+test "tag colours follow the mobile semantic palette" {
+    let theme = overlay_theme()
+    assert tag_color("pos", theme) == tag_colors(theme).pos
+    assert tag_color("v1", theme) == tag_colors(theme).pos
+    assert tag_color("n", theme) == tag_colors(theme).noun
+    assert tag_color("jlpt-n5", theme) == tag_colors(theme).meta
+    assert tag_color("other", theme) == tag_colors(theme).default
+}

@@ -1,0 +1,391 @@
+/// Single source of visual truth for both InstantJPDict hosts, ported from
+/// `jpdict-ui/src/theme.rs`. The application surface uses the mobile-derived
+/// OKLCH tokens for light/dark; the overlay is always dark and keeps the exact
+/// old-mobile glyph palette.
+namespace jp.ui
+
+@derive(Copy, Eq)
+pub struct TypeStyle {
+    pub size: f32
+    pub weight: u16
+}
+
+/// The mobile Rune `tok::type_` scales plus component/dictionary styles.
+pub const TYPE_BODY: TypeStyle = TypeStyle { size: 13.0, weight: 400 }
+pub const TYPE_LABEL: TypeStyle = TypeStyle { size: 12.0, weight: 500 }
+pub const TYPE_SECTION: TypeStyle = TypeStyle { size: 11.5, weight: 600 }
+pub const TYPE_TITLE: TypeStyle = TypeStyle { size: 13.0, weight: 600 }
+pub const TYPE_MONO_CAPTION: TypeStyle = TypeStyle { size: 12.0, weight: 500 }
+pub const TYPE_FORM_LABEL: TypeStyle = TypeStyle { size: 13.0, weight: 600 }
+pub const TYPE_APP_TITLE: TypeStyle = TypeStyle { size: 25.0, weight: 700 }
+pub const TYPE_HEADLINE: TypeStyle = TypeStyle { size: 26.0, weight: 700 }
+pub const TYPE_TITLE_LG: TypeStyle = TypeStyle { size: 21.0, weight: 650 }
+pub const TYPE_CARD_TITLE: TypeStyle = TypeStyle { size: 16.0, weight: 650 }
+pub const TYPE_SHEET_TITLE: TypeStyle = TypeStyle { size: 18.0, weight: 600 }
+pub const TYPE_MODAL_TITLE: TypeStyle = TypeStyle { size: 19.0, weight: 650 }
+pub const TYPE_BUTTON: TypeStyle = TypeStyle { size: 14.0, weight: 600 }
+pub const TYPE_BUTTON_STRONG: TypeStyle = TypeStyle { size: 14.0, weight: 650 }
+
+pub const TYPE_ENTRY_TERM: TypeStyle = TypeStyle { size: 20.0, weight: 600 }
+pub const TYPE_ENTRY_BODY: TypeStyle = TypeStyle { size: 15.0, weight: 400 }
+pub const TYPE_ENTRY_RUBY: TypeStyle = TypeStyle { size: 9.0, weight: 400 }
+pub const TYPE_ENTRY_EXAMPLE_JP: TypeStyle = TypeStyle { size: 16.0, weight: 400 }
+pub const TYPE_ENTRY_EXAMPLE_EN: TypeStyle = TypeStyle { size: 14.0, weight: 400 }
+pub const TYPE_ENTRY_CITATION: TypeStyle = TypeStyle { size: 11.0, weight: 400 }
+pub const TYPE_ENTRY_TAG: TypeStyle = TypeStyle { size: 10.0, weight: 700 }
+pub const TYPE_ENTRY_META: TypeStyle = TypeStyle { size: 12.0, weight: 400 }
+pub const TYPE_ENTRY_KANJI: TypeStyle = TypeStyle { size: 48.0, weight: 700 }
+
+pub fn component_font(style: str) -> TypeStyle {
+    if style == "title" { TYPE_TITLE_LG }
+    else if style == "headline" { TYPE_HEADLINE }
+    else if style == "caption" || style == "meta" { TYPE_SECTION }
+    else if style == "label" { TYPE_FORM_LABEL }
+    else { TYPE_BODY }
+}
+
+/// Map a CSS-like weight onto Blood's face slots.
+pub fn face_for_weight(weight: u16) -> u8 {
+    if weight >= 700u16 { ui.FACE_BOLD }
+    else if weight >= 600u16 { ui.FACE_SEMIBOLD }
+    else if weight >= 500u16 { ui.FACE_MEDIUM }
+    else { ui.FACE_REGULAR }
+}
+
+pub fn type_font(style: TypeStyle) -> ui.Font {
+    ui.Font.sized(style.size, face_for_weight(style.weight))
+}
+
+pub fn type_font_pt(size: f32, weight: u16) -> ui.Font {
+    ui.Font.sized(size, face_for_weight(weight))
+}
+
+// ---------------------------------------------------------------------------
+// OKLCH / sRGB helpers (matching Rune's Color conversion)
+// ---------------------------------------------------------------------------
+
+priv fn th_clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn th_oklab_to_linear(ll: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let l = ll + 0.39633778 * a + 0.21580376 * b
+    let m = ll - 0.105561346 * a - 0.06385417 * b
+    let s = ll - 0.08948418 * a - 1.2914855 * b
+    let (l3, m3, s3) = (l * l * l, m * m * m, s * s * s)
+    (
+        4.0767417 * l3 - 3.3077116 * m3 + 0.23096994 * s3,
+        -1.268438 * l3 + 2.6097574 * m3 - 0.34131938 * s3,
+        -0.0041960863 * l3 - 0.7034186 * m3 + 1.7076147 * s3,
+    )
+}
+
+pub fn oklcha(l: f32, c: f32, h: f32, a: f32) -> ui.Color {
+    let rad = h * (std.f32.PI / 180.0)
+    let aa = c * std.f32.cos(rad)
+    let bb = c * std.f32.sin(rad)
+    let (r, g, b) = th_oklab_to_linear(l, aa, bb)
+    let rl = th_clamp01(r)
+    let gl = th_clamp01(g)
+    let bl = th_clamp01(b)
+    ui.Color.srgb(
+        ui.linear_to_srgb_u8(rl),
+        ui.linear_to_srgb_u8(gl),
+        ui.linear_to_srgb_u8(bl),
+        th_clamp01(a),
+    )
+}
+
+pub fn oklch(l: f32, c: f32, h: f32) -> ui.Color {
+    oklcha(l, c, h, 1.0)
+}
+
+// ---------------------------------------------------------------------------
+// Exact overlay glyph palette
+// ---------------------------------------------------------------------------
+
+pub fn ocr_color() -> ui.Color {
+    ui.Color.srgb(0xFFu8, 0x77u8, 0x77u8, 1.0)
+}
+
+pub fn screen_text_color() -> ui.Color {
+    ui.Color.srgb(0xFFu8, 0xA5u8, 0x00u8, 1.0)
+}
+
+pub fn highlight_color() -> ui.Color {
+    ui.Color.srgb(0xFFu8, 0xFFu8, 0x00u8, 1.0)
+}
+
+pub fn diff_red() -> ui.Color {
+    ui.Color.srgb(0xFFu8, 0x00u8, 0x00u8, 1.0)
+}
+
+pub fn source_tint() -> ui.Color {
+    ui.Color.srgb(0x96u8, 0xCDu8, 0xFFu8, 1.0)
+}
+
+pub fn error_color() -> ui.Color {
+    oklch(0.66, 0.19, 25.0)
+}
+
+pub const IMAGE_OPACITY: f32 = 0.86
+
+pub fn overlay_scrim() -> ui.Color {
+    oklcha(0.0, 0.0, 0.0, 0.22)
+}
+
+pub fn modal_scrim() -> ui.Color {
+    oklcha(0.0, 0.0, 0.0, 0.62)
+}
+
+pub fn empty_backdrop() -> ui.Color {
+    oklcha(0.08, 0.0, 0.0, 0.82)
+}
+
+pub fn box_fill() -> ui.Color {
+    ui.Color.srgb(0u8, 0u8, 0u8, 100.0 / 255.0)
+}
+
+// ---------------------------------------------------------------------------
+// Theme tokens (Rune tok::theme dark/light)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub struct Theme {
+    pub bg: ui.Color
+    pub card: ui.Color
+    pub card_border: ui.Color
+    pub text: ui.Color
+    pub text_secondary: ui.Color
+    pub separator: ui.Color
+    pub control_track: ui.Color
+    pub control_off: ui.Color
+    pub indicator: ui.Color
+    pub knob: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub shadow: ui.Color
+    pub shadow_soft: ui.Color
+    pub edge: ui.Color
+    pub knob_shadow: ui.Color
+}
+
+pub fn app_theme(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            bg: oklch(0.185, 0.004, 265.0),
+            card: oklch(0.232, 0.005, 265.0),
+            card_border: oklcha(1.0, 0.0, 0.0, 0.05),
+            text: oklch(0.955, 0.003, 265.0),
+            text_secondary: oklch(0.72, 0.008, 265.0),
+            separator: oklcha(1.0, 0.0, 0.0, 0.055),
+            control_track: oklcha(1.0, 0.0, 0.0, 0.05),
+            control_off: oklcha(1.0, 0.0, 0.0, 0.085),
+            indicator: oklch(0.43, 0.006, 265.0),
+            knob: oklch(0.985, 0.0, 0.0),
+            hover: oklcha(1.0, 0.0, 0.0, 0.016),
+            press: oklcha(1.0, 0.0, 0.0, 0.03),
+            shadow: oklcha(0.0, 0.0, 0.0, 0.42),
+            shadow_soft: oklcha(0.0, 0.0, 0.0, 0.28),
+            edge: oklcha(0.0, 0.0, 0.0, 0.3),
+            knob_shadow: oklcha(0.0, 0.0, 0.0, 0.3),
+        }
+    } else {
+        Theme {
+            bg: oklch(0.958, 0.004, 265.0),
+            card: oklch(1.0, 0.0, 0.0),
+            card_border: oklcha(0.0, 0.0, 0.0, 0.1),
+            text: oklch(0.225, 0.006, 265.0),
+            text_secondary: oklch(0.5, 0.01, 265.0),
+            separator: oklcha(0.0, 0.0, 0.0, 0.13),
+            control_track: oklcha(0.2, 0.01, 265.0, 0.13),
+            control_off: oklcha(0.2, 0.01, 265.0, 0.24),
+            indicator: oklch(1.0, 0.0, 0.0),
+            knob: oklch(1.0, 0.0, 0.0),
+            hover: oklcha(0.2, 0.01, 265.0, 0.07),
+            press: oklcha(0.2, 0.01, 265.0, 0.12),
+            shadow: oklcha(0.2, 0.02, 265.0, 0.16),
+            shadow_soft: oklcha(0.2, 0.02, 265.0, 0.07),
+            edge: oklcha(0.2, 0.02, 265.0, 0.2),
+            knob_shadow: oklcha(0.2, 0.02, 265.0, 0.3),
+        }
+    }
+}
+
+pub fn app_accent(index: u64, dark: bool) -> ui.Color {
+    let l: f32 = if dark { 0.66 } else { 0.6 }
+    let slot = index % 6u64
+    if slot == 0u64 { oklch(l, 0.17, 256.0) }
+    else if slot == 1u64 { oklch(l, 0.18, 300.0) }
+    else if slot == 2u64 { oklch(l + 0.02, 0.19, 357.0) }
+    else if slot == 3u64 { oklch(l + 0.08, 0.16, 58.0) }
+    else if slot == 4u64 { oklch(l + 0.04, 0.16, 152.0) }
+    else { oklch(l - 0.02, 0.012, 265.0) }
+}
+
+/// The accessibility overlay is always dark, independent of app/system theme.
+pub fn overlay_theme() -> Theme {
+    app_theme(true)
+}
+
+@derive(Copy, Eq)
+pub enum SheetStyle {
+    BottomSheet
+    SideColumn { right: bool }
+}
+
+@derive(Copy, Eq)
+pub enum Orientation {
+    Horizontal
+    Vertical
+}
+
+@derive(Copy, Eq)
+pub enum InputKind {
+    Touch
+    Pointer
+}
+
+@derive(Copy)
+pub struct TagColors {
+    pub pos: ui.Color
+    pub noun: ui.Color
+    pub meta: ui.Color
+    pub default: ui.Color
+    pub text: ui.Color
+}
+
+pub fn tag_colors(theme: Theme) -> TagColors {
+    let _ = theme
+    TagColors {
+        pos: ui.Color.srgb(0x3Bu8, 0x59u8, 0x7Au8, 1.0),
+        noun: ui.Color.srgb(0x3Bu8, 0x7Au8, 0x59u8, 1.0),
+        meta: ui.Color.srgb(0x7Au8, 0x3Bu8, 0x3Bu8, 1.0),
+        default: ui.Color.srgb(0x45u8, 0x45u8, 0x45u8, 1.0),
+        text: ui.Color.srgb(0xFFu8, 0xFFu8, 0xFFu8, 1.0),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Geometry / radii / spacing / panel metrics
+// ---------------------------------------------------------------------------
+
+pub const RADIUS_CARD: f32 = 16.0
+pub const RADIUS_SHEET: f32 = 16.0
+pub const RADIUS_BUTTON: f32 = 12.0
+pub const RADIUS_FIELD: f32 = 10.0
+pub const RADIUS_CHIP: f32 = 6.0
+pub const RADIUS_CHIP_ALT: f32 = 8.0
+pub const RADIUS_MODAL: f32 = 20.0
+pub const RADIUS_TOAST: f32 = 12.0
+pub const RADIUS_FAB: f32 = 25.0
+pub const RADIUS_TAG: f32 = 5.0
+pub const RADIUS_PREVIEW: f32 = 12.0
+
+pub const SPACE_XS: f32 = 4.0
+pub const SPACE_SM: f32 = 8.0
+pub const SPACE_MD: f32 = 12.0
+pub const SPACE_LG: f32 = 14.0
+pub const SPACE_XL: f32 = 16.0
+
+pub const SHEET_HEIGHT_RATIO: f32 = 0.42
+pub const SHEET_MIN_HEIGHT: f32 = 180.0
+pub const SHEET_MAX_HEIGHT: f32 = 440.0
+pub const SHEET_PADDING: f32 = 12.0
+pub const SHEET_GAP: f32 = 8.0
+pub const SHEET_TRANSITION_OFFSET: f32 = 28.0
+pub const SHEET_CHIP_GAP: f32 = 6.0
+pub const SHEET_SIDE_GUARD: f32 = 58.0
+pub const SHEET_HEADER_BUTTON: f32 = 32.0
+pub const SHEET_HEADER_BUTTON_RADIUS: f32 = 16.0
+pub const SHEET_DESCRIPTION_WIDTH: f32 = 278.0
+pub const SHEET_SIDE_COLUMN_WIDTH: f32 = 300.0
+pub const SHEET_NEIGHBOR_COLUMN_WIDTH: f32 = 42.0
+
+pub const GLYPH_PAD_RATIO: f32 = 0.15
+pub const GLYPH_PAD_MIN: f32 = 2.0
+pub const GLYPH_PAD_MAX: f32 = 8.0
+pub const GLYPH_FONT_SCALE: f32 = 0.90
+pub const GLYPH_HALF_WIDTH_SCALE: f32 = 0.90
+pub const GLYPH_MIN_FONT_SIZE: f32 = 6.0
+pub const GLYPH_DEFAULT_INK_RATIO: f32 = 0.85
+pub const GLYPH_FILL_RATIO: f32 = 0.98
+pub const GLYPH_FIT_RATIO: f32 = 0.92
+pub const GLYPH_ASCII_SCALE: f32 = 0.90
+pub const GLYPH_PAN_THRESHOLD: f32 = 8.0
+pub const GLYPH_MIN_SCALE: f32 = 0.5
+pub const GLYPH_MAX_SCALE: f32 = 5.0
+
+pub const CHIPS_NEIGHBOR_SIZE: f32 = 34.0
+pub const CHIPS_NEIGHBOR_GAP: f32 = 4.0
+pub const CHIPS_NEIGHBOR_RADIUS: f32 = 6.0
+pub const CHIPS_NEIGHBOR_SEPARATOR_HEIGHT: f32 = 24.0
+pub const CHIPS_CANDIDATE_SIZE: f32 = 46.0
+pub const CHIPS_CANDIDATE_GAP: f32 = 6.0
+pub const CHIPS_CANDIDATE_RADIUS: f32 = 8.0
+pub const CHIPS_PREVIEW_WIDTH: f32 = 96.0
+pub const CHIPS_STRIP_HEIGHT: f32 = 46.0
+pub const CHIPS_STRIP_RADIUS: f32 = 8.0
+pub const CHIPS_STRIP_INSET: f32 = 8.0
+
+pub const CONTROL_BUTTON_MIN_HEIGHT: f32 = 46.0
+pub const CONTROL_ROW_MIN_HEIGHT: f32 = 52.0
+pub const CONTROL_SWITCH_WIDTH: f32 = 38.0
+pub const CONTROL_SWITCH_HEIGHT: f32 = 22.0
+pub const CONTROL_SWITCH_KNOB: f32 = 18.0
+pub const CONTROL_RADIO_SIZE: f32 = 20.0
+pub const CONTROL_PROGRESS_HEIGHT: f32 = 6.0
+pub const CONTROL_FIELD_HEIGHT: f32 = 46.0
+pub const CONTROL_FAB_HEIGHT: f32 = 50.0
+pub const CONTROL_MODAL_WIDTH: f32 = 360.0
+pub const CONTROL_MODAL_HEIGHT: f32 = 640.0
+
+pub fn body_font() -> ui.Font {
+    type_font(TYPE_BODY)
+}
+
+test "overlay palette constants are exact" {
+    assert ocr_color() == ui.Color.srgb(0xFFu8, 0x77u8, 0x77u8, 1.0)
+    assert screen_text_color() == ui.Color.srgb(0xFFu8, 0xA5u8, 0x00u8, 1.0)
+    assert highlight_color() == ui.Color.srgb(0xFFu8, 0xFFu8, 0x00u8, 1.0)
+    assert diff_red() == ui.Color.srgb(0xFFu8, 0x00u8, 0x00u8, 1.0)
+    assert source_tint() == ui.Color.srgb(0x96u8, 0xCDu8, 0xFFu8, 1.0)
+    assert IMAGE_OPACITY == 0.86
+}
+
+test "component fonts follow the mobile scale" {
+    assert component_font("title").size == 21.0
+    assert component_font("headline").weight == 700
+    assert component_font("caption") == TYPE_SECTION
+    assert component_font("label").size == 13.0
+    assert component_font("unknown") == TYPE_BODY
+}
+
+test "overlay theme is always dark and accent mirrors the mobile slots" {
+    assert overlay_theme() == app_theme(true)
+    assert app_theme(false) == app_theme(false)
+    assert app_theme(true) != app_theme(false)
+    assert app_accent(0u64, true) == app_accent(6u64, true)
+    assert app_accent(0u64, true) != app_accent(1u64, true)
+    assert app_accent(0u64, true) != app_accent(0u64, false)
+}
+
+test "theme dark and light tokens match the Rune hex table" {
+    let dark = app_theme(true)
+    let light = app_theme(false)
+    assert dark.bg == ui.Color.from_rgb(0x121314u32, 1.0)
+    assert dark.card == ui.Color.from_rgb(0x1c1d20u32, 1.0)
+    assert dark.text == ui.Color.from_rgb(0xeff0f2u32, 1.0)
+    assert dark.text_secondary == ui.Color.from_rgb(0xa2a5aau32, 1.0)
+    assert dark.indicator == ui.Color.from_rgb(0x4e5053u32, 1.0)
+    assert dark.knob == ui.Color.from_rgb(0xfafafau32, 1.0)
+    assert light.bg == ui.Color.from_rgb(0xf0f1f4u32, 1.0)
+    assert light.card == ui.Color.from_rgb(0xffffffu32, 1.0)
+    assert light.text == ui.Color.from_rgb(0x1a1c1fu32, 1.0)
+    assert light.text_secondary == ui.Color.from_rgb(0x606369u32, 1.0)
+    assert light.indicator == ui.Color.from_rgb(0xffffffu32, 1.0)
+    assert app_accent(0u64, true) == ui.Color.from_rgb(0x4392f7u32, 1.0)
+    assert app_accent(1u64, true) == ui.Color.from_rgb(0xa473eeu32, 1.0)
+    assert app_accent(0u64, false) == ui.Color.from_rgb(0x2f7fe3u32, 1.0)
+    assert error_color() == ui.Color.from_rgb(0xf05653u32, 1.0)
+}
