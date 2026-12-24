@@ -1,0 +1,333 @@
+/// Pure parsing of Yomitan dictionary bank documents ported from
+/// `jpdict-core/src/yomitan_parse.rs`.
+namespace jp.data
+
+@derive(Copy, std.Eq)
+pub enum BankType {
+    Term
+    Kanji
+    TermMeta
+}
+
+priv fn yp_is_bank_named(name: str, prefix: str) -> bool {
+    name.starts_with(prefix) && name.ends_with(".json")
+}
+
+pub fn classify_bank(name: str) -> Option<BankType> {
+    if yp_is_bank_named(name, "term_bank_") { .Some(.Term) }
+    else if yp_is_bank_named(name, "kanji_bank_") { .Some(.Kanji) }
+    else if yp_is_bank_named(name, "term_meta_bank_") { .Some(.TermMeta) }
+    else { .None }
+}
+
+pub fn is_tag_bank(name: str) -> bool {
+    yp_is_bank_named(name, "tag_bank_")
+}
+
+pub fn bank_number(name: str) -> Option<u64> {
+    if !name.ends_with(".json") { return .None }
+    let without_json = name[0u64..name.len - 5u64].clone()
+    let at: u64 = 0u64
+    let has_us: bool = false
+    let i = without_json.len
+    while i > 0u64 {
+        i -= 1u64
+        if without_json.byte(i) == 95u8 {
+            at = i + 1u64
+            has_us = true
+            break
+        }
+    }
+    if !has_us { at = 0u64 }
+    let suffix = without_json[at..without_json.len].clone()
+    if suffix.len == 0u64 { return .None }
+    try {
+        .Some(std.text.parse_u64(suffix)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+}
+
+pub fn extract_bank_number(name: str) -> u64 {
+    match bank_number(name) {
+        .Some(n) => n,
+        .None => 0u64,
+    }
+}
+
+pub fn parse_index_title(content: str) -> Option<str> {
+    let root: std.json.Value = try {
+        std.json.Value.parse(content)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    match root {
+        .Object { .. } => match root.get_view("title") {
+            .Some(v) => v.as_str(),
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// Turn a Yomitan string-or-array field into the importer's flat string form.
+pub fn value_to_string(value: std.json.Value) -> str {
+    match value {
+        .Str { value } => value.clone(),
+        .List { items } => {
+            let parts: Vec<str> = []
+            let i: u64 = 0u64
+            while i < items.len() {
+                match items.get(i).as_str() {
+                    .Some(s) => parts.push(s),
+                    .None => (),
+                }
+                i += 1u64
+            }
+            std.text.join(parts, " ")
+        }
+        .Null => "",
+        _ => std.json.encode(value),
+    }
+}
+
+/// Split a Yomitan tag or rule field on ASCII space only (NBSP stays inside
+/// a tag name).
+pub fn split_space_separated(field: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in std.text.split(field, " ") {
+        if piece.len > 0u64 { out.push(piece.clone()) }
+    }
+    out
+}
+
+priv fn yp_require_array(root: std.json.Value) fails { std.json.Bad } {
+    match root {
+        .List { .. } => (),
+        _ => fail std.json.Bad {
+            at: 0u64,
+            field: .None,
+            expected: "a JSON array",
+            found: std.json.Token.Other,
+        },
+    }
+}
+
+pub fn parse_term_bank(content: str, dictionary_id: i64) -> Vec<jp.core.DictionaryEntry> fails { std.json.Bad } {
+    let parsed: std.json.Value = try { std.json.Value.parse(content)? } catch { b => fail b }
+    yp_require_array(parsed)?
+    let out: Vec<jp.core.DictionaryEntry> = []
+    match parsed {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item = items.get(i)
+                match item {
+                    .List { items: arr } => {
+                        if arr.len() >= 5u64 {
+                            let kanji_opt = arr[0u64].as_str()
+                            let reading_opt = arr[1u64].as_str()
+                            if kanji_opt is .Some(kanji) && reading_opt is .Some(reading) {
+                                let tags1 = value_to_string(arr[2u64])
+                                let rules = value_to_string(arr[3u64])
+                                let popularity = match arr[4u64].as_i64() {
+                                    .Some(v) => v.to_i32(),
+                                    .None => 0i32,
+                                }
+                                let definitions = if arr.len() > 5u64 {
+                                    std.json.encode(arr[5u64])
+                                } else {
+                                    ""
+                                }
+                                let tags2 = if arr.len() > 7u64 {
+                                    value_to_string(arr[7u64])
+                                } else {
+                                    ""
+                                }
+                                let combined_rules = "${tags1} | ${rules}"
+                                if tags2.len > 0u64 {
+                                    combined_rules.push(" | ")
+                                    combined_rules.push(tags2)
+                                }
+                                out.push(jp.core.DictionaryEntry.new(
+                                    kanji.clone(),
+                                    reading.clone(),
+                                    definitions,
+                                    combined_rules,
+                                    popularity,
+                                    dictionary_id,
+                                ))
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+pub fn parse_kanji_bank(content: str, dictionary_id: i64) -> Vec<jp.core.DictionaryEntry> fails { std.json.Bad } {
+    let parsed: std.json.Value = try { std.json.Value.parse(content)? } catch { b => fail b }
+    yp_require_array(parsed)?
+    let out: Vec<jp.core.DictionaryEntry> = []
+    match parsed {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item = items.get(i)
+                match item {
+                    .List { items: arr } => {
+                        if arr.len() >= 4u64 {
+                            let kanji = value_to_string(arr[0u64])
+                            let onyomi = value_to_string(arr[1u64])
+                            let kunyomi = value_to_string(arr[2u64])
+                            let grade_freq = value_to_string(arr[3u64])
+                            let definitions = if arr.len() > 4u64 {
+                                std.json.encode(arr[4u64])
+                            } else {
+                                ""
+                            }
+                            let jlpt: str = if arr.len() > 5u64 {
+                                match arr[5u64] {
+                                    .Object { .. } => match arr[5u64].get_view("jlpt") {
+                                        .Some(v) => match v.as_str() {
+                                            .Some(s) => s,
+                                            .None => "",
+                                        },
+                                        .None => "",
+                                    },
+                                    _ => "",
+                                }
+                            } else {
+                                ""
+                            }
+                            let rules = "grade:${grade_freq}"
+                            let entry = jp.core.DictionaryEntry.new(
+                                kanji.clone(),
+                                onyomi.clone(),
+                                definitions,
+                                rules,
+                                0i32,
+                                dictionary_id,
+                            )
+                            if onyomi.len > 0u64 { entry.onyomi = .Some(onyomi) }
+                            if kunyomi.len > 0u64 { entry.kunyomi = .Some(kunyomi) }
+                            if jlpt.len > 0u64 { entry.jlpt = .Some(jlpt) }
+                            out.push(entry)
+                        }
+                    }
+                    _ => (),
+                }
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+pub fn parse_term_meta_bank(content: str, dictionary_id: i64) -> Vec<jp.core.DictionaryEntry> fails { std.json.Bad } {
+    let parsed: std.json.Value = try { std.json.Value.parse(content)? } catch { b => fail b }
+    yp_require_array(parsed)?
+    let out: Vec<jp.core.DictionaryEntry> = []
+    match parsed {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item = items.get(i)
+                match item {
+                    .List { items: arr } => {
+                        if arr.len() >= 3u64 {
+                            let term = match arr[0u64].as_str() {
+                                .Some(s) => s,
+                                .None => "",
+                            }
+                            let meta_type = match arr[1u64].as_str() {
+                                .Some(s) => s,
+                                .None => "",
+                            }
+                            let reading = match arr[2u64].get_view("reading") {
+                                .Some(v) => match v.as_str() {
+                                    .Some(s) => s,
+                                    .None => "",
+                                },
+                                .None => "",
+                            }
+                            if meta_type == "pitch" && term.len > 0u64 && reading.len > 0u64 {
+                                out.push(jp.core.DictionaryEntry.new(
+                                    term.clone(),
+                                    reading.clone(),
+                                    std.json.encode(arr[2u64]),
+                                    "",
+                                    0i32,
+                                    dictionary_id,
+                                ))
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+pub fn parse_tag_bank(content: str, dictionary_id: i64) -> Vec<jp.core.DictionaryTag> fails { std.json.Bad } {
+    let parsed: std.json.Value = try { std.json.Value.parse(content)? } catch { b => fail b }
+    yp_require_array(parsed)?
+    let out: Vec<jp.core.DictionaryTag> = []
+    match parsed {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item = items.get(i)
+                match item {
+                    .List { items: arr } => {
+                        if arr.len() >= 5u64 {
+                            let name = match arr[0u64].as_str() {
+                                .Some(s) => s,
+                                .None => "",
+                            }
+                            let category = match arr[1u64].as_str() {
+                                .Some(s) => s,
+                                .None => "",
+                            }
+                            let order = match arr[2u64].as_i64() {
+                                .Some(v) => v.to_i32(),
+                                .None => 0i32,
+                            }
+                            let notes = match arr[3u64].as_str() {
+                                .Some(s) => s,
+                                .None => "",
+                            }
+                            let popularity = match arr[4u64].as_i64() {
+                                .Some(v) => v.to_i32(),
+                                .None => 0i32,
+                            }
+                            out.push(jp.core.DictionaryTag {
+                                id: 0i64,
+                                name: name.clone(),
+                                category: category.clone(),
+                                order,
+                                notes: notes.clone(),
+                                popularity,
+                                dictionary_id,
+                            })
+                        }
+                    }
+                    _ => (),
+                }
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    out
+}

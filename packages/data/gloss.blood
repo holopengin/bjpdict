@@ -1,0 +1,326 @@
+/// English-to-Japanese gloss query preparation and ranking ported from
+/// `jpdict-core/src/data/gloss.rs` (pure portion; FTS/DB helpers land with the
+/// storage layer).
+namespace jp.data
+
+
+/// Rows fetched from SQLite per query.
+pub const CANDIDATE_LIMIT: u64 = 2_000
+/// Cards rendered for one query.
+pub const RESULT_LIMIT: u64 = 50
+/// Below this many hits, the slower key-stripping scan runs.
+pub const FALLBACK_MIN_RESULTS: u64 = 3
+/// Longest literal query accepted by the manual screen.
+pub const QUERY_MAX: u64 = 64
+/// How many candidates get the accurate plain-text ranking.
+pub const ACCURATE_LIMIT: u64 = 256
+/// Backfill batch size for the gloss index.
+pub const INDEX_BATCH: i64 = 4_000
+
+priv fn gloss_prefix_chars(text: str, count: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0u64
+    for c: u32 in text.chars() {
+        if n >= count { break }
+        out.push_scalar(c)
+        n += 1u64
+    }
+    out
+}
+
+/// Trim, case-fold, collapse whitespace, and cap the literal query.
+pub fn normalize_query(text: str) -> Option<str> {
+    let lower = std.text.lower(std.text.trim(text))
+    let query = std.text.join(std.text.split_whitespace(lower), " ")
+    let capped = gloss_prefix_chars(query, QUERY_MAX)
+    if capped.len == 0u64 { .None } else { .Some(capped) }
+}
+
+/// The FTS5 prefix-AND expression for the indexed scan.
+pub fn fts_query(text: str) -> Option<str> {
+    let Some(normalized) = normalize_query(text) else { return .None }
+    let tokens: Vec<str> = []
+    let current: str = ""
+    for c: u32 in normalized.chars() {
+        let is_alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if is_alnum {
+            current.push_scalar(c)
+        } else if current.len > 0u64 {
+            if tokens.len() < 8u64 { tokens.push(current.clone()) }
+            current = ""
+        }
+    }
+    if current.len > 0u64 && tokens.len() < 8u64 { tokens.push(current) }
+    if tokens.len() == 0u64 { return .None }
+    let out: str = ""
+    let i: u64 = 0u64
+    for token in tokens {
+        if i > 0u64 { out.push(" AND ") }
+        out.push(token)
+        out.push("*")
+        i += 1u64
+    }
+    .Some(out)
+}
+
+priv fn gloss_cmp_ratio(a: f64, b: f64) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn gloss_is_whole_word(text: str, start: u64, byte_len: u64) -> bool {
+    let before_ok: bool = if start == 0u64 {
+        true
+    } else {
+        let prev_at = std.text.char_start_before(text, start)
+        !std.text.is_alphanumeric(std.text.Char(std.text.scalar_at(text, prev_at)))
+    }
+    if !before_ok { return false }
+    let after = start + byte_len
+    if after >= text.len { return true }
+    !std.text.is_alphanumeric(std.text.Char(std.text.scalar_at(text, after)))
+}
+
+priv struct QuickHit {
+    entry: jp.core.DictionaryEntry
+    exactness: u8
+    offset_ratio: f64
+}
+
+priv struct Hit {
+    entry: jp.core.DictionaryEntry
+    exactness: u8
+    sense_index: u64
+    offset_ratio: f64
+}
+
+priv fn quick_hit(entry: jp.core.DictionaryEntry, needle: str) -> Option<QuickHit> {
+    let raw = std.text.replace(entry.definitions, "\\n", " ")
+    raw = std.text.replace(raw, "\\t", " ")
+    raw = std.text.lower(raw)
+    let index_opt: Option<u64> = try {
+        .Some(std.text.find(raw, needle)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    let Some(index) = index_opt else { return .None }
+    let quoted = "\"${needle}\""
+    let exactness: u8 = if std.text.contains(raw, quoted) {
+        3u8
+    } else if gloss_is_whole_word(raw, index, needle.len) {
+        2u8
+    } else {
+        1u8
+    }
+    let denom = if raw.len > 0u64 { raw.len } else { 1u64 }
+    .Some(QuickHit {
+        entry: entry.clone(),
+        exactness,
+        offset_ratio: index.to_f64() / denom.to_f64(),
+    })
+}
+
+priv fn gloss_hit(entry: jp.core.DictionaryEntry, normalized_query: str) -> Option<Hit> {
+    let plain = jp.core.plain_text(entry.definitions)
+    if plain.len == 0u64 { return .None }
+    let lower = std.text.lower(plain)
+    let index_opt: Option<u64> = try {
+        .Some(std.text.find(lower, normalized_query)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    let Some(index) = index_opt else { return .None }
+    let prefix = lower[0u64..index].clone()
+    let sense_index: u64 = 0u64
+    for c: u32 in prefix.chars() { if c == 0x0Au32 { sense_index += 1u64 } }
+    let exactness: u8 = if gloss_has_exact_line(plain, normalized_query) {
+        3u8
+    } else if gloss_is_whole_word(lower, index, normalized_query.len) {
+        2u8
+    } else {
+        1u8
+    }
+    let denom = if lower.len > 0u64 { lower.len } else { 1u64 }
+    .Some(Hit {
+        entry: entry.clone(),
+        exactness,
+        sense_index,
+        offset_ratio: index.to_f64() / denom.to_f64(),
+    })
+}
+
+priv fn gloss_has_exact_line(plain: str, normalized_query: str) -> bool {
+    for line in std.text.lines(plain) {
+        if std.text.lower(std.text.trim(line)) == normalized_query {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compare_hits(a: Hit, b: Hit) -> std.Ordering {
+    b.exactness.cmp(a.exactness)
+        .then(a.sense_index.cmp(b.sense_index))
+        .then(gloss_cmp_ratio(a.offset_ratio, b.offset_ratio))
+        .then(b.entry.popularity.cmp(a.entry.popularity))
+}
+
+priv fn compare_quick_hits(a: QuickHit, b: QuickHit) -> std.Ordering {
+    b.exactness.cmp(a.exactness)
+        .then(gloss_cmp_ratio(a.offset_ratio, b.offset_ratio))
+        .then(b.entry.popularity.cmp(a.entry.popularity))
+}
+
+priv fn prefilter(entries: [jp.core.DictionaryEntry], needle: str) -> Vec<jp.core.DictionaryEntry> {
+    let out: Vec<jp.core.DictionaryEntry> = []
+    if entries.len() <= ACCURATE_LIMIT {
+        let i: u64 = 0u64
+        while i < entries.len() {
+            out.push(entries[i].clone())
+            i += 1u64
+        }
+        return out
+    }
+    let quick: Vec<QuickHit> = []
+    for entry in entries {
+        match quick_hit(entry, needle) {
+            .Some(h) => quick.push(h),
+            .None => (),
+        }
+    }
+    quick.sort_by(|a: QuickHit, b: QuickHit| -> std.Ordering { compare_quick_hits(a, b) })
+    let take = if quick.len() < ACCURATE_LIMIT { quick.len() } else { ACCURATE_LIMIT }
+    let i: u64 = 0u64
+    while i < take {
+        out.push(quick[i].entry.clone())
+        i += 1u64
+    }
+    out
+}
+
+/// Rank entries by how well their readable definitions match query, returning
+/// the best limit rows.
+pub fn rank(entries: [jp.core.DictionaryEntry], query: str, limit: u64) -> Vec<jp.core.DictionaryEntry> {
+    let Some(needle) = normalize_query(query) else { return [] }
+    if entries.len() == 0u64 || limit == 0u64 { return [] }
+
+    let filtered = prefilter(entries, needle)
+    let best_per_entry: Vec<(str, Hit)> = []
+    for entry in filtered {
+        let hit_opt = gloss_hit(entry, needle)
+        let Some(h) = hit_opt else { continue }
+        let key = if entry.id != 0i64 {
+            "id:${entry.id}"
+        } else {
+            "row:${entry.kanji}\u{0}${entry.reading}\u{0}${entry.dictionary_id}"
+        }
+        let found_idx: Option<u64> = .None
+        for j in 0..best_per_entry.len() {
+            if best_per_entry[j].0 == key {
+                found_idx = .Some(j)
+                break
+            }
+        }
+        match found_idx {
+            .Some(idx) => {
+                if compare_hits(h.clone(), best_per_entry[idx].1.clone()) is .Less {
+                    best_per_entry[idx].1 = h
+                }
+            }
+            .None => best_per_entry.push((key, h)),
+        }
+    }
+
+    let hits: Vec<Hit> = []
+    for pair in best_per_entry { hits.push(pair.1.clone()) }
+    hits.sort_by(|a: Hit, b: Hit| -> std.Ordering { compare_hits(a, b) })
+    let out: Vec<jp.core.DictionaryEntry> = []
+    let take = if hits.len() < limit { hits.len() } else { limit }
+    let i: u64 = 0u64
+    while i < take {
+        out.push(hits[i].entry.clone())
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Database-backed gloss index and search
+// ---------------------------------------------------------------------------
+
+pub fn gloss_index_pending(mut db: DictionaryDatabase) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.gloss_index_pending()?
+}
+
+pub fn rebuild_gloss_index(mut db: DictionaryDatabase) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.rebuild_gloss_index()?
+}
+
+/// Build gloss rows for every non-built-in dictionary whose flag is 0.
+pub fn ensure_gloss_indexed(mut db: DictionaryDatabase) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let pending = db.dictionaries_pending_gloss_index()?
+    for dictionary in pending {
+        let did = dictionary.id
+        let _ = db.delete_glosses_for_dictionary(did)?
+        let offset: i64 = 0i64
+        loop {
+            let rows = db.gloss_source_rows(did, INDEX_BATCH, offset)?
+            if rows.len() == 0u64 { break }
+            let glosses: Vec<(i64, i64, str)> = []
+            let i: u64 = 0u64
+            while i < rows.len() {
+                let pair = rows[i]
+                let entry_id = pair.0
+                let definitions = pair.1
+                glosses.push((entry_id, did, jp.core.plain_text(definitions)))
+                i += 1u64
+            }
+            let _ = db.insert_glosses(glosses.view_of())?
+            offset += rows.len().to_i64()
+        }
+        let _ = db.set_dictionary_gloss_indexed(did, true)?
+    }
+}
+
+/// Search English glosses and return ranked dictionary rows.
+pub fn search_definitions(
+    mut db: DictionaryDatabase,
+    query: str,
+    limit: u64,
+) -> Vec<jp.core.DictionaryEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let Some(normalized) = normalize_query(query) else { return [] }
+    if limit == 0u64 { return [] }
+    let indexing_pending: bool = try {
+        db.gloss_index_pending()?
+    } catch {
+        e => true,
+    }
+    let used_fts: bool = false
+    let candidates: Vec<jp.core.DictionaryEntry> = []
+    if !indexing_pending {
+        match fts_query(normalized) {
+            .Some(fts) => {
+                let indexed = db.find_by_definition_fts(fts, CANDIDATE_LIMIT)?
+                if indexed.len() > 0u64 {
+                    for e in indexed { candidates.push(e.clone()) }
+                    used_fts = true
+                }
+            }
+            .None => (),
+        }
+    }
+    if candidates.len() == 0u64 {
+        let scanned = db.find_by_definition_scan(normalized, CANDIDATE_LIMIT)?
+        for e in scanned { candidates.push(e.clone()) }
+    }
+    let ranked = rank(candidates.view_of(), normalized, limit)
+    if ranked.len() == 0u64 && used_fts {
+        let scanned = db.find_by_definition_scan(normalized, CANDIDATE_LIMIT)?
+        ranked = rank(scanned.view_of(), normalized, limit)
+    }
+    if ranked.len() < FALLBACK_MIN_RESULTS {
+        let fallback_rows = db.find_by_definition_excluding_keys(normalized, CANDIDATE_LIMIT)?
+        let fallback = rank(fallback_rows.view_of(), normalized, limit)
+        if fallback.len() > ranked.len() { ranked = fallback }
+    }
+    ranked
+}

@@ -1,0 +1,368 @@
+/// Yomitan dictionary ZIP importer ported from `jpdict-core/src/data/importer.rs`.
+namespace jp.data
+
+/// Failure raised by an importer operation.
+pub struct ImportError {
+    pub message: str
+}
+
+/// Progress state reported during import.
+pub struct ImportProgress {
+    pub entries_imported: u64
+    pub banks_done: u64
+    pub banks_total: u64
+    pub current_file: str
+}
+
+/// Provenance for an import beyond the plain file-picker path.
+pub struct ImportOptions {
+    pub built_in: bool = false
+    pub catalog_id: Option<str> = .None
+}
+
+pub fn ImportOptions.default() -> ImportOptions {
+    ImportOptions { built_in: false, catalog_id: .None }
+}
+
+priv fn imp_file_stem(path: str) -> str {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < path.len {
+        if path.byte(i) == 47u8 { start = i + 1u64 }
+        i += 1u64
+    }
+    let comp = path[start..path.len].clone()
+    if comp.len == 0u64 { return "Imported Dictionary" }
+    let dot: Option<u64> = .None
+    let j = comp.len
+    while j > 0u64 {
+        j -= 1u64
+        if comp.byte(j) == 46u8 {
+            if j > 0u64 { dot = .Some(j) }
+            break
+        }
+    }
+    match dot {
+        .Some(d) => comp[0u64..d].clone(),
+        .None => comp,
+    }
+}
+
+priv fn imp_read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { ImportError } {
+    let data: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match data {
+        .Some(d) => d,
+        .None => fail ImportError { message: "Failed to open ZIP file: ${path}" },
+    }
+}
+
+priv fn imp_open_zip(data: [u8], opts: zip.Options) -> zip.Archive fails { ImportError } {
+    try {
+        zip.Archive.from_bytes_with(data, opts)?
+    } catch {
+        e => fail ImportError { message: "Failed to read ZIP archive: ${e}" },
+    }
+}
+
+priv fn imp_zip_entry(archive: zip.Archive, idx: u64, opts: zip.Options) -> Vec<u8> fails { ImportError } {
+    try {
+        zip.Archive.bytes_at(archive, idx, opts)?
+    } catch {
+        e => fail ImportError { message: "Failed to read ZIP entry: ${e}" },
+    }
+}
+
+priv fn imp_zip_text(archive: zip.Archive, idx: u64, opts: zip.Options) -> str fails { ImportError } {
+    let bytes = imp_zip_entry(archive, idx, opts)?
+    try {
+        std.bytes.to_str(bytes.view_of())?
+    } catch {
+        e => fail ImportError { message: "ZIP entry is not UTF-8: ${e}" },
+    }
+}
+
+priv fn imp_parse_term(content: str, did: i64) -> Vec<jp.core.DictionaryEntry> fails { ImportError } {
+    try {
+        parse_term_bank(content, did)?
+    } catch {
+        e => fail ImportError { message: "Invalid term bank JSON: ${e}" },
+    }
+}
+
+priv fn imp_parse_kanji(content: str, did: i64) -> Vec<jp.core.DictionaryEntry> fails { ImportError } {
+    try {
+        parse_kanji_bank(content, did)?
+    } catch {
+        e => fail ImportError { message: "Invalid kanji bank JSON: ${e}" },
+    }
+}
+
+priv fn imp_parse_meta(content: str, did: i64) -> Vec<jp.core.DictionaryEntry> fails { ImportError } {
+    try {
+        parse_term_meta_bank(content, did)?
+    } catch {
+        e => fail ImportError { message: "Invalid term meta bank JSON: ${e}" },
+    }
+}
+
+priv fn imp_parse_tags(content: str, did: i64) -> Vec<jp.core.DictionaryTag> fails { ImportError } {
+    try {
+        parse_tag_bank(content, did)?
+    } catch {
+        e => fail ImportError { message: "Invalid tag bank JSON: ${e}" },
+    }
+}
+
+priv fn imp_db_max_priority(mut db: DictionaryDatabase) -> Option<i32> needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.get_max_priority()?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_db_insert_dictionary_with(
+    mut db: DictionaryDatabase,
+    name: str,
+    priority: i32,
+    built_in: bool,
+    catalog_id: Option<str>,
+) -> i64 needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.insert_dictionary_with(name, priority, built_in, catalog_id)?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_db_delete_by_name(mut db: DictionaryDatabase, name: str) needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.delete_dictionary_by_name(name)?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_db_insert_entries(
+    mut db: DictionaryDatabase,
+    entries: [jp.core.DictionaryEntry],
+    index_gloss: bool,
+) needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.insert_entries_with_gloss(entries, index_gloss)?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_db_insert_tags(mut db: DictionaryDatabase, tags: [jp.core.DictionaryTag]) needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.insert_tags(tags)?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_db_set_gloss_indexed(mut db: DictionaryDatabase, id: i64, indexed: bool) needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.set_dictionary_gloss_indexed(id, indexed)?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_db_set_built_in(mut db: DictionaryDatabase, id: i64, built_in: bool) needs { std.sys.Fs } fails { ImportError } {
+    try {
+        db.set_dictionary_built_in(id, built_in)?
+    } catch {
+        e => fail ImportError { message: "Database error: ${e}" },
+    }
+}
+
+priv fn imp_zip_options() -> zip.Options {
+    zip.Options {
+        max_archive_bytes: 536_870_912u64,
+        max_entry_bytes: 536_870_912u64,
+        max_inflated_bytes: 2_147_483_648u64,
+        max_inflate_bytes: 536_870_912u64,
+        ..zip.Options.default()
+    }
+}
+
+priv fn import_zip_impl(
+    mut db: DictionaryDatabase,
+    path: str,
+    options: ImportOptions,
+    progress: |ImportProgress| -> () from { progress },
+) -> u64 needs { std.sys.Fs } fails { ImportError } {
+    let data = imp_read_file(path)?
+    let opts = imp_zip_options()
+    let archive = imp_open_zip(data.view_of(), opts)?
+
+    let dict_title = imp_file_stem(path)
+    let declared_title: Option<str> = .None
+
+    match zip.Archive.find(archive, "index.json") {
+        .Some(idx) => {
+            let content = imp_zip_text(archive, idx, opts)?
+            match parse_index_title(content) {
+                .Some(title) => {
+                    dict_title = title.clone()
+                    declared_title = .Some(title)
+                }
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+
+    match declared_title.clone() {
+        .Some(title) => imp_db_delete_by_name(mut db, title)?,
+        .None => (),
+    }
+
+    let bank_indices: Vec<(u64, str, BankType)> = []
+    let entries_slice = zip.Archive.entries(archive)
+    let i: u64 = 0u64
+    while i < entries_slice.len {
+        let node = entries_slice[i]
+        match classify_bank(node.path) {
+            .Some(bt) => bank_indices.push((i, node.path.clone(), bt)),
+            .None => (),
+        }
+        i += 1u64
+    }
+    bank_indices.sort_by(|a: (u64, str, BankType), b: (u64, str, BankType)| -> std.Ordering {
+        extract_bank_number(a.1).cmp(extract_bank_number(b.1))
+    })
+
+    let banks_total = bank_indices.len()
+    let banks_done: u64 = 0u64
+    let total_processed: u64 = 0u64
+    let dictionary_id: Option<i64> = .None
+
+    let b: u64 = 0u64
+    while b < bank_indices.len() {
+        let item = bank_indices[b]
+        let idx = item.0
+        let name = item.1
+        let bank_type = item.2
+        if dictionary_id is .None {
+            let max_priority = match imp_db_max_priority(mut db)? {
+                .Some(v) => v,
+                .None => -1i32,
+            }
+            let catalog_id: Option<str> = match options.catalog_id {
+                .Some(id) => Option<str>.Some(id.clone()),
+                .None => Option<str>.None,
+            }
+            dictionary_id = .Some(imp_db_insert_dictionary_with(
+                mut db,
+                dict_title,
+                max_priority + 1i32,
+                false,
+                catalog_id,
+            )?)
+        }
+        let did: i64 = match dictionary_id { .Some(id) => id, .None => 0i64 }
+        let content = imp_zip_text(archive, idx, opts)?
+        let count: u64 = match bank_type {
+            .Term => {
+                let rows = imp_parse_term(content, did)?
+                let c = rows.len()
+                imp_db_insert_entries(mut db, rows.view_of(), !options.built_in)?
+                c
+            }
+            .Kanji => {
+                let rows = imp_parse_kanji(content, did)?
+                let c = rows.len()
+                imp_db_insert_entries(mut db, rows.view_of(), !options.built_in)?
+                c
+            }
+            .TermMeta => {
+                let rows = imp_parse_meta(content, did)?
+                let c = rows.len()
+                imp_db_insert_entries(mut db, rows.view_of(), !options.built_in)?
+                c
+            }
+        }
+        total_processed += count
+        banks_done += 1u64
+        progress(ImportProgress {
+            entries_imported: total_processed,
+            banks_done,
+            banks_total,
+            current_file: name.clone(),
+        })
+        b += 1u64
+    }
+
+    let entries2 = zip.Archive.entries(archive)
+    let t: u64 = 0u64
+    while t < entries2.len {
+        let node = entries2[t]
+        if is_tag_bank(node.path) {
+            if dictionary_id is .None {
+                let max_priority = match imp_db_max_priority(mut db)? {
+                    .Some(v) => v,
+                    .None => -1i32,
+                }
+                let catalog_id: Option<str> = match options.catalog_id {
+                    .Some(id) => Option<str>.Some(id.clone()),
+                    .None => Option<str>.None,
+                }
+                dictionary_id = .Some(imp_db_insert_dictionary_with(
+                    mut db,
+                    dict_title,
+                    max_priority + 1i32,
+                    false,
+                    catalog_id,
+                )?)
+            }
+            let did: i64 = match dictionary_id { .Some(id) => id, .None => 0i64 }
+            let content = imp_zip_text(archive, t, opts)?
+            let tags = imp_parse_tags(content, did)?
+            imp_db_insert_tags(mut db, tags.view_of())?
+        }
+        t += 1u64
+    }
+
+    match dictionary_id {
+        .Some(id) => {
+            imp_db_set_gloss_indexed(mut db, id, true)?
+            if options.built_in {
+                imp_db_set_built_in(mut db, id, true)?
+            }
+        }
+        .None => (),
+    }
+    total_processed
+}
+
+/// Import a Yomitan dictionary ZIP file, returning the entries imported.
+pub fn import_zip(mut db: DictionaryDatabase, path: str) -> u64 needs { std.sys.Fs } fails { ImportError } {
+    import_zip_with_progress(mut db, path, ImportOptions.default(), |p: ImportProgress| { let _ = p })?
+}
+
+/// Import with provenance options.
+pub fn import_zip_with(
+    mut db: DictionaryDatabase,
+    path: str,
+    options: ImportOptions,
+) -> u64 needs { std.sys.Fs } fails { ImportError } {
+    import_zip_with_progress(mut db, path, options, |p: ImportProgress| { let _ = p })?
+}
+
+/// Import with provenance options and a progress callback.
+pub fn import_zip_with_progress(
+    mut db: DictionaryDatabase,
+    path: str,
+    options: ImportOptions,
+    progress: |ImportProgress| -> () from { progress },
+) -> u64 needs { std.sys.Fs } fails { ImportError } {
+    import_zip_impl(mut db, path, options, progress)?
+}

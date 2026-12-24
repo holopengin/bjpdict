@@ -1,0 +1,211 @@
+/// Download catalog parsed and validated from
+/// `assets/catalog/dictionaries.json`, ported from `jpdict-core/src/data/catalog.rs`.
+namespace jp.data
+
+/// Schema version understood by the catalog reader.
+pub const SCHEMA: i64 = 1
+
+/// Failure raised while reading or validating a catalog document.
+pub struct CatalogError {
+    pub message: str
+}
+
+/// One downloadable dictionary, as pinned in the catalog asset.
+@derive(std.Eq, std.Json)
+pub struct CatalogEntry {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub url: str
+    pub bytes: u64
+    pub sha256: str
+    pub title: str
+    pub recommended: bool = false
+    pub license: str
+    pub source: str
+}
+
+@derive(std.Json)
+priv struct CatalogFileWire {
+    schema: i64
+    entries: Vec<CatalogEntry>
+}
+
+priv fn cat_is_lowercase_sha256(value: str) -> bool {
+    if value.len != 64u64 { return false }
+    let i: u64 = 0u64
+    while i < value.len {
+        let b = value.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Parse and strictly validate a catalog document.
+pub fn parse_catalog(json: str) -> Vec<CatalogEntry> fails { CatalogError } {
+    let wire: CatalogFileWire = try {
+        std.json.decode<CatalogFileWire>(json)?
+    } catch {
+        bad => fail CatalogError {
+            message: "dictionary catalog: invalid JSON: ${bad.format()}",
+        },
+    }
+    if wire.schema != SCHEMA {
+        fail CatalogError {
+            message: "dictionary catalog: schema ${wire.schema} is not the supported ${SCHEMA}",
+        }
+    }
+    if wire.entries.len() == 0u64 {
+        fail CatalogError { message: "dictionary catalog: lists no dictionaries" }
+    }
+    let seen_ids = std.Set.new<str>()
+    let index: u64 = 0u64
+    for entry in wire.entries {
+        if !seen_ids.insert(entry.id.clone()) {
+            fail CatalogError {
+                message: "dictionary catalog: duplicate id `${entry.id}` at entry ${index}",
+            }
+        }
+        if entry.bytes == 0u64 {
+            fail CatalogError {
+                message: "dictionary catalog: entry ${index} (`${entry.id}`) must have positive bytes",
+            }
+        }
+        if !cat_is_lowercase_sha256(entry.sha256) {
+            fail CatalogError {
+                message: "dictionary catalog: entry ${index} (`${entry.id}`) has an invalid SHA-256: ${entry.sha256}",
+            }
+        }
+        if !entry.url.starts_with("https://") {
+            fail CatalogError {
+                message: "dictionary catalog: entry ${index} (`${entry.id}`) URL is not https: ${entry.url}",
+            }
+        }
+        if entry.url.contains("/releases/latest/") {
+            fail CatalogError {
+                message: "dictionary catalog: entry ${index} (`${entry.id}`) points at /releases/latest/: ${entry.url}",
+            }
+        }
+        index += 1u64
+    }
+    wire.entries
+}
+
+/// Load and validate the embedded catalog asset.
+pub fn catalog_entries() -> Vec<CatalogEntry> needs { std.sys.Fs } fails { CatalogError } {
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text("assets/catalog/dictionaries.json")?)
+    } catch {
+        _ => .None,
+    }
+    let Some(raw) = text else {
+        fail CatalogError { message: "dictionary catalog: cannot read assets/catalog/dictionaries.json" }
+    }
+    parse_catalog(raw)?
+}
+
+/// The stable title of an imported dictionary, with any bracketed revision
+/// stripped.
+pub fn base_title(name: str) -> str {
+    let trimmed = std.text.trim(name)
+    let found: Option<u64> = try {
+        .Some(std.text.find(trimmed, " [")?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    match found {
+        .Some(index) => if index > 0u64 { std.text.trim(trimmed[0u64..index].clone()) } else { trimmed.clone() },
+        .None => trimmed.clone(),
+    }
+}
+
+/// Whether `name` belongs to the stable title `family` including a bracketed
+/// revision suffix.
+pub fn name_matches_family(name: str, family: str) -> bool {
+    base_title(name) == std.text.trim(family)
+}
+
+/// Resolve installed dictionaries to catalog ids using the shared first-entry
+/// rule.
+pub fn installed_ids_with(
+    installed_names: [str],
+    installed_catalog_ids: [Option<str>],
+    entries: [CatalogEntry],
+) -> Vec<str> {
+    let ids: Vec<str> = []
+    let seen = std.Set.new<str>()
+    let n = std.num.min<u64>(installed_names.len, installed_catalog_ids.len)
+    let i: u64 = 0u64
+    while i < n {
+        let name = installed_names[i]
+        let cid = installed_catalog_ids[i]
+        let matched: Option<str> = .None
+        match cid {
+            .Some(id) => {
+                for entry in entries {
+                    if entry.id == id {
+                        matched = .Some(entry.id.clone())
+                        break
+                    }
+                }
+            }
+            .None => (),
+        }
+        if matched is .None {
+            for entry in entries {
+                if name_matches_family(name, entry.title) {
+                    matched = .Some(entry.id.clone())
+                    break
+                }
+            }
+        }
+        match matched {
+            .Some(id) => {
+                if seen.insert(id.clone()) { ids.push(id) }
+            }
+            .None => (),
+        }
+        i += 1u64
+    }
+    ids
+}
+
+pub fn installed_ids(
+    installed_names: [str],
+    installed_catalog_ids: [Option<str>],
+) -> Vec<str> needs { std.sys.Fs } fails { CatalogError } {
+    let entries = catalog_entries()?
+    installed_ids_with(installed_names, installed_catalog_ids, entries.view_of())
+}
+
+/// Whether `entry` is already installed in `dicts`.
+pub fn is_installed_with(
+    dicts: [jp.core.DictionaryMeta],
+    entry: CatalogEntry,
+    entries: [CatalogEntry],
+) -> bool {
+    let names: Vec<str> = []
+    let catalog_ids: Vec<Option<str>> = []
+    for dict in dicts {
+        names.push(dict.name.clone())
+        catalog_ids.push(match dict.catalog_id {
+            .Some(id) => .Some(id.clone()),
+            .None => .None,
+        })
+    }
+    let resolved = installed_ids_with(names.view_of(), catalog_ids.view_of(), entries)
+    for id in resolved {
+        if id == entry.id { return true }
+    }
+    false
+}
+
+pub fn is_installed(
+    dicts: [jp.core.DictionaryMeta],
+    entry: CatalogEntry,
+) -> bool needs { std.sys.Fs } fails { CatalogError } {
+    let entries = catalog_entries()?
+    is_installed_with(dicts, entry, entries.view_of())
+}

@@ -1,0 +1,175 @@
+/// Pure bookmark identity, ordering and CSV tests ported from
+/// `jpdict-core/src/data/bookmarks.rs`.
+namespace jp.data
+
+priv fn bt_bookmark(
+    move kanji: str,
+    move reading: str,
+    move dictionary: str,
+    move definitions: str,
+    created_at: i64,
+    id: i64,
+) -> Bookmark {
+    Bookmark {
+        id,
+        kanji,
+        reading,
+        dictionary_name: dictionary,
+        definitions_text: definitions,
+        created_at,
+    }
+}
+
+test "bookmark identity depends only on glyph, reading and dictionary" {
+    let a = jp.core.BookmarkCandidate {
+        kanji: "食べる",
+        reading: "たべる",
+        dictionary_name: "JMdict",
+        definitions_text: "",
+    }
+    let b = jp.core.BookmarkCandidate {
+        kanji: "食べる",
+        reading: "たべる",
+        dictionary_name: "JMdict",
+        definitions_text: "different snapshot",
+    }
+    assert a.key() == b.key()
+    let kd = jp.core.BookmarkCandidate {
+        kanji: "食べる",
+        reading: "たべる",
+        dictionary_name: "KANJIDIC",
+        definitions_text: "",
+    }
+    assert a.key() != kd.key()
+    let before = jp.core.BookmarkCandidate {
+        kanji: "君",
+        reading: "きみ",
+        dictionary_name: "JMdict",
+        definitions_text: "old",
+    }
+    let after = jp.core.BookmarkCandidate {
+        kanji: "君",
+        reading: "きみ",
+        dictionary_name: "JMdict",
+        definitions_text: "new, corrected",
+    }
+    assert before.key() == after.key()
+    assert after.key() == jp.core.BookmarkKey { kanji: "君", reading: "きみ", dictionary_name: "JMdict" }
+}
+
+test "bookmark sorting is oldest-first or newest-first with id tie break" {
+    let rows: [Bookmark; 3] = [
+        bt_bookmark("b", "b", "d", "a sense", 20i64, 2i64),
+        bt_bookmark("a", "a", "d", "a sense", 10i64, 1i64),
+        bt_bookmark("c", "c", "d", "a sense", 30i64, 3i64),
+    ]
+    let old = sort_bookmarks(rows, false)
+    assert old[0].kanji == "a" && old[1].kanji == "b" && old[2].kanji == "c"
+    let new = sort_bookmarks(rows, true)
+    assert new[0].kanji == "c" && new[1].kanji == "b" && new[2].kanji == "a"
+    let ties: [Bookmark; 2] = [
+        bt_bookmark("first", "x", "d", "a sense", 5i64, 1i64),
+        bt_bookmark("second", "x", "d", "a sense", 5i64, 2i64),
+    ]
+    let ties_old = sort_bookmarks(ties, false)
+    assert ties_old[0].kanji == "first" && ties_old[1].kanji == "second"
+    let ties_new = sort_bookmarks(ties, true)
+    assert ties_new[0].kanji == "second" && ties_new[1].kanji == "first"
+}
+
+test "csv fields quote commas, quotes and newlines" {
+    assert escape_csv_field("hello") == "hello"
+    assert escape_csv_field("食べる") == "食べる"
+    assert escape_csv_field("a, b") == "\"a, b\""
+    assert escape_csv_field("say \"hi\"") == "\"say \"\"hi\"\"\""
+    assert escape_csv_field("line1\nline2") == "\"line1\nline2\""
+    assert escape_csv_field("line1\r\nline2") == "\"line1\r\nline2\""
+}
+
+test "bookmark csv renders headers, rows, multiline fields and UTC timestamps" {
+    let one: [Bookmark; 1] = [bt_bookmark("食", "しょく", "JMdict", "eat, food", 0i64, 1i64)]
+    let csv = bookmarks_csv(one)
+    let lines: Vec<str> = std.text.split(csv, "\n")
+    assert lines[0] == "kanji,reading,dictionary,definitions,added_at"
+    assert lines[1] == "食,しょく,JMdict,\"eat, food\",1970-01-01T00:00:00Z"
+
+    let multi: [Bookmark; 1] = [bt_bookmark(
+        "食", "しょく", "JMdict", "line one\nline, two \"quoted\"", 0i64, 1i64,
+    )]
+    let expected = "kanji,reading,dictionary,definitions,added_at\n食,しょく,JMdict,\"line one\nline, two \"\"quoted\"\"\",1970-01-01T00:00:00Z\n"
+    assert bookmarks_csv(multi) == expected
+
+    assert timestamp_utc(1_789_562_096_000i64) == "2026-09-16T12:34:56Z"
+    assert timestamp_utc(0i64) == "1970-01-01T00:00:00Z"
+    assert bookmark_csv_file_name(1_789_562_096_000i64) == "instant-jpdict-bookmarks-20260916-123456.csv"
+    let b = bt_bookmark("食", "しょく", "JMdict", "eat", 0i64, 1i64)
+    assert b.key() == jp.core.BookmarkKey { kanji: "食", reading: "しょく", dictionary_name: "JMdict" }
+}
+
+test "now millis follows the injected clock" {
+    provide { std.sys.Clock.Fixed } {
+        assert bookmarks_now_millis() == 0i64
+    }
+}
+
+test "toggle inserts then deletes and never duplicates" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let candidate = jp.core.BookmarkCandidate {
+            kanji: "食べる",
+            reading: "たべる",
+            dictionary_name: "JMdict",
+            definitions_text: "to eat",
+        }
+        assert !is_bookmarked(mut db, candidate.key())?
+        assert toggle_bookmark(mut db, candidate)?
+        assert is_bookmarked(mut db, candidate.key())?
+        assert !db.insert_bookmark("食べる", "たべる", "JMdict", "other", 99i64)?
+        let rows = list_bookmarks(mut db)?
+        assert rows.len() == 1u64 && rows[0].definitions_text == "to eat"
+        assert !toggle_bookmark(mut db, candidate)?
+        assert !is_bookmarked(mut db, candidate.key())?
+        assert list_bookmarks(mut db)?.len() == 0u64
+    }
+}
+
+test "bookmarks survive dictionary delete and reimport and export as csv" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict [2026-09-15]", 0i32)?
+        let candidate = jp.core.BookmarkCandidate {
+            kanji: "君",
+            reading: "きみ",
+            dictionary_name: "JMdict [2026-09-15]",
+            definitions_text: "you",
+        }
+        assert toggle_bookmark(mut db, candidate)?
+        db.delete_dictionary(did)?
+        let _ = db.insert_dictionary("JMdict [2026-09-15]", 0i32)?
+        assert is_bookmarked(mut db, candidate.key())?
+        let csv = export_bookmarks_csv(mut db, false)?
+        assert csv.contains("君,きみ,JMdict [2026-09-15],you,")
+    }
+}
+
+test "toggle returns true when an ignored row already exists" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let candidate = jp.core.BookmarkCandidate {
+            kanji: "猫",
+            reading: "ねこ",
+            dictionary_name: "JMdict",
+            definitions_text: "cat",
+        }
+        assert db.insert_bookmark("猫", "ねこ", "JMdict", "cat", 1i64)?
+        assert !toggle_bookmark(mut db, candidate)?
+        assert toggle_bookmark(mut db, candidate)?
+        assert list_bookmarks(mut db)?.len() == 1u64
+        let key = candidate.key()
+        assert remove_bookmark(mut db, key)?
+        assert !remove_bookmark(mut db, key)?
+    }
+}

@@ -1,0 +1,109 @@
+/// Tests for `yomitan_parse.blood` ported from
+/// `jpdict-core/src/yomitan_parse.rs`.
+namespace jp.data
+
+test "bank classification and natural sort numbers" {
+    assert classify_bank("term_bank_2.json") == .Some(.Term)
+    assert classify_bank("kanji_bank_12.json") == .Some(.Kanji)
+    assert classify_bank("term_meta_bank_3.json") == .Some(.TermMeta)
+    assert classify_bank("tag_bank_1.json") is .None
+    assert classify_bank("term_bank_1.txt") is .None
+    assert classify_bank("other.json") is .None
+    assert is_tag_bank("tag_bank_4.json")
+    assert bank_number("term_bank_12.json") == .Some(12u64)
+    assert bank_number("term_meta_bank_3.json") == .Some(3u64)
+    assert bank_number("term_bank_2.txt") is .None
+    assert bank_number("term_bank_.json") is .None
+    assert extract_bank_number("term_bank_bad.json") == 0u64
+    let names: Vec<str> = ["term_bank_10.json", "term_bank_2.json"]
+    names.sort_by(|a: str, b: str| -> std.Ordering {
+        extract_bank_number(a).cmp(extract_bank_number(b))
+    })
+    assert names[0] == "term_bank_2.json" && names[1] == "term_bank_10.json"
+}
+
+test "term rows keep definitions and flatten rules" {
+    let bank = "[
+        [\"吃\",\"たべる\",\"\", \"v1\", 7, [\"to eat\"], 3, \"common\"],
+        [null,\"drop\",\"\", \"\", 0, [\"drop\"], 1, \"\"],
+        [\"欠\",\"かく\",[\"tag-a\",\"tag-b\"],\"v5\",2,{\"type\":\"structured-content\"},4,\"\"]\n    ]"
+    let rows = parse_term_bank(bank, 41i64)?
+    assert rows.len() == 2u64
+    assert rows[0].kanji == "吃"
+    assert rows[0].reading == "たべる"
+    assert rows[0].definitions == "[\"to eat\"]"
+    assert rows[0].rules == " | v1 | common"
+    assert rows[0].popularity == 7i32
+    assert rows[0].dictionary_id == 41i64
+    assert rows[1].rules == "tag-a tag-b | v5"
+    assert rows[1].definitions == "{\"type\":\"structured-content\"}"
+}
+
+test "kanji rows preserve readings and optional metadata" {
+    let bank = "[
+        [\"漢\",[\"カン\",\"かん\"],[\"た.\",\"た.し\"], \"8\", [\"kanji\"], {\"jlpt\":\"N5\"}],
+        [\"空\", [], [], \"\", [], {}]\n    ]"
+    let rows = parse_kanji_bank(bank, 9i64)?
+    assert rows.len() == 2u64
+    assert rows[0].reading == "カン かん"
+    assert rows[0].onyomi == .Some("カン かん")
+    assert rows[0].kunyomi == .Some("た. た.し")
+    assert rows[0].rules == "grade:8"
+    assert rows[0].jlpt == .Some("N5")
+    assert rows[1].onyomi is .None
+    assert rows[1].kunyomi is .None
+    assert rows[1].jlpt is .None
+}
+
+test "term meta keeps only pitch rows with a reading" {
+    let bank = "[
+        [\"分\",\"pitch\",{\"reading\":\"ぶん\",\"pitches\":[{\"position\":1}]}],
+        [\"分\",\"freq\",{\"value\":100}],
+        [\"分\",\"pitch\",{\"pitches\":[{\"position\":2}]}],
+        [\"ふん\",\"pitch\",{\"reading\":\"ふん\",\"pitches\":[{\"position\":2}]}]\n    ]"
+    let rows = parse_term_meta_bank(bank, 12i64)?
+    assert rows.len() == 2u64
+    assert rows[0].kanji == "分"
+    assert rows[0].reading == "ぶん"
+    assert rows[0].definitions == "{\"reading\":\"ぶん\",\"pitches\":[{\"position\":1}]}"
+    assert rows[1].reading == "ふん"
+    assert rows[0].rules == ""
+    assert rows[0].popularity == 0i32
+}
+
+test "tag rows and index title follow the shared shape" {
+    let bank = "[[\"common\",\"partOfSpeech\",4,\"keep\",12],[\"x\"]]"
+    let rows = parse_tag_bank(bank, 3i64)?
+    assert rows.len() == 1u64
+    assert rows[0].name == "common"
+    assert rows[0].category == "partOfSpeech"
+    assert rows[0].order == 4i32
+    assert rows[0].notes == "keep"
+    assert rows[0].popularity == 12i32
+    assert rows[0].dictionary_id == 3i64
+    assert parse_index_title("{\"title\":\"Jitendex.org\"}") == .Some("Jitendex.org")
+    assert parse_index_title("{\"title\":7}") is .None
+    assert parse_index_title("not json") is .None
+    assert parse_index_title("[1,2]") is .None
+}
+
+test "malformed documents error while bad rows are skipped" {
+    let bad1 = try { let _ = parse_term_bank("not json", 1i64)?; false } catch { std.json.Bad { .. } => true }
+    let bad2 = try { let _ = parse_kanji_bank("not json", 1i64)?; false } catch { std.json.Bad { .. } => true }
+    let bad3 = try { let _ = parse_term_meta_bank("not json", 1i64)?; false } catch { std.json.Bad { .. } => true }
+    let bad4 = try { let _ = parse_tag_bank("not json", 1i64)?; false } catch { std.json.Bad { .. } => true }
+    let bad5 = try { let _ = parse_term_bank("{}", 1i64)?; false } catch { std.json.Bad { .. } => true }
+    assert bad1 && bad2 && bad3 && bad4 && bad5
+    let ok = parse_term_bank("[[\"ok\",\"よみ\",0,0,0]]", 1i64)?
+    assert ok.len() == 1u64 && ok[0].definitions == ""
+    let empty_kanji = parse_kanji_bank("[[]]", 1i64)?
+    assert empty_kanji.len() == 0u64
+}
+
+test "split space separated keeps nbsp inside names" {
+    let parts = split_space_separated("old\u{00A0}kanji\u{00A0}form other")
+    assert parts.len() == 2u64
+    assert parts[0] == "old\u{00A0}kanji\u{00A0}form"
+    assert parts[1] == "other"
+    assert split_space_separated("  ").len() == 0u64
+}

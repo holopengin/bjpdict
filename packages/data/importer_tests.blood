@@ -1,0 +1,168 @@
+/// Yomitan ZIP importer tests ported from
+/// `jpdict-core/src/data/importer.rs`.
+namespace jp.data
+
+priv fn it_write_zip(path: str, files: [(str, str)]) needs { std.sys.Fs } fails { zip.Error, std.sys.IoError } {
+    let archive = zip.Archive.new()
+    for file in files {
+        zip.Archive.put(mut archive, file.0, file.1, .Deflated)?
+    }
+    let bytes = zip.Archive.to_bytes(archive)
+    let _ = std.sys.Fs.write(path, bytes)?
+}
+
+test "reimporting the same zip replaces the dictionary" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/jitendex.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Jitendex.org\"}"),
+            ("term_bank_1.json", "[[\"支持杭\",\"しじぐい\",\"\",\"\",0,[\"bearing pile\"],1,\"\"]]"),
+        ])?
+        let _ = import_zip(mut db, zip_path)?
+        let _ = import_zip(mut db, zip_path)?
+        assert db.get_entry_count()? == 1i64
+        assert db.get_all_dictionaries()?.len() == 1u64
+    }
+}
+
+test "term meta pitch rows are imported and verifiable" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/kanjium.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Kanjium\"}"),
+            (
+                "term_meta_bank_1.json",
+                "[[\"分\",\"pitch\",{\"reading\":\"ぶん\",\"pitches\":[{\"position\":1}]}],[\"分\",\"freq\",{\"value\":100}],[\"ふん\",\"pitch\",{\"reading\":\"ふん\",\"pitches\":[{\"position\":2}]}]]",
+            ),
+        ])?
+        let _ = import_zip(mut db, zip_path)?
+        let rows = db.find_by_texts(["分"])?
+        assert rows.len() == 1u64
+        assert rows[0].reading == "ぶん"
+        assert jp.core.pitch_positions_of(rows[0].definitions) == .Some([1i32])
+    }
+}
+
+test "malformed term rows are dropped" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/odd.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Odd\"}"),
+            (
+                "term_bank_1.json",
+                "[[null,\"x\",\"\",\"\",0,[\"dropped\"],1,\"\"],[123,\"y\",\"\",\"\",0,[\"dropped\"],2,\"\"],[\"ok\",\"よみ\",\"\",\"\",0,[\"kept\"],3,\"\"]]",
+            ),
+        ])?
+        let _ = import_zip(mut db, zip_path)?
+        let rows = db.find_by_texts(["ok"])?
+        assert rows.len() == 1u64 && rows[0].kanji == "ok"
+        assert db.get_entry_count()? == 1i64
+    }
+}
+
+test "import writes gloss rows for non built in and marks the index" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/ask.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Ask\"}"),
+            ("term_bank_1.json", "[[\"食べる\",\"たべる\",\"\",\"\",0,[\"to eat\"],1,\"v1\"]]"),
+        ])?
+        let _ = import_zip(mut db, zip_path)?
+        let .Some(m) = db.find_dictionary_by_name("Ask")? else { assert false; return }
+        assert m.gloss_indexed && !m.built_in
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() == 1u64
+        assert !gloss_index_pending(mut db)?
+        let found = search_definitions(mut db, "eat", 50u64)?
+        assert found.len() == 1u64 && found[0].kanji == "食べる"
+    }
+}
+
+test "built in import skips gloss rows and records completion markers" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/kanjium_b.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Kanjium\"}"),
+            ("term_meta_bank_1.json", "[[\"分\",\"pitch\",{\"reading\":\"ぶん\",\"pitches\":[{\"position\":1}]}]]"),
+        ])?
+        let opts = ImportOptions { built_in: true, catalog_id: .Some("kanjium-pitch-accents") }
+        let _ = import_zip_with(mut db, zip_path, opts)?
+        let .Some(m) = db.find_dictionary_by_name("Kanjium")? else { assert false; return }
+        assert m.built_in && m.gloss_indexed
+        assert m.catalog_id == .Some("kanjium-pitch-accents")
+        assert db.find_by_definition_fts("pitch*", 10u64)?.len() == 0u64
+    }
+}
+
+test "banks are processed in numeric order with progress callbacks" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/ordered.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Ordered\"}"),
+            ("term_bank_10.json", "[[\"十\",\"じゅう\",\"\",\"\",0,[\"ten\"],10,\"\"]]"),
+            ("term_bank_2.json", "[[\"二\",\"に\",\"\",\"\",0,[\"two\"],2,\"\"]]"),
+            ("term_bank_1.json", "[[\"一\",\"いち\",\"\",\"\",0,[\"one\"],1,\"\"]]"),
+        ])?
+        let seen: Vec<(str, u64, u64, u64)> = []
+        let _ = import_zip_with_progress(
+            mut db,
+            zip_path,
+            ImportOptions.default(),
+            |p: ImportProgress| {
+                seen.push((p.current_file.clone(), p.banks_done, p.banks_total, p.entries_imported))
+            },
+        )?
+        assert seen.len() == 3u64
+        assert seen[0].0 == "term_bank_1.json"
+        assert seen[1].0 == "term_bank_2.json"
+        assert seen[2].0 == "term_bank_10.json"
+        assert seen[0].3 == 1u64 && seen[1].3 == 2u64 && seen[2].3 == 3u64
+        assert seen[0].1 == 1u64 && seen[2].1 == 3u64 && seen[2].2 == 3u64
+        assert db.get_entry_count()? == 3i64
+    }
+}
+
+test "tag banks and kanji banks are imported after term banks" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let zip_path = "/tags.zip"
+        it_write_zip(zip_path, [
+            ("index.json", "{\"title\":\"Tagged\"}"),
+            ("kanji_bank_1.json", "[[\"漢\",[\"カン\"],[],\"8\",[\"kanji\"],{\"jlpt\":\"N5\"}]]"),
+            ("tag_bank_1.json", "[[\"common\",\"partOfSpeech\",4,\"keep\",12]]"),
+        ])?
+        let _ = import_zip(mut db, zip_path)?
+        let .Some(m) = db.find_dictionary_by_name("Tagged")? else { assert false; return }
+        let tags = db.get_tags_for_dictionary(m.id)?
+        assert tags.len() == 1u64 && tags[0].name == "common" && tags[0].order == 4i32
+        let rows = db.find_by_texts(["漢"])?
+        assert rows.len() == 1u64
+        assert rows[0].onyomi == .Some("カン")
+        assert rows[0].jlpt == .Some("N5")
+        assert rows[0].rules == "grade:8"
+    }
+}
+
+test "missing or corrupt files fail with ImportError" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let missing = try { let _ = import_zip(mut db, "/nope.zip")?; false } catch { ImportError { .. } => true }
+        assert missing
+        let _ = std.sys.Fs.write("/bad.zip", [0u8, 1u8, 2u8])?
+        let corrupt = try { let _ = import_zip(mut db, "/bad.zip")?; false } catch { ImportError { .. } => true }
+        assert corrupt
+    }
+}

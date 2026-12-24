@@ -85,6 +85,7 @@ pub struct DeinflectionChain {
 }
 
 /// Stable identity of a bookmarked headword: `(kanji, reading, dictionary_name)`.
+@derive(std.Eq)
 pub struct BookmarkKey {
     pub kanji: str
     pub reading: str

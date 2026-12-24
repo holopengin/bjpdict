@@ -1,0 +1,214 @@
+/// Pure gloss normalization and ranking tests ported from
+/// `jpdict-core/src/data/gloss.rs`.
+namespace jp.data
+
+priv fn gt_entry(
+    id: i64,
+    move kanji: str,
+    move definitions: str,
+    popularity: i32,
+    dictionary_id: i64,
+) -> jp.core.DictionaryEntry {
+    let e = jp.core.DictionaryEntry.new(kanji.clone(), kanji, definitions, "", popularity, dictionary_id)
+    e.id = id
+    e
+}
+
+priv fn gt_kanjis(rows: [jp.core.DictionaryEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows { out.push(r.kanji.clone()) }
+    out
+}
+
+test "exact gloss beats whole word beats substring" {
+    let rows: [jp.core.DictionaryEntry; 3] = [
+        gt_entry(1i64, "偉い", "[\"great\"]", 0i32, 0i64),
+        gt_entry(2i64, "食べる", "[\"to eat\"]", 0i32, 0i64),
+        gt_entry(3i64, "食べ物", "[\"eat\"]", 0i32, 0i64),
+    ]
+    let out = rank(rows, "eat", RESULT_LIMIT)
+    assert gt_kanjis(out.view_of()) == ["食べ物", "食べる", "偉い"]
+}
+
+test "earlier sense beats later sense and popularity breaks ties" {
+    let rows: [jp.core.DictionaryEntry; 2] = [
+        gt_entry(1i64, "遅い", "[\"food\",\"to eat\"]", 0i32, 0i64),
+        gt_entry(2i64, "早い", "[\"to eat\",\"food\"]", 0i32, 0i64),
+    ]
+    assert gt_kanjis(rank(rows, "eat", RESULT_LIMIT).view_of()) == ["早い", "遅い"]
+
+    let ties: [jp.core.DictionaryEntry; 2] = [
+        gt_entry(1i64, "語一", "[\"eat\"]", 1i32, 0i64),
+        gt_entry(2i64, "語二", "[\"eat\"]", 10i32, 0i64),
+    ]
+    assert gt_kanjis(rank(ties, "eat", RESULT_LIMIT).view_of())[0] == "語二"
+}
+
+test "structured glosses are searchable and json markup matches are discarded" {
+    let plant = gt_entry(
+        1i64,
+        "植物",
+        "[{\"type\":\"structured-content\",\"content\":[{\"tag\":\"span\",\"content\":\"plant\"},{\"tag\":\"span\",\"content\":\"vegetation\"}]}]",
+        0i32,
+        0i64,
+    )
+    let stand = gt_entry(
+        2i64,
+        "立てる",
+        "[\"to stand\",\"to set up\",\"to erect\",\"to plant\"]",
+        0i32,
+        0i64,
+    )
+    assert gt_kanjis(rank([stand, plant], "plant", RESULT_LIMIT).view_of()) == ["植物", "立てる"]
+
+    let markup: [jp.core.DictionaryEntry; 1] = [
+        gt_entry(1i64, "日本語", "[{\"tag\":\"span\",\"content\":\"日本語\"}]", 0i32, 0i64),
+    ]
+    assert rank(markup, "span", RESULT_LIMIT).len() == 0u64
+}
+
+test "duplicate rows collapse to best match and limits apply" {
+    let rows: [jp.core.DictionaryEntry; 2] = [
+        gt_entry(1i64, "食べる", "[\"great\"]", 0i32, 0i64),
+        gt_entry(1i64, "食べる", "[\"eat\"]", 0i32, 0i64),
+    ]
+    let out = rank(rows, "eat", RESULT_LIMIT)
+    assert out.len() == 1u64
+    assert out[0].definitions == "[\"eat\"]"
+
+    let ten: [jp.core.DictionaryEntry; 10] = [
+        gt_entry(1i64, "語1", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(2i64, "語2", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(3i64, "語3", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(4i64, "語4", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(5i64, "語5", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(6i64, "語6", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(7i64, "語7", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(8i64, "語8", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(9i64, "語9", "[\"eat\"]", 0i32, 0i64),
+        gt_entry(10i64, "語10", "[\"eat\"]", 0i32, 0i64),
+    ]
+    assert rank(ten, "eat", 3u64).len() == 3u64
+    assert rank(ten, "   ", RESULT_LIMIT).len() == 0u64
+    assert normalize_query("  To   Eat  ") == .Some("to eat")
+    assert normalize_query("") is .None
+}
+
+test "fts expression tokenises and stays operator safe" {
+    assert fts_query("plant") == .Some("plant*")
+    assert fts_query("to eat") == .Some("to* AND eat*")
+    assert fts_query("e-mail") == .Some("e* AND mail*")
+    assert fts_query("   ") is .None
+    assert fts_query("plant OR food") == .Some("plant* AND or* AND food*")
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let capped = normalize_query(long) ?? ""
+    assert capped.len == QUERY_MAX
+}
+
+test "prefilter keeps accurate survivors among many non-matching rows" {
+    let rows: Vec<jp.core.DictionaryEntry> = []
+    let i: u64 = 1u64
+    while i <= 500u64 {
+        rows.push(gt_entry(i.to_i64(), "語${i}", "[\"nothing here\"]", 0i32, 0i64))
+        i += 1u64
+    }
+    rows.push(gt_entry(600i64, "当たり", "[\"to eat\"]", 0i32, 0i64))
+    let out = rank(rows, "eat", RESULT_LIMIT)
+    assert out.len() == 1u64
+    assert out[0].kanji == "当たり"
+}
+
+test "scan answers before the gloss index is built" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([gt_entry(1i64, "食べる", "[\"to eat\"]", 0i32, did)])?
+        assert gloss_index_pending(mut db)?
+        let out = search_definitions(mut db, "eat", RESULT_LIMIT)?
+        assert gt_kanjis(out.view_of()) == ["食べる"]
+    }
+}
+
+test "ensure gloss indexed builds rows and fts and marks dictionaries" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        let rows: [jp.core.DictionaryEntry; 2] = [
+            gt_entry(0i64, "食べる", "[\"to eat\"]", 0i32, did),
+            gt_entry(
+                0i64,
+                "植物",
+                "[{\"type\":\"structured-content\",\"content\":[{\"tag\":\"span\",\"content\":\"plant\"}]}]",
+                0i32,
+                did,
+            ),
+        ]
+        db.insert_entries(rows)?
+        assert gloss_index_pending(mut db)?
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() == 0u64
+        ensure_gloss_indexed(mut db)?
+        assert !gloss_index_pending(mut db)?
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() > 0u64
+        let metas = db.get_all_dictionaries()?
+        assert metas[0].gloss_indexed
+        ensure_gloss_indexed(mut db)?
+        assert search_definitions(mut db, "plant", RESULT_LIMIT)?.len() == 1u64
+        assert search_definitions(mut db, "eat", RESULT_LIMIT)?.len() == 1u64
+        rebuild_gloss_index(mut db)?
+        assert search_definitions(mut db, "eat", RESULT_LIMIT)?.len() == 1u64
+    }
+}
+
+test "search skips disabled dictionaries" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let on = db.insert_dictionary("On", 0i32)?
+        let off = db.insert_dictionary("Off", 1i32)?
+        let rows: [jp.core.DictionaryEntry; 2] = [
+            gt_entry(0i64, "食べる", "[\"to eat\"]", 0i32, on),
+            gt_entry(0i64, "食う", "[\"to eat\"]", 0i32, off),
+        ]
+        db.insert_entries_with_gloss(rows, true)?
+        db.set_dictionary_gloss_indexed(on, true)?
+        db.set_dictionary_gloss_indexed(off, true)?
+        db.set_dictionary_enabled(off, false)?
+        let out = search_definitions(mut db, "eat", RESULT_LIMIT)?
+        assert out.len() == 1u64 && out[0].dictionary_id == on
+        db.set_dictionary_enabled(on, false)?
+        assert search_definitions(mut db, "eat", RESULT_LIMIT)?.len() == 0u64
+    }
+}
+
+test "multiple entries rank within the fts candidate set" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        let rows: [jp.core.DictionaryEntry; 2] = [
+            gt_entry(0i64, "立てる", "[\"to stand\",\"to set up\",\"to erect\",\"to plant\"]", 0i32, did),
+            gt_entry(0i64, "植物", "[\"plant\",\"vegetation\"]", 0i32, did),
+        ]
+        db.insert_entries_with_gloss(rows, true)?
+        db.set_dictionary_gloss_indexed(did, true)?
+        let out = search_definitions(mut db, "plant", RESULT_LIMIT)?
+        assert gt_kanjis(out.view_of()) == ["植物", "立てる"]
+        assert search_definitions(mut db, "   ", RESULT_LIMIT)?.len() == 0u64
+    }
+}
+
+test "gloss fallback ignores json markup keys" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        let rows: [jp.core.DictionaryEntry; 1] = [
+            gt_entry(1i64, "日本語", "[{\"tag\":\"span\",\"content\":\"日本語\"}]", 0i32, did),
+        ]
+        db.insert_entries_with_gloss(rows, true)?
+        db.set_dictionary_gloss_indexed(did, true)?
+        assert search_definitions(mut db, "content", RESULT_LIMIT)?.len() == 0u64
+    }
+}

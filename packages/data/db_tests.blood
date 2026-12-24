@@ -1,0 +1,200 @@
+/// Database schema and CRUD tests ported from `jpdict-core/src/data/db.rs`.
+namespace jp.data
+
+priv fn dt_entry(kanji: str, reading: str, definitions: str, did: i64) -> jp.core.DictionaryEntry {
+    jp.core.DictionaryEntry.new(
+        kanji.clone(),
+        reading.clone(),
+        definitions.clone(),
+        "",
+        0i32,
+        did,
+    )
+}
+
+priv fn dt_tag(name: str, category: str, order: i32, notes: str, did: i64) -> jp.core.DictionaryTag {
+    jp.core.DictionaryTag {
+        id: 0i64,
+        name: name.clone(),
+        category: category.clone(),
+        order,
+        notes: notes.clone(),
+        popularity: 0i32,
+        dictionary_id: did,
+    }
+}
+
+test "database schema initializes with user_version 1 and CRUD works" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let on = db.insert_dictionary("On", 0i32)?
+        let off = db.insert_dictionary("Off", 1i32)?
+        let entries: [jp.core.DictionaryEntry; 2] = [
+            dt_entry("分", "ぶん", "[\"on\"]", on),
+            dt_entry("分", "ぶん", "[\"off\"]", off),
+        ]
+        db.insert_entries(entries)?
+        assert db.find_by_texts(["分"])?.len() == 2u64
+        db.set_dictionary_enabled(off, false)?
+        let rows = db.find_by_texts(["分"])?
+        assert rows.len() == 1u64
+        assert rows[0].definitions.contains("on")
+        db.set_dictionary_enabled(off, true)?
+        assert db.find_by_texts(["分"])?.len() == 2u64
+        db.insert_entries_with_gloss([dt_entry("食", "しょく", "[\"eat\"]", on)], true)?
+        // FTS trigger indexed the gloss.
+        // We only check the row exists here; gloss integration tests use search.
+        let tags: [jp.core.DictionaryTag; 1] = [dt_tag("n", "pos", 2i32, "noun", on)]
+        db.insert_tags(tags)?
+        let found = db.get_tags_for_dictionary(on)?
+        assert found.len() == 1u64 && found[0].name == "n" && found[0].notes == "noun"
+    }
+}
+
+test "dictionary ordering, metadata updates and built-in flag round-trip" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let first = db.insert_dictionary("First", 5i32)?
+        let second = db.insert_dictionary("Second", 1i32)?
+        let all = db.get_all_dictionaries()?
+        assert all.len() == 2u64 && all[0].name == "Second" && all[1].name == "First"
+        db.update_dictionary_priority(first, 0i32)?
+        db.update_dictionary_name(first, "Renamed")?
+        let all2 = db.all_dictionaries()?
+        assert all2[0].name == "Renamed" && all2[1].id == second
+        let built = db.insert_dictionary_with("Bundled", 9i32, true, .Some("pitch"))?
+        assert db.has_built_in()?
+        db.set_dictionary_built_in(built, false)?
+        assert !db.has_built_in()?
+        let metas = db.get_all_dictionaries()?
+        let with_cat: bool = false
+        for m in metas {
+            if m.id == built { assert m.catalog_id == .Some("pitch") }
+            if m.id == second { with_cat = true }
+        }
+        assert with_cat
+        let maxp = db.get_max_priority()?
+        assert maxp == .Some(9i32)
+    }
+}
+
+test "dictionary names map ids to titles" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let id = db.insert_dictionary("Jitendex.org", 0i32)?
+        let names = db.dictionary_names()?
+        assert names.lookup(id) == .Some("Jitendex.org")
+    }
+}
+
+test "deleting a dictionary removes entries tags glosses and FTS rows" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("Ask", 0i32)?
+        db.insert_entries_with_gloss([dt_entry("食", "しょく", "[\"eat\"]", did)], true)?
+        db.insert_tags([dt_tag("v1", "pos", 1i32, "", did)])?
+        assert db.get_entry_count()? == 1i64
+        assert db.get_tags_for_dictionary(did)?.len() == 1u64
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() == 1u64
+        db.delete_dictionary(did)?
+        assert db.get_entry_count()? == 0i64
+        assert db.get_all_dictionaries()?.len() == 0u64
+        assert db.get_tags_for_dictionary(did)?.len() == 0u64
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() == 0u64
+    }
+}
+
+test "delete by name replaces and cleans everything" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("Ask", 0i32)?
+        db.insert_entries_with_gloss([dt_entry("食", "しょく", "[\"eat\"]", did)], true)?
+        db.delete_dictionary_by_name("Ask")?
+        assert db.get_entry_count()? == 0i64
+        assert db.get_all_dictionaries()?.len() == 0u64
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() == 0u64
+    }
+}
+
+test "old schema with wrong user_version resets to the fresh schema" {
+    provide { std.sys.MemFs } {
+        let old = bsqlite.Database.open_rw("/old.db")?
+        let setup: std.Result<(), bsqlite.Error> = try {
+            let _ = old.exec(
+                "CREATE TABLE dictionary_meta (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     name TEXT NOT NULL,
+                     priority INTEGER NOT NULL DEFAULT 0,
+                     enabled INTEGER NOT NULL DEFAULT 1
+                 );
+                 CREATE TABLE dictionary (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     kanji TEXT NOT NULL,
+                     reading TEXT NOT NULL,
+                     definitions TEXT NOT NULL DEFAULT '',
+                     rules TEXT NOT NULL DEFAULT '',
+                     popularity INTEGER NOT NULL DEFAULT 0,
+                     dictionary_id INTEGER NOT NULL
+                 );
+                 INSERT INTO dictionary_meta (name, priority) VALUES ('KANJIDIC [old]', 0);
+                 INSERT INTO dictionary (kanji, reading, dictionary_id) VALUES ('食', 'しょく', 1);"
+            )?
+            ()
+        }
+        match setup {
+            .Ok(_) => bsqlite.Database.close(move old),
+            .Err(e) => {
+                bsqlite.Database.close(move old)
+                fail e
+            }
+        }
+        let db = DictionaryDatabase.open("/old.db")?
+        defer DictionaryDatabase.close(move db)
+        assert db.get_all_dictionaries()?.len() == 0u64
+        assert db.get_entry_count()? == 0i64
+        let did = db.insert_dictionary_with("Ask", 0i32, false, .Some("ask"))?
+        db.insert_entries_with_gloss([dt_entry("食", "しょく", "[\"eat\"]", did)], true)?
+        assert db.find_by_definition_fts("eat*", 10u64)?.len() == 1u64
+        assert db.insert_bookmark("食", "しょく", "Ask", "eat", 1i64)?
+    }
+}
+
+test "schema version mismatch resets a current versioned database" {
+    provide { std.sys.MemFs } {
+        {
+            let db = DictionaryDatabase.open("/future.db")?
+            let seeded: std.Result<i64, bsqlite.Error> = try {
+                db.insert_dictionary("Keep?", 0i32)?
+            }
+            match seeded {
+                .Ok(_) => DictionaryDatabase.close(move db),
+                .Err(e) => {
+                    DictionaryDatabase.close(move db)
+                    fail e
+                }
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw("/future.db")?
+            let bumped: std.Result<(), bsqlite.Error> = try {
+                let _ = raw.exec("PRAGMA user_version = 2")?
+                ()
+            }
+            match bumped {
+                .Ok(_) => bsqlite.Database.close(move raw),
+                .Err(e) => {
+                    bsqlite.Database.close(move raw)
+                    fail e
+                }
+            }
+        }
+        let db = DictionaryDatabase.open("/future.db")?
+        defer DictionaryDatabase.close(move db)
+        assert db.get_all_dictionaries()?.len() == 0u64
+    }
+}

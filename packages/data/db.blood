@@ -1,0 +1,790 @@
+/// SQLite dictionary database ported from `jpdict-core/src/data/db.rs`.
+namespace jp.data
+
+/// Current schema version stored in `PRAGMA user_version`.
+pub const SCHEMA_VERSION: i64 = 1
+
+/// The full fresh schema (tables, indexes, gloss FTS triggers, bookmark key).
+priv const SCHEMA_SQL: str = "
+CREATE TABLE dictionary_meta (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    built_in INTEGER NOT NULL DEFAULT 0,
+    catalog_id TEXT,
+    gloss_indexed INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE dictionary (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kanji TEXT NOT NULL,
+    reading TEXT NOT NULL,
+    definitions TEXT NOT NULL DEFAULT '',
+    rules TEXT NOT NULL DEFAULT '',
+    popularity INTEGER NOT NULL DEFAULT 0,
+    dictionary_id INTEGER NOT NULL,
+    onyomi TEXT,
+    kunyomi TEXT,
+    jlpt TEXT,
+    FOREIGN KEY (dictionary_id) REFERENCES dictionary_meta(id)
+);
+
+CREATE INDEX idx_dictionary_kanji ON dictionary(kanji);
+CREATE INDEX idx_dictionary_reading ON dictionary(reading);
+CREATE INDEX idx_dictionary_dict_id ON dictionary(dictionary_id);
+
+CREATE TABLE dictionary_tag (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    order_val INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    popularity INTEGER NOT NULL DEFAULT 0,
+    dictionary_id INTEGER NOT NULL,
+    FOREIGN KEY (dictionary_id) REFERENCES dictionary_meta(id)
+);
+
+CREATE INDEX idx_tag_name ON dictionary_tag(name);
+CREATE INDEX idx_tag_dict_id ON dictionary_tag(dictionary_id);
+
+CREATE TABLE dictionary_gloss (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL,
+    dictionary_id INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
+
+CREATE INDEX idx_gloss_entry_id ON dictionary_gloss(entry_id);
+CREATE INDEX idx_gloss_dictionary_id ON dictionary_gloss(dictionary_id);
+
+CREATE VIRTUAL TABLE dictionary_gloss_fts USING fts5(
+    text,
+    content='dictionary_gloss',
+    content_rowid='id',
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER dictionary_gloss_ai AFTER INSERT ON dictionary_gloss BEGIN
+    INSERT INTO dictionary_gloss_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER dictionary_gloss_ad AFTER DELETE ON dictionary_gloss BEGIN
+    INSERT INTO dictionary_gloss_fts(dictionary_gloss_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER dictionary_gloss_au AFTER UPDATE ON dictionary_gloss BEGIN
+    INSERT INTO dictionary_gloss_fts(dictionary_gloss_fts, rowid, text)
+    VALUES ('delete', old.id, old.text);
+    INSERT INTO dictionary_gloss_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TABLE bookmark (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kanji TEXT NOT NULL,
+    reading TEXT NOT NULL,
+    dictionary_name TEXT NOT NULL,
+    definitions_text TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX idx_bookmark_key ON bookmark(kanji, reading, dictionary_name);
+"
+
+pub linear struct DictionaryDatabase {
+    priv inner: bsqlite.Database
+}
+
+priv fn db_opt_text(v: Option<str>) -> bsqlite.OwnedVal {
+    match v {
+        .Some(s) => bsqlite.OwnedVal.text(s),
+        .None => bsqlite.OwnedVal.Null,
+    }
+}
+
+priv fn db_col_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_i64() ?? 0i64,
+        .None => 0i64,
+    }
+}
+
+priv fn db_col_text(rs: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn db_col_opt_text(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rs.cell(row, col) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn db_col_bool(rs: bsqlite.RowSet, row: u64, col: u64) -> bool {
+    db_col_i64(rs, row, col) != 0i64
+}
+
+priv fn db_entry_at(rs: bsqlite.RowSet, row: u64) -> jp.core.DictionaryEntry {
+    jp.core.DictionaryEntry {
+        id: db_col_i64(rs, row, 0u64),
+        kanji: db_col_text(rs, row, 1u64),
+        reading: db_col_text(rs, row, 2u64),
+        definitions: db_col_text(rs, row, 3u64),
+        rules: db_col_text(rs, row, 4u64),
+        popularity: db_col_i64(rs, row, 5u64).to_i32(),
+        dictionary_id: db_col_i64(rs, row, 6u64),
+        onyomi: db_col_opt_text(rs, row, 7u64),
+        kunyomi: db_col_opt_text(rs, row, 8u64),
+        jlpt: db_col_opt_text(rs, row, 9u64),
+    }
+}
+
+priv fn db_meta_at(rs: bsqlite.RowSet, row: u64) -> jp.core.DictionaryMeta {
+    jp.core.DictionaryMeta {
+        id: db_col_i64(rs, row, 0u64),
+        name: db_col_text(rs, row, 1u64),
+        priority: db_col_i64(rs, row, 2u64).to_i32(),
+        enabled: db_col_bool(rs, row, 3u64),
+        built_in: db_col_bool(rs, row, 4u64),
+        catalog_id: db_col_opt_text(rs, row, 5u64),
+        gloss_indexed: db_col_bool(rs, row, 6u64),
+    }
+}
+
+priv fn db_tag_at(rs: bsqlite.RowSet, row: u64) -> jp.core.DictionaryTag {
+    jp.core.DictionaryTag {
+        id: db_col_i64(rs, row, 0u64),
+        name: db_col_text(rs, row, 1u64),
+        category: db_col_text(rs, row, 2u64),
+        order: db_col_i64(rs, row, 3u64).to_i32(),
+        notes: db_col_text(rs, row, 4u64),
+        popularity: db_col_i64(rs, row, 5u64).to_i32(),
+        dictionary_id: db_col_i64(rs, row, 6u64),
+    }
+}
+
+priv fn db_bookmark_at(rs: bsqlite.RowSet, row: u64) -> Bookmark {
+    Bookmark {
+        id: db_col_i64(rs, row, 0u64),
+        kanji: db_col_text(rs, row, 1u64),
+        reading: db_col_text(rs, row, 2u64),
+        dictionary_name: db_col_text(rs, row, 3u64),
+        definitions_text: db_col_text(rs, row, 4u64),
+        created_at: db_col_i64(rs, row, 5u64),
+    }
+}
+
+priv fn db_entries_from(rs: bsqlite.RowSet) -> Vec<jp.core.DictionaryEntry> {
+    let out: Vec<jp.core.DictionaryEntry> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(db_entry_at(rs, i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn DictionaryDatabase.open(path: str) -> DictionaryDatabase needs { std.sys.Fs } fails { bsqlite.Error } {
+    let inner = bsqlite.Database.open_rw(path)?
+    let db = DictionaryDatabase { inner }
+    errdefer DictionaryDatabase.close(move db)
+    db.init_schema()?
+    db
+}
+
+pub fn DictionaryDatabase.open_in_memory() -> DictionaryDatabase needs { std.sys.Fs } fails { bsqlite.Error } {
+    let inner = bsqlite.Database.open_memory_rw()?
+    let db = DictionaryDatabase { inner }
+    errdefer DictionaryDatabase.close(move db)
+    db.init_schema()?
+    db
+}
+
+pub fn DictionaryDatabase.close(move db: DictionaryDatabase) needs { std.sys.Fs } {
+    let DictionaryDatabase { inner } = move db
+    bsqlite.Database.close(move inner)
+}
+
+pub fn DictionaryDatabase.init_schema(mut db: DictionaryDatabase) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query("PRAGMA user_version")?
+    let version = db_col_i64(rs, 0u64, 0u64)
+    if version == SCHEMA_VERSION { return }
+    let _ = db.inner.exec(
+        "DROP TRIGGER IF EXISTS dictionary_gloss_ai;
+         DROP TRIGGER IF EXISTS dictionary_gloss_ad;
+         DROP TRIGGER IF EXISTS dictionary_gloss_au;
+         DROP TABLE IF EXISTS dictionary_gloss_fts;
+         DROP TABLE IF EXISTS dictionary_gloss;
+         DROP TABLE IF EXISTS bookmark;
+         DROP TABLE IF EXISTS dictionary_tag;
+         DROP TABLE IF EXISTS dictionary;
+         DROP TABLE IF EXISTS dictionary_meta;"
+    )?
+    let _ = db.inner.exec(SCHEMA_SQL)?
+    let _ = db.inner.exec("PRAGMA user_version = 1")?
+}
+
+pub fn DictionaryDatabase.delete_dictionary(mut db: DictionaryDatabase, dictionary_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.transaction(|mut tx: bsqlite.Database| -> () {
+        let _ = tx.exec_params(
+            "DELETE FROM dictionary_gloss WHERE dictionary_id = ?1",
+            [bsqlite.OwnedVal.Int(dictionary_id)],
+        )?
+        let _ = tx.exec_params(
+            "DELETE FROM dictionary WHERE dictionary_id = ?1",
+            [bsqlite.OwnedVal.Int(dictionary_id)],
+        )?
+        let _ = tx.exec_params(
+            "DELETE FROM dictionary_tag WHERE dictionary_id = ?1",
+            [bsqlite.OwnedVal.Int(dictionary_id)],
+        )?
+        let _ = tx.exec_params(
+            "DELETE FROM dictionary_meta WHERE id = ?1",
+            [bsqlite.OwnedVal.Int(dictionary_id)],
+        )?
+        ()
+    })?
+}
+
+pub fn DictionaryDatabase.insert_dictionary(
+    mut db: DictionaryDatabase,
+    name: str,
+    priority: i32,
+) -> i64  needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.insert_dictionary_with(name, priority, false, .None)?
+}
+
+pub fn DictionaryDatabase.insert_dictionary_with(
+    mut db: DictionaryDatabase,
+    name: str,
+    priority: i32,
+    built_in: bool,
+    catalog_id: Option<str>,
+) -> i64  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "INSERT INTO dictionary_meta (name, priority, built_in, catalog_id) VALUES (?1, ?2, ?3, ?4)",
+        [
+            bsqlite.OwnedVal.text(name),
+            bsqlite.OwnedVal.Int(priority.to_i64()),
+            bsqlite.OwnedVal.bool(built_in),
+            db_opt_text(catalog_id),
+        ],
+    )?
+    db.inner.last_insert_rowid()
+}
+
+pub fn DictionaryDatabase.get_all_dictionaries(mut db: DictionaryDatabase) -> Vec<jp.core.DictionaryMeta>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query(
+        "SELECT id, name, priority, enabled, built_in, catalog_id, gloss_indexed
+         FROM dictionary_meta ORDER BY priority ASC, id ASC"
+    )?
+    let out: Vec<jp.core.DictionaryMeta> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(db_meta_at(rs, i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn DictionaryDatabase.all_dictionaries(mut db: DictionaryDatabase) -> Vec<jp.core.DictionaryMeta>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.get_all_dictionaries()?
+}
+
+pub fn DictionaryDatabase.find_dictionary_by_name(
+    mut db: DictionaryDatabase,
+    name: str,
+) -> Option<jp.core.DictionaryMeta>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query_params(
+        "SELECT id, name, priority, enabled, built_in, catalog_id, gloss_indexed
+         FROM dictionary_meta WHERE name = ?1 LIMIT 1",
+        [bsqlite.OwnedVal.text(name)],
+    )?
+    if rs.len() == 0u64 { .None } else { .Some(db_meta_at(rs, 0u64)) }
+}
+
+pub fn DictionaryDatabase.delete_dictionary_by_name(
+    mut db: DictionaryDatabase,
+    name: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query_params(
+        "SELECT id FROM dictionary_meta WHERE name = ?1",
+        [bsqlite.OwnedVal.text(name)],
+    )?
+    let ids: Vec<i64> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        ids.push(db_col_i64(rs, i, 0u64))
+        i += 1u64
+    }
+    for id in ids {
+        db.delete_dictionary(id)?
+    }
+}
+
+pub fn DictionaryDatabase.update_dictionary_name(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+    name: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "UPDATE dictionary_meta SET name = ?1 WHERE id = ?2",
+        [bsqlite.OwnedVal.text(name), bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+}
+
+pub fn DictionaryDatabase.update_dictionary_priority(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+    priority: i32,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "UPDATE dictionary_meta SET priority = ?1 WHERE id = ?2",
+        [bsqlite.OwnedVal.Int(priority.to_i64()), bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+}
+
+pub fn DictionaryDatabase.set_dictionary_enabled(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+    enabled: bool,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "UPDATE dictionary_meta SET enabled = ?1 WHERE id = ?2",
+        [bsqlite.OwnedVal.bool(enabled), bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+}
+
+pub fn DictionaryDatabase.set_dictionary_built_in(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+    built_in: bool,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "UPDATE dictionary_meta SET built_in = ?1 WHERE id = ?2",
+        [bsqlite.OwnedVal.bool(built_in), bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+}
+
+pub fn DictionaryDatabase.set_dictionary_gloss_indexed(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+    indexed: bool,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "UPDATE dictionary_meta SET gloss_indexed = ?1 WHERE id = ?2",
+        [bsqlite.OwnedVal.bool(indexed), bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+}
+
+pub fn DictionaryDatabase.has_built_in(mut db: DictionaryDatabase) -> bool  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query("SELECT 1 FROM dictionary_meta WHERE built_in = 1 LIMIT 1")?
+    rs.len() > 0u64
+}
+
+pub fn DictionaryDatabase.get_max_priority(mut db: DictionaryDatabase) -> Option<i32>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query("SELECT MAX(priority) FROM dictionary_meta")?
+    if rs.len() == 0u64 { return .None }
+    match rs.cell(0u64, 0u64) {
+        .Some(v) => match v.as_i64() {
+            .Some(n) => .Some(n.to_i32()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn DictionaryDatabase.dictionary_names(mut db: DictionaryDatabase) -> std.Map<i64, str>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query("SELECT id, name FROM dictionary_meta")?
+    let names: std.Map<i64, str> = std.Map.new<i64, str>()
+    let i: u64 = 0u64
+    while i < rs.len() {
+        names.insert(db_col_i64(rs, i, 0u64), db_col_text(rs, i, 1u64))
+        i += 1u64
+    }
+    names
+}
+
+pub fn DictionaryDatabase.insert_entries(
+    mut db: DictionaryDatabase,
+    entries: [jp.core.DictionaryEntry],
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.insert_entries_with_gloss(entries, false)?
+}
+
+pub fn DictionaryDatabase.insert_entries_with_gloss(
+    mut db: DictionaryDatabase,
+    entries: [jp.core.DictionaryEntry],
+    index_gloss: bool,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.transaction(|mut tx: bsqlite.Database| -> () {
+        for entry in entries {
+            let _ = tx.exec_params(
+                "INSERT OR REPLACE INTO dictionary
+                 (kanji, reading, definitions, rules, popularity, dictionary_id, onyomi, kunyomi, jlpt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                [
+                    bsqlite.OwnedVal.text(entry.kanji),
+                    bsqlite.OwnedVal.text(entry.reading),
+                    bsqlite.OwnedVal.text(entry.definitions),
+                    bsqlite.OwnedVal.text(entry.rules),
+                    bsqlite.OwnedVal.Int(entry.popularity.to_i64()),
+                    bsqlite.OwnedVal.Int(entry.dictionary_id),
+                    db_opt_text(match entry.onyomi { .Some(v) => .Some(v.clone()), .None => .None }),
+                    db_opt_text(match entry.kunyomi { .Some(v) => .Some(v.clone()), .None => .None }),
+                    db_opt_text(match entry.jlpt { .Some(v) => .Some(v.clone()), .None => .None }),
+                ],
+            )?
+            if index_gloss {
+                let entry_id = tx.last_insert_rowid()
+                let text = jp.core.plain_text(entry.definitions)
+                let _ = tx.exec_params(
+                    "INSERT INTO dictionary_gloss (entry_id, dictionary_id, text) VALUES (?1, ?2, ?3)",
+                    [
+                        bsqlite.OwnedVal.Int(entry_id),
+                        bsqlite.OwnedVal.Int(entry.dictionary_id),
+                        bsqlite.OwnedVal.text(text),
+                    ],
+                )?
+            }
+        }
+        ()
+    })?
+}
+
+pub fn DictionaryDatabase.find_by_texts(
+    mut db: DictionaryDatabase,
+    texts: [str],
+) -> Vec<jp.core.DictionaryEntry>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    if texts.len == 0u64 { return [] }
+    let placeholders = ""
+    let i: u64 = 0u64
+    while i < texts.len {
+        if i > 0u64 { placeholders.push(",") }
+        placeholders.push("?")
+        i += 1u64
+    }
+    let sql = "SELECT d.id, d.kanji, d.reading, d.definitions, d.rules, d.popularity,
+                    d.dictionary_id, d.onyomi, d.kunyomi, d.jlpt
+             FROM dictionary d
+             JOIN dictionary_meta m ON d.dictionary_id = m.id
+             WHERE m.enabled = 1
+               AND (d.kanji IN (${placeholders}) OR d.reading IN (${placeholders}))
+             ORDER BY m.priority ASC, d.popularity DESC"
+    let params: Vec<bsqlite.OwnedVal> = []
+    let j: u64 = 0u64
+    while j < texts.len {
+        params.push(bsqlite.OwnedVal.text(texts[j]))
+        j += 1u64
+    }
+    let k: u64 = 0u64
+    while k < texts.len {
+        params.push(bsqlite.OwnedVal.text(texts[k]))
+        k += 1u64
+    }
+    let rs = db.inner.query_params(sql, params.view_of())?
+    db_entries_from(rs)
+}
+
+pub fn DictionaryDatabase.get_entry_count(mut db: DictionaryDatabase) -> i64  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query("SELECT COUNT(*) FROM dictionary")?
+    db_col_i64(rs, 0u64, 0u64)
+}
+
+pub fn DictionaryDatabase.insert_tags(
+    mut db: DictionaryDatabase,
+    tags: [jp.core.DictionaryTag],
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.transaction(|mut tx: bsqlite.Database| -> () {
+        for tag in tags {
+            let _ = tx.exec_params(
+                "INSERT OR REPLACE INTO dictionary_tag
+                 (name, category, order_val, notes, popularity, dictionary_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                [
+                    bsqlite.OwnedVal.text(tag.name),
+                    bsqlite.OwnedVal.text(tag.category),
+                    bsqlite.OwnedVal.Int(tag.order.to_i64()),
+                    bsqlite.OwnedVal.text(tag.notes),
+                    bsqlite.OwnedVal.Int(tag.popularity.to_i64()),
+                    bsqlite.OwnedVal.Int(tag.dictionary_id),
+                ],
+            )?
+        }
+        ()
+    })?
+}
+
+pub fn DictionaryDatabase.get_tags_for_dictionary(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+) -> Vec<jp.core.DictionaryTag>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query_params(
+        "SELECT id, name, category, order_val, notes, popularity, dictionary_id
+         FROM dictionary_tag WHERE dictionary_id = ?1 ORDER BY id ASC",
+        [bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+    let out: Vec<jp.core.DictionaryTag> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(db_tag_at(rs, i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn DictionaryDatabase.insert_glosses(
+    mut db: DictionaryDatabase,
+    rows: [(i64, i64, str)],
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.transaction(|mut tx: bsqlite.Database| -> () {
+        for row in rows {
+            let (entry_id, dictionary_id, text) = row
+            let _ = tx.exec_params(
+                "INSERT INTO dictionary_gloss (entry_id, dictionary_id, text) VALUES (?1, ?2, ?3)",
+                [
+                    bsqlite.OwnedVal.Int(entry_id),
+                    bsqlite.OwnedVal.Int(dictionary_id),
+                    bsqlite.OwnedVal.text(text),
+                ],
+            )?
+        }
+        ()
+    })?
+}
+
+pub fn DictionaryDatabase.delete_glosses_for_dictionary(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.inner.exec_params(
+        "DELETE FROM dictionary_gloss WHERE dictionary_id = ?1",
+        [bsqlite.OwnedVal.Int(dictionary_id)],
+    )?
+}
+
+pub fn DictionaryDatabase.gloss_source_rows(
+    mut db: DictionaryDatabase,
+    dictionary_id: i64,
+    limit: i64,
+    offset: i64,
+) -> Vec<(i64, str)>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query_params(
+        "SELECT id, definitions FROM dictionary
+         WHERE dictionary_id = ?1
+         ORDER BY id
+         LIMIT ?2 OFFSET ?3",
+        [
+            bsqlite.OwnedVal.Int(dictionary_id),
+            bsqlite.OwnedVal.Int(limit),
+            bsqlite.OwnedVal.Int(offset),
+        ],
+    )?
+    let out: Vec<(i64, str)> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push((db_col_i64(rs, i, 0u64), db_col_text(rs, i, 1u64)))
+        i += 1u64
+    }
+    out
+}
+
+pub fn DictionaryDatabase.dictionaries_pending_gloss_index(
+    mut db: DictionaryDatabase,
+) -> Vec<jp.core.DictionaryMeta>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query(
+        "SELECT id, name, priority, enabled, built_in, catalog_id, gloss_indexed
+         FROM dictionary_meta
+         WHERE gloss_indexed = 0 AND built_in = 0
+         ORDER BY priority ASC, id ASC"
+    )?
+    let out: Vec<jp.core.DictionaryMeta> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(db_meta_at(rs, i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn DictionaryDatabase.gloss_index_pending(mut db: DictionaryDatabase) -> bool  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query(
+        "SELECT 1 FROM dictionary_meta WHERE gloss_indexed = 0 AND built_in = 0 LIMIT 1"
+    )?
+    rs.len() > 0u64
+}
+
+pub fn DictionaryDatabase.rebuild_gloss_index(mut db: DictionaryDatabase) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // bsqlite's FTS5 intentionally refuses the stock `VALUES('rebuild')`
+    // command; rebuild behaviourally by replaying the content rows through the
+    // same AI/AD triggers that keep the external-content index current.
+    let rs = db.inner.query(
+        "SELECT entry_id, dictionary_id, text FROM dictionary_gloss ORDER BY id"
+    )?
+    let rows: Vec<(i64, i64, str)> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        rows.push((
+            db_col_i64(rs, i, 0u64),
+            db_col_i64(rs, i, 1u64),
+            db_col_text(rs, i, 2u64),
+        ))
+        i += 1u64
+    }
+    let _ = db.inner.transaction(|mut tx: bsqlite.Database| -> () {
+        let _ = tx.exec("DELETE FROM dictionary_gloss")?
+        for row in rows {
+            let _ = tx.exec_params(
+                "INSERT INTO dictionary_gloss (entry_id, dictionary_id, text) VALUES (?1, ?2, ?3)",
+                [
+                    bsqlite.OwnedVal.Int(row.0),
+                    bsqlite.OwnedVal.Int(row.1),
+                    bsqlite.OwnedVal.text(row.2),
+                ],
+            )?
+        }
+        ()
+    })?
+}
+
+pub fn DictionaryDatabase.find_by_definition_scan(
+    mut db: DictionaryDatabase,
+    query: str,
+    limit: u64,
+) -> Vec<jp.core.DictionaryEntry>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let needle = std.text.lower(query)
+    let rs = db.inner.query_params(
+        "SELECT d.id, d.kanji, d.reading, d.definitions, d.rules, d.popularity,
+                d.dictionary_id, d.onyomi, d.kunyomi, d.jlpt
+         FROM dictionary d
+         JOIN dictionary_meta m ON d.dictionary_id = m.id
+         WHERE m.enabled = 1
+           AND instr(lower(d.definitions), ?1) > 0
+         ORDER BY
+           CASE WHEN instr(lower(d.definitions), '\"' || ?1 || '\"') > 0 THEN 0 ELSE 1 END,
+           instr(lower(d.definitions), ?1) ASC,
+           m.priority ASC,
+           d.popularity DESC
+         LIMIT ?2",
+        [bsqlite.OwnedVal.text(needle), bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    db_entries_from(rs)
+}
+
+pub fn DictionaryDatabase.find_by_definition_excluding_keys(
+    mut db: DictionaryDatabase,
+    query: str,
+    limit: u64,
+) -> Vec<jp.core.DictionaryEntry>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let needle = std.text.lower(query)
+    let rs = db.inner.query_params(
+        "SELECT d.id, d.kanji, d.reading, d.definitions, d.rules, d.popularity,
+                d.dictionary_id, d.onyomi, d.kunyomi, d.jlpt
+         FROM dictionary d
+         JOIN dictionary_meta m ON d.dictionary_id = m.id
+         WHERE m.enabled = 1
+           AND instr(
+               lower(replace(d.definitions, '\"' || ?1 || '\":', '')),
+               ?1
+           ) > 0
+         ORDER BY
+           CASE WHEN instr(lower(d.definitions), '\"' || ?1 || '\"') > 0 THEN 0 ELSE 1 END,
+           instr(lower(d.definitions), ?1) ASC,
+           m.priority ASC,
+           d.popularity DESC
+         LIMIT ?2",
+        [bsqlite.OwnedVal.text(needle), bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    db_entries_from(rs)
+}
+
+pub fn DictionaryDatabase.find_by_definition_fts(
+    mut db: DictionaryDatabase,
+    fts_query: str,
+    limit: u64,
+) -> Vec<jp.core.DictionaryEntry>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query_params(
+        "SELECT DISTINCT d.id, d.kanji, d.reading, d.definitions, d.rules, d.popularity,
+                d.dictionary_id, d.onyomi, d.kunyomi, d.jlpt
+         FROM dictionary d
+         JOIN dictionary_meta m ON d.dictionary_id = m.id
+         JOIN dictionary_gloss g ON g.entry_id = d.id
+         JOIN dictionary_gloss_fts f ON f.rowid = g.id
+         WHERE f.text MATCH ?1
+           AND m.enabled = 1
+         ORDER BY m.priority ASC, d.popularity DESC
+         LIMIT ?2",
+        [bsqlite.OwnedVal.text(fts_query), bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    db_entries_from(rs)
+}
+
+pub fn DictionaryDatabase.insert_bookmark(
+    mut db: DictionaryDatabase,
+    kanji: str,
+    reading: str,
+    dictionary_name: str,
+    definitions_text: str,
+    created_at: i64,
+) -> bool  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let changed = db.inner.exec_params(
+        "INSERT OR IGNORE INTO bookmark
+         (kanji, reading, dictionary_name, definitions_text, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        [
+            bsqlite.OwnedVal.text(kanji),
+            bsqlite.OwnedVal.text(reading),
+            bsqlite.OwnedVal.text(dictionary_name),
+            bsqlite.OwnedVal.text(definitions_text),
+            bsqlite.OwnedVal.Int(created_at),
+        ],
+    )?
+    changed > 0i64
+}
+
+pub fn DictionaryDatabase.delete_bookmark(
+    mut db: DictionaryDatabase,
+    key: jp.core.BookmarkKey,
+) -> bool  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let changed = db.inner.exec_params(
+        "DELETE FROM bookmark WHERE kanji = ?1 AND reading = ?2 AND dictionary_name = ?3",
+        [
+            bsqlite.OwnedVal.text(key.kanji),
+            bsqlite.OwnedVal.text(key.reading),
+            bsqlite.OwnedVal.text(key.dictionary_name),
+        ],
+    )?
+    changed > 0i64
+}
+
+pub fn DictionaryDatabase.is_bookmarked(
+    mut db: DictionaryDatabase,
+    key: jp.core.BookmarkKey,
+) -> bool  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query_params(
+        "SELECT 1 FROM bookmark
+         WHERE kanji = ?1 AND reading = ?2 AND dictionary_name = ?3 LIMIT 1",
+        [
+            bsqlite.OwnedVal.text(key.kanji),
+            bsqlite.OwnedVal.text(key.reading),
+            bsqlite.OwnedVal.text(key.dictionary_name),
+        ],
+    )?
+    rs.len() > 0u64
+}
+
+pub fn DictionaryDatabase.get_all_bookmarks(mut db: DictionaryDatabase) -> Vec<Bookmark>  needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.inner.query(
+        "SELECT id, kanji, reading, dictionary_name, definitions_text, created_at
+         FROM bookmark ORDER BY id ASC"
+    )?
+    let out: Vec<Bookmark> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        out.push(db_bookmark_at(rs, i))
+        i += 1u64
+    }
+    out
+}

@@ -1,0 +1,131 @@
+/// Catalog parsing, validation and installed-matching tests ported from
+/// `jpdict-core/src/data/catalog.rs`.
+namespace jp.data
+
+priv const CT_VALID_SHA: str = "0000000000000000000000000000000000000000000000000000000000000000"
+
+priv fn ct_row(id: str, title: str, url: str, sha256: str, bytes: u64) -> str {
+    "{\"id\":\"${id}\",\"name\":\"${title}\",\"description\":\"d\",\"license\":\"l\",\"source\":\"s\",\"title\":\"${title}\",\"bytes\":${bytes},\"sha256\":\"${sha256}\",\"url\":\"${url}\",\"recommended\":true}"
+}
+
+priv fn ct_rejects(json: str) -> bool {
+    try {
+        let _ = parse_catalog(json)?
+        false
+    } catch {
+        CatalogError { .. } => true,
+    }
+}
+
+priv fn ct_meta(name: str, move catalog_id: Option<str>) -> jp.core.DictionaryMeta {
+    jp.core.DictionaryMeta {
+        id: 1i64,
+        name: name.clone(),
+        priority: 0i32,
+        enabled: true,
+        built_in: false,
+        catalog_id,
+        gloss_indexed: false,
+    }
+}
+
+test "embedded catalog pins four canonical dictionaries" {
+    provide { std.sys.SystemFs } {
+        let entries = catalog_entries()?
+        assert entries.len() == 4u64
+        assert entries[0].id == "jitendex"
+        assert entries[1].id == "kanjidic-english"
+        assert entries[2].id == "jmdict-english"
+        assert entries[3].id == "jmdict-english-with-examples"
+        let recommended: Vec<str> = []
+        for e in entries {
+            if e.recommended { recommended.push(e.id.clone()) }
+            assert e.title.len > 0u64
+            assert e.url.starts_with("https://")
+            assert !e.url.contains("/releases/latest/")
+            assert e.bytes > 0u64
+            assert cat_check_sha(e.sha256)
+        }
+        assert recommended == ["jitendex", "kanjidic-english"]
+    }
+}
+
+priv fn cat_check_sha(v: str) -> bool {
+    if v.len != 64u64 { return false }
+    let i: u64 = 0u64
+    while i < v.len {
+        let b = v.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+        i += 1u64
+    }
+    true
+}
+
+test "strict parser rejects invalid catalog documents" {
+    let valid = ct_row("x", "X", "https://example.com/a.zip", CT_VALID_SHA, 10u64)
+    let ok = parse_catalog("{\"schema\":1,\"entries\":[${valid}]}")?
+    assert ok.len() == 1u64
+    let cases: [str; 7] = [
+        "{\"schema\":2,\"entries\":[]}",
+        "{\"entries\":[${valid}]}",
+        "{\"schema\":1,\"entries\":[${ct_row("x", "X", "https://example.com/a.zip", CT_VALID_SHA, 10u64)},${ct_row("x", "X", "https://example.com/a.zip", CT_VALID_SHA, 10u64)}]}",
+        "{\"schema\":1,\"entries\":[${ct_row("x", "X", "https://example.com/a.zip", CT_VALID_SHA, 0u64)}]}",
+        "{\"schema\":1,\"entries\":[${ct_row("x", "X", "https://example.com/a.zip", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 10u64)}]}",
+        "{\"schema\":1,\"entries\":[${ct_row("x", "X", "http://example.com/a.zip", CT_VALID_SHA, 10u64)}]}",
+        "{\"schema\":1,\"entries\":[${ct_row("x", "X", "https://example.com/releases/latest/download/a.zip", CT_VALID_SHA, 10u64)}]}",
+    ]
+    for c in cases { assert ct_rejects(c) }
+    let missing_title = "{\"schema\":1,\"entries\":[{\"id\":\"x\",\"name\":\"X\",\"description\":\"d\",\"license\":\"l\",\"source\":\"s\",\"bytes\":1,\"sha256\":\"${CT_VALID_SHA}\",\"url\":\"https://example.com/a.zip\"}]}"
+    assert ct_rejects(missing_title)
+    let wrong_recommended = "{\"schema\":1,\"entries\":[{\"id\":\"x\",\"name\":\"X\",\"description\":\"d\",\"license\":\"l\",\"source\":\"s\",\"title\":\"X\",\"bytes\":1,\"sha256\":\"${CT_VALID_SHA}\",\"url\":\"https://example.com/a.zip\",\"recommended\":\"yes\"}]}"
+    assert ct_rejects(wrong_recommended)
+}
+
+test "title matching and installed ids follow catalog rules" {
+    provide { std.sys.SystemFs } {
+        assert base_title("  JMdict [2026-09-15]  ") == "JMdict"
+        assert base_title("JMdict Forms") == "JMdict Forms"
+        assert name_matches_family("Jitendex.org [2026-08-11]", "Jitendex.org")
+        assert name_matches_family("Jitendex.org", "Jitendex.org")
+        assert !name_matches_family("Jitendex.org Extra", "Jitendex.org")
+        assert !name_matches_family("Jitendex.org[old]", "Jitendex.org")
+
+        let names: [str; 2] = ["JMdict [2026-09-15]", "KANJIDIC [2026-258]"]
+        let ids: [Option<str>; 2] = [.None, .Some("kanjidic-english")]
+        let resolved = installed_ids(names, ids)?
+        assert resolved == ["jmdict-english", "kanjidic-english"]
+
+        let entries = catalog_entries()?
+        let jmdict = catalog_find(entries.view_of(), "jmdict-english-with-examples")
+        let jitendex = catalog_find(entries.view_of(), "jitendex")
+        let m1: [jp.core.DictionaryMeta; 1] = [ct_meta("Jitendex.org [2026-08-11]", .None)]
+        assert is_installed_with(m1, jitendex, entries.view_of())
+        let m2: [jp.core.DictionaryMeta; 1] = [ct_meta("Jitendex", .Some("jitendex"))]
+        assert is_installed_with(m2, jitendex, entries.view_of())
+        let m3: [jp.core.DictionaryMeta; 1] = [ct_meta("Jitendex Extra", .None)]
+        assert !is_installed_with(m3, jitendex, entries.view_of())
+        let m4: [jp.core.DictionaryMeta; 1] = [ct_meta("JMdict [2026-09-15]", .Some("jmdict-english-with-examples"))]
+        assert is_installed_with(m4, jmdict, entries.view_of())
+        let m5: [jp.core.DictionaryMeta; 1] = [ct_meta("JMdict [2026-09-15]", .None)]
+        assert !is_installed_with(m5, jmdict, entries.view_of())
+        assert is_installed(m4, jmdict)?
+    }
+}
+
+priv fn catalog_find(entries: [CatalogEntry], id: str) -> CatalogEntry {
+    for e in entries {
+        if e.id == id { return e.clone() }
+    }
+    CatalogEntry {
+        id: "",
+        name: "",
+        description: "",
+        url: "",
+        bytes: 0u64,
+        sha256: "",
+        title: "",
+        recommended: false,
+        license: "",
+        source: "",
+    }
+}

@@ -117,18 +117,29 @@ fixture tests using `std.sys.SystemFs`):
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
-- Tests now 132 workspace tests (core 122, data 7, other package skeletons 3).
+- Tests now 176 workspace tests (core 122, data 51, other package skeletons 3).
 
-Data module in `packages/data`:
+Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
-- `models.blood`: `DictionaryEntry`/`DictionaryMeta`/`DictionaryTag` schema
-  models and constructors with JSON round-trip/default coverage.
 - `app_settings.blood`: `OcrTuning`, `GamepadSettings` and `AppSettings`
   defaults, tolerant partial/unknown-key JSON load, unknown-face normalization,
   atomic pretty save/load and corrupt/missing-file fallback tests.
-- `pkg/bsqlite` dependency resolved through pinned Blood package lock.
-- Passing test proves external-content FTS5 `dictionary_gloss_fts` schema,
-  `unicode61`, AI/AD/AU triggers, bound `MATCH` queries and update/delete sync.
+- `bookmarks.blood`: bookmark rows/identity, old/new ordering with id tie-break,
+  RFC 4180 CSV escaping, UTC timestamps/file names, DB insert/toggle/list/export.
+- `gloss.blood`: query normalization/cap, FTS prefix-AND tokenization, accurate
+  definition ranking, prefilter, indexed gloss backfill and DB search with FTS,
+  literal-scan and key-stripping fallbacks.
+- `db.blood`: fresh schema (`user_version=1`, reset on mismatch), dictionary/
+  entry/tag/gloss/FTS/bookmark CRUD and queries over `pkg/bsqlite`.
+- `yomitan_parse.blood`: bank classification/natural numbering, index title,
+  string-or-array flattening, ASCII-space tag split, term/kanji/term-meta/tag
+  bank parsers.
+- `catalog.blood`: strict catalog schema validation, stable title family and
+  installed-id/is-installed resolution over the canonical catalog asset.
+- `importer.blood`: in-memory ZIP archive importer with bank ordering, title
+  replacement, term/kanji/meta/tag parsing, gloss indexing, built-in markers
+  and progress callbacks.
+- `pkg/bsqlite` and `pkg/zip` dependencies resolved through pinned Blood lock.
 
 Next Stage 1 slices: continue pure core port (deinflection, char LM, kanji
 variants/components, romaji, models, lookup/definition formatting, overlay
