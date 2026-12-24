@@ -3,9 +3,10 @@ Package {
     name: "jp.desktop"
     version: "0.1.0"
     entry: "jp.desktop.main"
-    caps: []
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Clock, .Fs, .Stdio]
     deps: [
-        Dep { name: "jp.app" },
+        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "jp.ui" },
         Dep {
             name: "ui"

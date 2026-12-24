@@ -1,0 +1,94 @@
+/// Stage 1 proof that Blood's pure-Blood `pkg/bsqlite` handles the current
+/// gloss schema: external-content FTS5, unicode61, AI/AD/AU triggers and
+/// bound MATCH queries.
+namespace jp.data
+
+test "bsqlite external-content fts5 gloss schema and triggers" {
+    provide { std.sys.MemFs } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+
+        let _ = db.exec(
+            "CREATE TABLE dictionary_gloss (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_id INTEGER NOT NULL,
+                dictionary_id INTEGER NOT NULL,
+                text TEXT NOT NULL
+            );
+            CREATE INDEX idx_gloss_entry_id ON dictionary_gloss(entry_id);
+            CREATE INDEX idx_gloss_dictionary_id ON dictionary_gloss(dictionary_id);
+            CREATE VIRTUAL TABLE dictionary_gloss_fts USING fts5(
+                text,
+                content='dictionary_gloss',
+                content_rowid='id',
+                tokenize='unicode61'
+            );
+            CREATE TRIGGER dictionary_gloss_ai AFTER INSERT ON dictionary_gloss BEGIN
+                INSERT INTO dictionary_gloss_fts(rowid, text) VALUES (new.id, new.text);
+            END;
+            CREATE TRIGGER dictionary_gloss_ad AFTER DELETE ON dictionary_gloss BEGIN
+                INSERT INTO dictionary_gloss_fts(dictionary_gloss_fts, rowid, text)
+                VALUES ('delete', old.id, old.text);
+            END;
+            CREATE TRIGGER dictionary_gloss_au AFTER UPDATE ON dictionary_gloss BEGIN
+                INSERT INTO dictionary_gloss_fts(dictionary_gloss_fts, rowid, text)
+                VALUES ('delete', old.id, old.text);
+                INSERT INTO dictionary_gloss_fts(rowid, text) VALUES (new.id, new.text);
+            END;"
+        )?
+        let _ = db.exec(
+            "INSERT INTO dictionary_gloss(entry_id, dictionary_id, text) VALUES
+                (10, 1, 'a plant that grows'),
+                (11, 1, 'plants in the garden'),
+                (12, 1, 'to eat food');"
+        )?
+
+        let matches = db.query_params(
+            "SELECT g.entry_id FROM dictionary_gloss_fts f
+             JOIN dictionary_gloss g ON g.id = f.rowid
+             WHERE dictionary_gloss_fts MATCH ?1
+             ORDER BY g.entry_id",
+            [bsqlite.OwnedVal.text("plant*")]
+        )?
+        assert matches.len() == 2
+        let e0: Option<i64> = match matches.cell(0, 0) {
+            .Some(v) => v.as_i64(),
+            .None => .None,
+        }
+        let e1: Option<i64> = match matches.cell(1, 0) {
+            .Some(v) => v.as_i64(),
+            .None => .None,
+        }
+        assert e0 == .Some(10) && e1 == .Some(11)
+
+        // UPDATE trigger retracts the old tokens and inserts the new ones.
+        let _ = db.exec("UPDATE dictionary_gloss SET text = 'to eat plants' WHERE entry_id = 12;")?
+        let food = db.query_params(
+            "SELECT g.entry_id FROM dictionary_gloss_fts f
+             JOIN dictionary_gloss g ON g.id = f.rowid
+             WHERE dictionary_gloss_fts MATCH ?1
+             ORDER BY g.entry_id",
+            [bsqlite.OwnedVal.text("food")]
+        )?
+        assert food.len() == 0
+        let plants = db.query_params(
+            "SELECT g.entry_id FROM dictionary_gloss_fts f
+             JOIN dictionary_gloss g ON g.id = f.rowid
+             WHERE dictionary_gloss_fts MATCH ?1
+             ORDER BY g.entry_id",
+            [bsqlite.OwnedVal.text("plant*")]
+        )?
+        assert plants.len() == 3
+
+        // DELETE trigger retracts the token again.
+        let _ = db.exec("DELETE FROM dictionary_gloss WHERE entry_id = 12;")?
+        let after = db.query_params(
+            "SELECT g.entry_id FROM dictionary_gloss_fts f
+             JOIN dictionary_gloss g ON g.id = f.rowid
+             WHERE dictionary_gloss_fts MATCH ?1
+             ORDER BY g.entry_id",
+            [bsqlite.OwnedVal.text("plant*")]
+        )?
+        assert after.len() == 2
+    }
+}

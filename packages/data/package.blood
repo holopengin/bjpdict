@@ -2,8 +2,10 @@
 Package {
     name: "jp.data"
     version: "0.1.0"
-    caps: []
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Clock, .Fs, .Stdio]
     deps: [
-        Dep { name: "jp.core" }
+        Dep { name: "jp.core" },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
     ]
 }

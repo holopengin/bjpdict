@@ -2,11 +2,12 @@
 Package {
     name: "jp.app"
     version: "0.1.0"
-    caps: []
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Clock, .Fs, .Stdio]
     deps: [
         Dep { name: "jp.core" },
         Dep { name: "jp.ocr" },
-        Dep { name: "jp.data" },
+        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "jp.ui" },
     ]
 }

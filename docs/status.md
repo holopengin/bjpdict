@@ -1,0 +1,74 @@
+# Porting status
+
+Updated: 2026-12-24
+
+## Stage 0 — Unified repo, toolchain, CI skeleton: done
+
+- New public repo `holopengin/bjpdict`; decisions in
+  [`docs/adr/0001-decisions.md`](adr/0001-decisions.md).
+- Blood `v0.0.22` pinned in `workspace.blood` + `package.lock`.
+- Workspace packages `jp.core`, `jp.ocr`, `jp.data`, `jp.ui`, `jp.app`,
+  `apps/android` (`jp.android`), `apps/desktop` (`jp.desktop`).
+- Canonical assets/fonts/models/LM/pitch/components/variants moved in;
+  shared C++ OCR/kana cores + ncnn headers and arm64 `libncnn.a` (Git LFS)
+  in `native/`; 48-case conformance corpus + Jitendex fixture in `tests/`.
+- Removed Rust/Rune licence inputs (`texts/rust`, `rune.txt`,
+  `nav-graph-core.txt`, `jna.txt`); AGPL-3.0-only root licence; deterministic
+  `tools/gen_license_index.py` + `licenses/{components,blood,native,maven}.tsv`.
+- `tools/verify_assets.py` checksum/provenance gate; `assets/SHA256SUMS`,
+  `tests/conformance/SHA256SUMS`, `tests/data/SHA256SUMS`.
+- `.github/workflows/ci.yml`: Linux check/test/asset/licence/desktop-build job
+  and Android arm64 cdylib + 16 KB LOAD-alignment job.
+- Verified locally (with the Nix `BLOOD_CC` wrapper documented in
+  [`docs/dev-setup.md`](dev-setup.md)):
+  - `blood check`, `blood test` (workspace tests incl. `ui.FakeShell` test)
+  - `blood build jp.desktop.main` (headless); window host unavailable here
+    until Wayland/XCB/xkbcommon/wgpu-native dev stack is installed
+  - `blood build jp.android.main --emit cdylib --target android-arm64` via NDK
+    28.2.13676358; exports `bjpdict_probe`, all LOAD segments align `0x4000`
+  - asset and licence checks pass.
+
+## Android emulator / NativeBridge evidence (pending runtime proof)
+
+API 35 x86_64 `google_apis` image `build.prop` confirms:
+
+```text
+ro.dalvik.vm.native.bridge=libndk_translation.so
+ro.enable.native.bridge.exec=1
+ro.ndk_translation.version=0.2.3
+ro.system.product.cpu.abilist=x86_64,arm64-v8a
+ro.system.product.cpu.abilist64=x86_64,arm64-v8a
+```
+
+So the image advertises ARM64 translation. Still to do at Stage 6/Device
+spike: start the AVD in this environment (emulator binary currently needs
+libX11 and JDK/avdmanager tools), install a minimal arm64 APK, and prove the
+Blood cdylib loads and renders through the bridge. If that fails, stop and
+reevaluate per ADR 0001.
+
+## Stage 1 — Core/data/dictionary vertical slice: started
+
+Ported to `packages/core` with tests (22 workspace tests passing):
+
+- `geometry.blood`: `BoundingBox`, `RotatedBox`, constants/axes/corners,
+  alignment/inset/contains helpers.
+- `ruby_style.blood`: mini body vs headword ruby treatment.
+- `double_tap.blood`: `ZoomState`, toggle/toggle_to math and clamps.
+- `furigana.blood`: vertical/horizontal ruby rules + page filter.
+- `pitch.blood`: Gson-semantics pitch payload parser/reading via `std.json.Cursor`.
+
+Data probe in `packages/data`:
+
+- `pkg/bsqlite` dependency resolved through pinned Blood package lock.
+- Passing test proves external-content FTS5 `dictionary_gloss_fts` schema,
+  `unicode61`, AI/AD/AU triggers, bound `MATCH` queries and update/delete sync.
+
+Next Stage 1 slices: continue pure core port (deinflection, char LM, kanji
+variants/components, romaji, models, lookup/definition formatting, overlay
+session), then `jp.data` schema/import/catalog/bookmarks/settings and the
+headless conformance runner.
+
+## Stage 2+ — not started
+
+OCR FFI + full conformance suite; shared UI; overlay session/UI; controllers;
+Android host; desktop host; parity/cutover. See `docs/blood-port/`.
