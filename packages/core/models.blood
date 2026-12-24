@@ -1,0 +1,127 @@
+/// Shared dictionary/UI model types ported from `jpdict-core/src/models.rs`.
+namespace jp.core
+
+@derive(Copy, Eq)
+pub enum Gravity {
+    Start
+    End
+    Top
+    Bottom
+}
+
+@derive(Copy, Eq)
+pub enum RecognitionMode {
+    Horizontal
+    Vertical
+    Both
+}
+
+@derive(Copy, Eq)
+pub enum GamepadAction {
+    NavigateLeft
+    NavigateRight
+    NavigateUp
+    NavigateDown
+    Confirm
+    Back
+    ScrollUp
+    ScrollDown
+}
+
+/// A Jitendex/Yomitan example box: JMdict-shaped Japanese/English pair, parts,
+/// or generic structured content.
+pub struct ExampleNode {
+    pub japanese: Option<str>
+    pub english: Option<str>
+    pub content: Vec<DefinitionNode>
+    pub parts: Vec<Vec<DefinitionNode>>
+}
+
+pub enum DefinitionNode {
+    Text(str)
+    Ruby { term: str, reading: str }
+    Tag { text: str }
+    Citation(str)
+    Example(ExampleNode)
+    ListBlock { items: Vec<Vec<DefinitionNode>>, list_type: Option<str> }
+    Table { rows: Vec<Vec<Vec<DefinitionNode>>> }
+    Group { nodes: Vec<DefinitionNode>, is_inline: bool }
+}
+
+pub struct FormattedSense {
+    pub index: u64
+    pub nodes: Vec<DefinitionNode>
+}
+
+pub struct FormattedSenseGroup {
+    pub tags: Vec<str>
+    pub senses: Vec<FormattedSense>
+    pub is_forms: bool
+    pub header: Vec<DefinitionNode>
+    pub trailing: Vec<DefinitionNode>
+}
+
+pub struct FormattedHeadword {
+    pub kanji: str
+    pub onyomi: Option<str>
+    pub kunyomi: Option<str>
+}
+
+pub struct FormattedReadingGroup {
+    pub reading: str
+    pub headwords: Vec<FormattedHeadword>
+    pub sense_groups: Vec<FormattedSenseGroup>
+    pub is_kanji_entry: bool
+    pub pitch_positions: Vec<i32>
+    pub render_senses: bool
+}
+
+/// A deinflection (or redirect) hop shown above the senses.
+pub struct DeinflectionChain {
+    pub surface: str
+    pub steps: Vec<str>
+}
+
+/// Stable identity of a bookmarked headword: `(kanji, reading, dictionary_name)`.
+pub struct BookmarkKey {
+    pub kanji: str
+    pub reading: str
+    pub dictionary_name: str
+}
+
+/// Everything the bookmark toggle needs to save a headword without a second
+/// database read: identity plus snapshotted plain definition text.
+pub struct BookmarkCandidate {
+    pub kanji: str
+    pub reading: str
+    pub dictionary_name: str
+    pub definitions_text: str
+}
+
+pub fn BookmarkCandidate.key(b: BookmarkCandidate) -> BookmarkKey {
+    BookmarkKey {
+        kanji: b.kanji.clone(),
+        reading: b.reading.clone(),
+        dictionary_name: b.dictionary_name.clone(),
+    }
+}
+
+pub struct FormattedEntry {
+    pub term: str
+    pub reading_groups: Vec<FormattedReadingGroup>
+    pub deinflection: Option<DeinflectionChain>
+    pub dictionary_name: Option<str>
+    pub bookmark: Option<BookmarkCandidate>
+    pub bookmark_saved: bool
+}
+
+test "bookmark candidate key carries the natural identity" {
+    let c = BookmarkCandidate {
+        kanji: "食",
+        reading: "た",
+        dictionary_name: "JMdict",
+        definitions_text: "eat",
+    }
+    let k = c.key()
+    assert k.kanji == "食" && k.reading == "た" && k.dictionary_name == "JMdict"
+}

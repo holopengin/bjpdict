@@ -1,0 +1,244 @@
+/// Lookup copy-target rules ported from
+/// `jpdict-core/src/overlay/copy_targets.rs`.
+namespace jp.core
+
+pub const HIGHLIGHT_CLIP_LABEL: str = "lookup-highlight"
+pub const HEADWORD_CLIP_LABEL: str = "lookup-headword"
+pub const CHARACTER_CLIP_LABEL: str = "lookup-character"
+
+pub struct CopyTarget {
+    pub label: str
+    pub clip_label: str
+    pub value: str
+}
+
+priv fn take_chars(text: str, max_len: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0u64
+    for c: u32 in text.chars() {
+        if n >= max_len { break }
+        out.push_scalar(c)
+        n += 1u64
+    }
+    out
+}
+
+pub fn lookup_headword(entries: [FormattedEntry]) -> Option<str> {
+    if entries.len == 0u64 { return .None }
+    .Some(entries[0].term.clone())
+}
+
+pub fn copy_targets(surface_run: str, max_len: u64, entries: [FormattedEntry]) -> Vec<CopyTarget> {
+    let out: Vec<CopyTarget> = []
+    let highlight = take_chars(surface_run, max_len)
+    if highlight.len > 0u64 {
+        out.push(CopyTarget {
+            label: "Copy highlight",
+            clip_label: HIGHLIGHT_CLIP_LABEL,
+            value: highlight.clone(),
+        })
+    }
+    let word = lookup_headword(entries)
+    match word {
+        .Some(w) => {
+            if w.len > 0u64 && w != highlight {
+                out.push(CopyTarget {
+                    label: "Copy word",
+                    clip_label: HEADWORD_CLIP_LABEL,
+                    value: w.clone(),
+                })
+            }
+        }
+        .None => (),
+    }
+    out
+}
+
+pub fn copied_confirmation(value: str) -> str {
+    "$value copied"
+}
+
+pub fn headword_target(entries: [FormattedEntry]) -> Option<CopyTarget> {
+    if entries.len == 0u64 { return .None }
+    headword_target_for_entry(entries[0])
+}
+
+pub fn headword_target_for_entry(entry: FormattedEntry) -> Option<CopyTarget> {
+    if entry.term.len == 0u64 { return .None }
+    .Some(CopyTarget {
+        label: "Copy word",
+        clip_label: HEADWORD_CLIP_LABEL,
+        value: entry.term.clone(),
+    })
+}
+
+priv fn neighbour_menu_with_headword(
+    surface_run: str,
+    max_len: u64,
+    character: str,
+    word: Option<str>,
+) -> Vec<CopyTarget> {
+    let out: Vec<CopyTarget> = []
+    let highlight = take_chars(surface_run, max_len)
+    if highlight.len > 0u64 {
+        out.push(CopyTarget {
+            label: "Copy highlight",
+            clip_label: HIGHLIGHT_CLIP_LABEL,
+            value: highlight.clone(),
+        })
+    }
+    if character.len > 0u64 && character != highlight {
+        out.push(CopyTarget {
+            label: "Copy character",
+            clip_label: CHARACTER_CLIP_LABEL,
+            value: character.clone(),
+        })
+    }
+    match word {
+        .Some(w) => {
+            if w.len > 0u64 {
+                out.push(CopyTarget {
+                    label: "Copy word",
+                    clip_label: HEADWORD_CLIP_LABEL,
+                    value: w.clone(),
+                })
+            }
+        }
+        .None => (),
+    }
+    out
+}
+
+pub fn neighbour_menu(
+    surface_run: str,
+    max_len: u64,
+    character: str,
+    entries: [FormattedEntry],
+) -> Vec<CopyTarget> {
+    neighbour_menu_with_headword(surface_run, max_len, character, lookup_headword(entries))
+}
+
+pub fn neighbour_menu_for_entry(
+    surface_run: str,
+    max_len: u64,
+    character: str,
+    entry: FormattedEntry,
+) -> Vec<CopyTarget> {
+    let word: Option<str> = if entry.term.len > 0u64 { .Some(entry.term.clone()) } else { .None }
+    neighbour_menu_with_headword(surface_run, max_len, character, word)
+}
+
+priv fn test_entry(term: str, reading: str) -> FormattedEntry {
+    let groups: Vec<FormattedReadingGroup> = []
+    let headwords: Vec<FormattedHeadword> = []
+    headwords.push(FormattedHeadword { kanji: term.clone(), onyomi: .None, kunyomi: .None })
+    let sense_groups: Vec<FormattedSenseGroup> = []
+    groups.push(FormattedReadingGroup {
+        reading: reading.clone(),
+        headwords,
+        sense_groups,
+        is_kanji_entry: false,
+        pitch_positions: [],
+        render_senses: true,
+    })
+    FormattedEntry {
+        term: term.clone(),
+        reading_groups: groups,
+        deinflection: .None,
+        dictionary_name: .None,
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+}
+
+priv fn labels(t: Vec<CopyTarget>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t { out.push(x.label.clone()) }
+    out
+}
+priv fn values(t: Vec<CopyTarget>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t { out.push(x.value.clone()) }
+    out
+}
+priv fn clip_labels(t: Vec<CopyTarget>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t { out.push(x.clip_label.clone()) }
+    out
+}
+
+test "deinflected lookup copies highlight and dictionary headword" {
+    let e = test_entry("食べる", "たべる")
+    e.deinflection = .Some(DeinflectionChain { surface: "食べた", steps: ["past"] })
+    let entries: Vec<FormattedEntry> = [e]
+    let ts = copy_targets("食べたかった", 3u64, entries.view_of())
+    assert labels(ts.clone()) == ["Copy highlight", "Copy word"]
+    assert values(ts.clone()) == ["食べた", "食べる"]
+    assert clip_labels(ts) == ["lookup-highlight", "lookup-headword"]
+}
+
+test "headword is raw dictionary term without reading" {
+    let entries: Vec<FormattedEntry> = [test_entry("日本人", "にほんじん")]
+    let ts = copy_targets("にほんじん", 5u64, entries.view_of())
+    assert values(ts.clone()) == ["にほんじん", "日本人"]
+    let word = ts[1]
+    assert word.label == "Copy word"
+    assert !word.value.contains("にほんじん")
+}
+
+test "direct match and no entries offer only highlight" {
+    let direct: Vec<FormattedEntry> = [test_entry("日本人", "にほんじん")]
+    let one = copy_targets("日本人", 3u64, direct.view_of())
+    assert one.len() == 1u64 && one[0].label == "Copy highlight" && one[0].value == "日本人"
+    let no_entries: Vec<FormattedEntry> = []
+    let only = copy_targets("読んだ", 2u64, no_entries.view_of())
+    assert only.len() == 1u64 && only[0].value == "読ん" && only[0].label == "Copy highlight"
+    assert copy_targets("食べた", 99u64, no_entries.view_of())[0].value == "食べた"
+    assert copy_targets("食べた", 0u64, no_entries.view_of()).len() == 0u64
+    assert copy_targets("", 0u64, no_entries.view_of()).len() == 0u64
+    assert lookup_headword(no_entries.view_of()) is .None
+}
+
+test "neighbour menu orders highlight character headword and dedups character" {
+    let entries: Vec<FormattedEntry> = [test_entry("食べる", "たべる")]
+    let menu = neighbour_menu("食べたかった", 3u64, "食", entries.view_of())
+    assert labels(menu.clone()) == ["Copy highlight", "Copy character", "Copy word"]
+    assert values(menu.clone()) == ["食べた", "食", "食べる"]
+    assert clip_labels(menu) == ["lookup-highlight", "lookup-character", "lookup-headword"]
+
+    let empty: Vec<FormattedEntry> = []
+    let whole = neighbour_menu("食", 1u64, "食", empty.view_of())
+    assert whole.len() == 1u64 && whole[0].label == "Copy highlight"
+    let longer = neighbour_menu("食べた", 2u64, "べ", empty.view_of())
+    assert labels(longer.clone()) == ["Copy highlight", "Copy character"]
+    assert values(longer) == ["食べ", "べ"]
+    assert neighbour_menu("", 0u64, "", empty.view_of()).len() == 0u64
+}
+
+test "neighbour menu keeps headword equal to highlight and headword target for deinflected" {
+    let entries: Vec<FormattedEntry> = [test_entry("読ん", "よん")]
+    let menu = neighbour_menu("読んだ", 2u64, "読", entries.view_of())
+    assert labels(menu.clone()) == ["Copy highlight", "Copy character", "Copy word"]
+    assert menu[2].value == "読ん"
+    let target = headword_target(entries.view_of())
+    match target {
+        .Some(t) => assert t.value == "読ん" && t.label == "Copy word" && t.clip_label == "lookup-headword",
+        .None => assert false,
+    }
+    let none: Vec<FormattedEntry> = []
+    assert headword_target(none.view_of()) is .None
+    let empty_entry = test_entry("", "")
+    assert headword_target_for_entry(empty_entry) is .None
+}
+
+test "confirmation and copy wording" {
+    assert copied_confirmation("食べる") == "食べる copied"
+    assert copied_confirmation("食") == "食 copied"
+    let text = copied_confirmation("食")
+    assert text.starts_with("食") && !text.contains("Copied") && !text.contains(":")
+    let entries: Vec<FormattedEntry> = [test_entry("食べる", "たべる")]
+    let menu = neighbour_menu("食べた", 2u64, "べ", entries.view_of())
+    for t in menu {
+        assert t.label.starts_with("Copy ") && !t.label.contains("Save")
+    }
+}

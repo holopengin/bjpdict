@@ -1,0 +1,271 @@
+/// Image-share placement, re-fit transform, rotation and EXIF math ported
+/// from `jpdict-core/src/overlay/image_refit.rs`.
+namespace jp.core
+
+/// Kotlin `roundToInt()`: ties toward positive infinity.
+pub fn round_to_i32(value: f32) -> i32 {
+    std.f32.floor(value + 0.5).to_i32()
+}
+
+@derive(Copy, Eq)
+pub struct Placement {
+    pub left: i32 = 0
+    pub top: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+}
+
+@derive(Copy)
+pub struct Refit {
+    pub scale_x: f32 = 0.0
+    pub scale_y: f32 = 0.0
+    pub offset_x: f32 = 0.0
+    pub offset_y: f32 = 0.0
+}
+
+pub fn Refit.x(r: Refit, value: i32) -> i32 {
+    round_to_i32(r.offset_x + value.to_f32() * r.scale_x)
+}
+
+pub fn Refit.y(r: Refit, value: i32) -> i32 {
+    round_to_i32(r.offset_y + value.to_f32() * r.scale_y)
+}
+
+pub fn Refit.fx(r: Refit, value: f32) -> f32 {
+    r.offset_x + value * r.scale_x
+}
+
+pub fn Refit.fy(r: Refit, value: f32) -> f32 {
+    r.offset_y + value * r.scale_y
+}
+
+pub fn Refit.is_identity(r: Refit) -> bool {
+    r.scale_x == 1.0 && r.scale_y == 1.0 && r.offset_x == 0.0 && r.offset_y == 0.0
+}
+
+pub fn image_sample_size(width: i32, height: i32, max_side: i32) -> i32 {
+    if width <= 0 || height <= 0 || max_side <= 0 { return 1 }
+    let sample: i32 = 1
+    let longest = if width > height { width } else { height }
+    while longest / 2 >= max_side {
+        sample *= 2
+        longest /= 2
+    }
+    sample
+}
+
+pub fn image_fit_center(src_w: i32, src_h: i32, target_w: i32, target_h: i32) -> Placement {
+    if src_w <= 0 || src_h <= 0 || target_w <= 0 || target_h <= 0 {
+        return Placement {
+            left: 0,
+            top: 0,
+            width: if target_w > 0 { target_w } else { 0 },
+            height: if target_h > 0 { target_h } else { 0 },
+        }
+    }
+    let sx = target_w.to_f32() / src_w.to_f32()
+    let sy = target_h.to_f32() / src_h.to_f32()
+    let scale = if sx < sy { sx } else { sy }
+    let w_raw = (src_w.to_f32() * scale).to_i32()
+    let h_raw = (src_h.to_f32() * scale).to_i32()
+    let width = if w_raw < 1 { 1 } else { w_raw }
+    let height = if h_raw < 1 { 1 } else { h_raw }
+    Placement {
+        left: (target_w - width) / 2,
+        top: (target_h - height) / 2,
+        width,
+        height,
+    }
+}
+
+pub fn image_refit(before: Placement, after: Placement) -> Refit {
+    let known_x = before.width > 0 && after.width > 0
+    let known_y = before.height > 0 && after.height > 0
+    let scale_x = if known_x { after.width.to_f32() / before.width.to_f32() } else { 1.0 }
+    let scale_y = if known_y { after.height.to_f32() / before.height.to_f32() } else { 1.0 }
+    Refit {
+        scale_x,
+        scale_y,
+        offset_x: if known_x {
+            after.left.to_f32() - before.left.to_f32() * scale_x
+        } else {
+            0.0
+        },
+        offset_y: if known_y {
+            after.top.to_f32() - before.top.to_f32() * scale_y
+        } else {
+            0.0
+        },
+    }
+}
+
+priv fn normalise_turns(turns: i32) -> i32 {
+    let r = turns % 4i32
+    if r < 0i32 { r + 4i32 } else { r }
+}
+
+pub fn image_rotation_turn(current_turns: i32, clockwise: bool) -> i32 {
+    let n = normalise_turns(current_turns)
+    (n + if clockwise { 1i32 } else { 3i32 }) % 4i32
+}
+
+pub fn image_rotation_degrees(turns: i32) -> f32 {
+    90.0 * normalise_turns(turns).to_f32()
+}
+
+pub fn image_rotation_rotated_size(width: i32, height: i32, turns: i32) -> (i32, i32) {
+    if normalise_turns(turns) % 2 == 0 { (width, height) } else { (height, width) }
+}
+
+pub fn image_rotation_fit_rotated(
+    src_w: i32,
+    src_h: i32,
+    target_w: i32,
+    target_h: i32,
+    turns: i32,
+) -> Placement {
+    let (w, h) = image_rotation_rotated_size(src_w, src_h, turns)
+    image_fit_center(w, h, target_w, target_h)
+}
+
+@derive(Copy, Eq)
+pub struct ExifCorrection {
+    pub rotation_degrees: i32 = 0
+    pub flip_horizontal: bool = false
+    pub flip_vertical: bool = false
+}
+
+pub fn ExifCorrection.is_identity(c: ExifCorrection) -> bool {
+    c.rotation_degrees == 0 && !c.flip_horizontal && !c.flip_vertical
+}
+
+pub const EXIF_NORMAL: i32 = 1
+pub const EXIF_FLIP_HORIZONTAL: i32 = 2
+pub const EXIF_ROTATE_180: i32 = 3
+pub const EXIF_FLIP_VERTICAL: i32 = 4
+pub const EXIF_TRANSPOSE: i32 = 5
+pub const EXIF_ROTATE_90: i32 = 6
+pub const EXIF_TRANSVERSE: i32 = 7
+pub const EXIF_ROTATE_270: i32 = 8
+
+/// Unknown or absent tags decode as already upright.
+pub fn exif_correction(orientation: i32) -> ExifCorrection {
+    match orientation {
+        EXIF_FLIP_HORIZONTAL => ExifCorrection { rotation_degrees: 0, flip_horizontal: true, flip_vertical: false },
+        EXIF_ROTATE_180 => ExifCorrection { rotation_degrees: 180, flip_horizontal: false, flip_vertical: false },
+        EXIF_FLIP_VERTICAL => ExifCorrection { rotation_degrees: 0, flip_horizontal: false, flip_vertical: true },
+        EXIF_TRANSPOSE => ExifCorrection { rotation_degrees: 90, flip_horizontal: true, flip_vertical: false },
+        EXIF_ROTATE_90 => ExifCorrection { rotation_degrees: 90, flip_horizontal: false, flip_vertical: false },
+        EXIF_TRANSVERSE => ExifCorrection { rotation_degrees: -90, flip_horizontal: true, flip_vertical: false },
+        EXIF_ROTATE_270 => ExifCorrection { rotation_degrees: -90, flip_horizontal: false, flip_vertical: false },
+        _ => ExifCorrection {},
+    }
+}
+
+priv fn placement(l: i32, t: i32, w: i32, h: i32) -> Placement {
+    Placement { left: l, top: t, width: w, height: h }
+}
+
+test "exif corrections match the standard orientation tag" {
+    assert exif_correction(EXIF_NORMAL) == ExifCorrection { rotation_degrees: 0, flip_horizontal: false, flip_vertical: false }
+    assert exif_correction(EXIF_FLIP_HORIZONTAL) == ExifCorrection { rotation_degrees: 0, flip_horizontal: true, flip_vertical: false }
+    assert exif_correction(EXIF_ROTATE_180) == ExifCorrection { rotation_degrees: 180, flip_horizontal: false, flip_vertical: false }
+    assert exif_correction(EXIF_FLIP_VERTICAL) == ExifCorrection { rotation_degrees: 0, flip_horizontal: false, flip_vertical: true }
+    assert exif_correction(EXIF_TRANSPOSE) == ExifCorrection { rotation_degrees: 90, flip_horizontal: true, flip_vertical: false }
+    assert exif_correction(EXIF_ROTATE_90) == ExifCorrection { rotation_degrees: 90, flip_horizontal: false, flip_vertical: false }
+    assert exif_correction(EXIF_TRANSVERSE) == ExifCorrection { rotation_degrees: -90, flip_horizontal: true, flip_vertical: false }
+    assert exif_correction(EXIF_ROTATE_270) == ExifCorrection { rotation_degrees: -90, flip_horizontal: false, flip_vertical: false }
+    assert exif_correction(0).is_identity()
+    assert exif_correction(99).is_identity()
+    assert exif_correction(EXIF_NORMAL).is_identity()
+}
+
+test "image sample size and fit center" {
+    assert image_sample_size(4000, 3000, 1000) == 4
+    assert image_sample_size(8000, 1000, 2400) == 2
+    assert image_sample_size(1000, 500, 1000) == 1
+    assert image_sample_size(0, 100, 100) == 1
+    assert image_sample_size(-5, -5, -5) == 1
+    assert image_fit_center(100, 50, 400, 400) == placement(0, 100, 400, 200)
+    assert image_fit_center(50, 100, 400, 400) == placement(100, 0, 200, 400)
+    assert image_fit_center(100, 100, 200, 400) == placement(0, 100, 200, 200)
+    assert image_fit_center(200, 100, 100, 100) == placement(0, 25, 100, 50)
+    assert image_fit_center(0, 10, 40, 40) == placement(0, 0, 40, 40)
+    assert image_fit_center(10, 10, 0, 0) == placement(0, 0, 0, 0)
+}
+
+priv fn share_placement(target_w: i32, target_h: i32, turns: i32) -> Placement {
+    image_rotation_fit_rotated(3024, 4032, target_w, target_h, turns)
+}
+
+priv fn pixel_of(p: Placement, u: f32, v: f32) -> (i32, i32) {
+    (
+        round_to_i32(p.left.to_f32() + u * p.width.to_f32()),
+        round_to_i32(p.top.to_f32() + v * p.height.to_f32()),
+    )
+}
+
+test "turning container carries every point and refit is uniform scale" {
+    let pts: [(f32, f32); 11] = [
+        (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5), (0.0, 0.5),
+        (1.0, 0.5), (0.5, 0.0), (0.5, 1.0), (0.25, 0.75), (0.8, 0.1),
+    ]
+    let turns: i32 = 0
+    while turns < 4i32 {
+        let before = share_placement(1080, 2400, turns)
+        let after = share_placement(2400, 1080, turns)
+        let r = image_refit(before, after)
+        for pt in pts {
+            let (ox, oy) = pixel_of(before, pt.0, pt.1)
+            let (nx, ny) = pixel_of(after, pt.0, pt.1)
+            let moved_x = r.x(ox)
+            let moved_y = r.y(oy)
+            let ex = nx - moved_x
+            let ey = ny - moved_y
+            assert (if ex < 0 { -ex } else { ex }) <= 1 && (if ey < 0 { -ey } else { ey }) <= 1
+        }
+        let r2 = image_refit(before, after)
+        let dx = r2.scale_x - r2.scale_y
+        assert (if dx < 0.0 { -dx } else { dx }) < 0.01
+        assert std.f32.abs(after.left.to_f32() - before.left.to_f32() * r2.scale_x - r2.offset_x) <= 0.5
+        assert std.f32.abs(after.top.to_f32() - before.top.to_f32() * r2.scale_y - r2.offset_y) <= 0.5
+        let box_left = before.left + 100
+        let box_top = before.top + 40
+        let box_right = box_left + 60
+        let box_bottom = box_top + 60
+        assert r2.x(box_left) < r2.x(box_right)
+        assert r2.y(box_top) < r2.y(box_bottom)
+        let dx2 = r2.x(box_right) - r2.x(box_left)
+        let dy2 = r2.y(box_bottom) - r2.y(box_top)
+        let diff = dx2 - dy2
+        assert (if diff < 0 { -diff } else { diff }) <= 1
+        turns += 1i32
+    }
+}
+
+test "same container identity and degenerate axis left alone" {
+    let p = share_placement(1080, 2400, 0)
+    let r = image_refit(p, p)
+    assert r.is_identity()
+    assert r.x(0) == 0 && r.x(539) == 539 && r.x(1080) == 1080 && r.y(2400) == 2400
+    let nothing = image_refit(placement(0, 0, 0, 0), placement(10, 20, 100, 100))
+    assert nothing.is_identity()
+    assert nothing.x(50) == 50 && nothing.y(50) == 50
+    let new_degen = image_refit(placement(0, 100, 1080, 1440), placement(0, 0, 0, 0))
+    assert new_degen.is_identity() && new_degen.x(539) == 539 && new_degen.y(820) == 820
+    let half = image_refit(placement(0, 0, 100, 0), placement(0, 0, 200, 100))
+    assert !half.is_identity()
+    assert half.scale_x == 2.0 && half.offset_x == 0.0 && half.scale_y == 1.0 && half.offset_y == 0.0
+    assert half.x(150) == 300 && half.y(150) == 150
+}
+
+test "image rotation swaps extents on quarter turns" {
+    assert image_rotation_rotated_size(40, 10, 0) == (40, 10)
+    assert image_rotation_rotated_size(40, 10, 1) == (10, 40)
+    assert image_rotation_rotated_size(40, 10, 2) == (40, 10)
+    assert image_rotation_rotated_size(40, 10, 3) == (10, 40)
+    assert image_rotation_turn(0, true) == 1
+    assert image_rotation_turn(0, false) == 3
+    assert image_rotation_turn(3, true) == 0
+    assert image_rotation_degrees(2) == 180.0
+}

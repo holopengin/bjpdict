@@ -1,0 +1,160 @@
+/// Gamepad policy ported from `jpdict-core/src/overlay/gamepad.rs`.
+namespace jp.core
+
+@derive(Copy, Eq)
+pub enum GamepadKey {
+    DpadLeft
+    DpadRight
+    DpadUp
+    DpadDown
+    Enter
+    DpadCenter
+    Escape
+    Back
+    ButtonA
+    ButtonB
+    L1
+    L2
+    R1
+    R2
+}
+
+pub fn gamepad_key_parse(name: str) -> Option<GamepadKey> {
+    let trimmed = std.text.trim(name)
+    let stripped = if trimmed.starts_with("KEYCODE_") {
+        trimmed[8u64..trimmed.len].clone()
+    } else {
+        trimmed.clone()
+    }
+    let built: str = ""
+    for c: u32 in stripped.chars() {
+        if c == '_' || c == '-' || c == ' ' { continue }
+        built.push_scalar(c)
+    }
+    let normalised = std.text.lower(built)
+    match normalised {
+        "dpadleft" | "left" => .Some(GamepadKey.DpadLeft),
+        "dpadright" | "right" => .Some(GamepadKey.DpadRight),
+        "dpadup" | "up" => .Some(GamepadKey.DpadUp),
+        "dpaddown" | "down" => .Some(GamepadKey.DpadDown),
+        "enter" => .Some(GamepadKey.Enter),
+        "dpadcenter" | "center" => .Some(GamepadKey.DpadCenter),
+        "escape" | "esc" => .Some(GamepadKey.Escape),
+        "back" => .Some(GamepadKey.Back),
+        "buttona" | "a" => .Some(GamepadKey.ButtonA),
+        "buttonb" | "b" => .Some(GamepadKey.ButtonB),
+        "l1" | "buttonl1" => .Some(GamepadKey.L1),
+        "l2" | "buttonl2" => .Some(GamepadKey.L2),
+        "r1" | "buttonr1" => .Some(GamepadKey.R1),
+        "r2" | "buttonr2" => .Some(GamepadKey.R2),
+        _ => .None,
+    }
+}
+
+pub fn resolve_gamepad_action(key: GamepadKey, layout_swap: bool) -> Option<GamepadAction> {
+    let confirm_on_a = !layout_swap
+    match key {
+        .DpadLeft => .Some(.NavigateLeft),
+        .DpadRight => .Some(.NavigateRight),
+        .DpadUp => .Some(.NavigateUp),
+        .DpadDown => .Some(.NavigateDown),
+        .Enter | .DpadCenter => .Some(.Confirm),
+        .ButtonA => .Some(if confirm_on_a { .Confirm } else { .Back }),
+        .ButtonB => .Some(if confirm_on_a { .Back } else { .Confirm }),
+        .Back | .Escape => .Some(.Back),
+        .L1 | .L2 => .Some(.ScrollUp),
+        .R1 | .R2 => .Some(.ScrollDown),
+    }
+}
+
+pub fn resolve_gamepad_action_name(name: str, layout_swap: bool) -> Option<GamepadAction> {
+    match gamepad_key_parse(name) {
+        .Some(key) => resolve_gamepad_action(key, layout_swap),
+        .None => .None,
+    }
+}
+
+pub fn is_handled_key_name(name: str) -> bool {
+    let key = match gamepad_key_parse(name) {
+        .Some(k) => k,
+        .None => return false,
+    }
+    resolve_gamepad_action(key, false) is .Some || resolve_gamepad_action(key, true) is .Some
+}
+
+/// `max(16, 1000 / rate)` with rate clamped to 1..=60.
+pub fn repeat_interval_ms(rate_hz: i32) -> u64 {
+    let rate = if rate_hz < 1i32 { 1i32 } else if rate_hz > 60i32 { 60i32 } else { rate_hz }
+    let interval = 1000u64 / rate.to_u64()
+    if interval < 16u64 { 16u64 } else { interval }
+}
+
+pub fn navigate_direction(action: GamepadAction) -> Option<u64> {
+    match action {
+        .NavigateUp => .Some(0u64),
+        .NavigateDown => .Some(1u64),
+        .NavigateRight => .Some(2u64),
+        .NavigateLeft => .Some(3u64),
+        _ => .None,
+    }
+}
+
+pub fn alternatives_delta(action: GamepadAction, landscape: bool) -> i32 {
+    match action {
+        .NavigateDown if landscape => 1i32,
+        .NavigateRight if !landscape => 1i32,
+        .NavigateUp if landscape => -1i32,
+        .NavigateLeft if !landscape => -1i32,
+        _ => 0i32,
+    }
+}
+
+test "dpad maps to navigation and shoulders to scroll" {
+    assert resolve_gamepad_action(.DpadLeft, false) == .Some(.NavigateLeft)
+    assert resolve_gamepad_action(.DpadRight, false) == .Some(.NavigateRight)
+    assert resolve_gamepad_action(.DpadUp, false) == .Some(.NavigateUp)
+    assert resolve_gamepad_action(.DpadDown, false) == .Some(.NavigateDown)
+    assert resolve_gamepad_action(.L1, false) == .Some(.ScrollUp)
+    assert resolve_gamepad_action(.L2, false) == .Some(.ScrollUp)
+    assert resolve_gamepad_action(.R1, false) == .Some(.ScrollDown)
+    assert resolve_gamepad_action(.R2, false) == .Some(.ScrollDown)
+}
+
+test "a and b swap confirm and back with layout swap" {
+    assert resolve_gamepad_action(.ButtonA, false) == .Some(.Confirm)
+    assert resolve_gamepad_action(.ButtonB, false) == .Some(.Back)
+    assert resolve_gamepad_action(.ButtonA, true) == .Some(.Back)
+    assert resolve_gamepad_action(.ButtonB, true) == .Some(.Confirm)
+    assert resolve_gamepad_action(.Enter, false) == .Some(.Confirm)
+    assert resolve_gamepad_action(.Enter, true) == .Some(.Confirm)
+    assert resolve_gamepad_action(.DpadCenter, true) == .Some(.Confirm)
+    assert resolve_gamepad_action(.Back, false) == .Some(.Back)
+    assert resolve_gamepad_action(.Escape, true) == .Some(.Back)
+}
+
+test "android key names parse and unknowns fail" {
+    assert resolve_gamepad_action_name("KEYCODE_BUTTON_A", false) == .Some(.Confirm)
+    assert resolve_gamepad_action_name("KEYCODE_BUTTON_B", false) == .Some(.Back)
+    assert resolve_gamepad_action_name("KEYCODE_BUTTON_L1", true) == .Some(.ScrollUp)
+    assert resolve_gamepad_action_name("KEYCODE_BUTTON_R2", false) == .Some(.ScrollDown)
+    assert resolve_gamepad_action_name("KEYCODE_HOME", false) is .None
+    assert !is_handled_key_name("nonsense")
+    assert is_handled_key_name("KEYCODE_BUTTON_A")
+}
+
+test "repeat interval clamps and default rate" {
+    assert repeat_interval_ms(20) == 50u64
+    assert repeat_interval_ms(1000) == 16u64
+    assert repeat_interval_ms(0) == 1000u64
+    assert repeat_interval_ms(1) == 1000u64
+}
+
+test "alternatives axis swaps between portrait and landscape" {
+    assert alternatives_delta(.NavigateRight, false) == 1i32
+    assert alternatives_delta(.NavigateLeft, false) == -1i32
+    assert alternatives_delta(.NavigateDown, false) == 0i32
+    assert alternatives_delta(.NavigateDown, true) == 1i32
+    assert alternatives_delta(.NavigateUp, true) == -1i32
+    assert alternatives_delta(.NavigateRight, true) == 0i32
+    assert navigate_direction(.NavigateDown) == .Some(1u64)
+}

@@ -75,6 +75,14 @@ fixture tests using `std.sys.SystemFs`):
   with luminance fixtures.
 - `gap_candidates.blood`: gap pool filtering/dedup, context LM reordering,
   punctuation-then-kana fallback and context-before window.
+- `models.blood`: shared formatted-entry/reading/sense/definition-node,
+  deinflection-chain, bookmark and gamepad-action model types.
+- `gamepad.blood`: key-name parsing, action mapping, layout swap, repeat
+  interval and alternatives-axis helpers.
+- `copy_targets.blood`: lookup highlight/headword copy targets, neighbour
+  menus, long-press targets and copied confirmation strings.
+- `image_refit.blood`: EXIF orientation, share-fit placement/refit,
+  image rotation and re-fit transform math.
 
 Data probe in `packages/data`:
 
