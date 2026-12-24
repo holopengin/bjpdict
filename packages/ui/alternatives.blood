@@ -1,0 +1,327 @@
+/// Shared alternatives panel (candidate grid + preview fallback + manual
+/// correction) ported from `jpdict-ui/src/alternatives.rs`.
+namespace jp.ui
+
+pub struct CandidateModel {
+    pub ch: str = ""
+    pub selected: bool = false
+    pub source: str = ""
+}
+
+pub struct AlternativesModel {
+    pub line: u64 = 0u64
+    pub char: u64 = 0u64
+    pub manual: bool = false
+    pub candidates: Vec<CandidateModel> = []
+    pub allow_manual: bool = true
+    pub fallback_glyph: Option<str> = .None
+    pub manual_text: str = ""
+    pub preview_image: Option<ui.ImageId> = .None
+    pub preview_line: u64 = 0u64
+    pub preview_char: u64 = 0u64
+}
+
+/// Compute how many 46 pt candidate cells fit in one grid row.
+pub fn candidates_per_row(panel_width: f32, has_preview: bool) -> u64 {
+    let avail = panel_width - SHEET_PADDING * 2.0
+    if has_preview { avail -= CHIPS_PREVIEW_WIDTH + 10.0 }
+    let gap = CHIPS_CANDIDATE_GAP
+    let step = CHIPS_CANDIDATE_SIZE + gap
+    let n = ((avail + gap) / step).to_u64()
+    if n < 1u64 { 1u64 } else if n > 6u64 { 6u64 } else { n }
+}
+
+/// Fallback glyph shown in the preview column when no crop exists.
+pub fn fallback_glyph(model: AlternativesModel) -> str {
+    match model.fallback_glyph {
+        .Some(g) => {
+            if std.text.trim(g.clone()).len() > 0u64 { return g.clone() }
+        }
+        .None => (),
+    }
+    for c in model.candidates {
+        if c.selected && c.ch.len() > 0u64 { return c.ch.clone() }
+    }
+    for c in model.candidates {
+        if c.ch.len() > 0u64 { return c.ch.clone() }
+    }
+    "?".clone()
+}
+
+/// Non-head source candidates use the shared source tint.
+pub fn candidate_color(source: str, selected: bool, theme: Theme) -> ui.Color {
+    if selected { theme.text }
+    else if source.len() > 0u64 && !std.text.eq_ignore_ascii_case(source.clone(), "head") { source_tint() }
+    else { theme.text }
+}
+
+pub fn alternatives_panel(
+    mut v: ui.View<OverlayAction>,
+    model: AlternativesModel,
+    theme: Theme,
+    layout: PanelPlacement,
+) {
+    let line = model.line
+    let char = model.char
+    let panel_key = "alternatives-panel-${line}-${char}"
+    let panel_h = if layout.panel_h > 1.0 { layout.panel_h } else { 1.0 }
+    let panel_w: ui.Sizing = match layout.style {
+        SheetStyle.BottomSheet => .Fill,
+        SheetStyle.SideColumn { .. } => {
+            let w = match layout.width { .Some(w) => w, .None => SHEET_SIDE_COLUMN_WIDTH }
+            .Fixed { pt: w }
+        }
+    }
+    let pst = v.style(ui.Style {
+        bg: .Some(theme.card),
+        pad: ui.Insets.all(SHEET_PADDING),
+        radius: match layout.style {
+            SheetStyle.BottomSheet => RADIUS_SHEET,
+            SheetStyle.SideColumn { .. } => 0.0,
+        },
+    })
+    v.col(panel_key, ui.Box {
+        w: panel_w,
+        h: .Fixed { pt: panel_h },
+        gap: SHEET_GAP,
+        style: pst,
+    }, |mut v| {
+        v.row("alternatives-header", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            let tst = v.style(ui.Style {
+                font: type_font(TYPE_SHEET_TITLE),
+                color: .Some(theme.text),
+            })
+            v.text_box("title", "Alternatives", .Fill, .Hug, tst)
+            circle_button(
+                mut v,
+                "alternatives-close",
+                "×",
+                SHEET_HEADER_BUTTON,
+                theme,
+                OverlayAction.ClosePanel,
+            )
+        })
+
+        if model.manual && model.allow_manual {
+            v.row("manual-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM, align: .Center }, |mut v| {
+                let fst = v.style(ui.Style {
+                    bg: .Some(theme.control_off),
+                    radius: RADIUS_FIELD,
+                    pad: ui.Insets.all(SPACE_MD),
+                    font: type_font(TYPE_BODY),
+                    color: .Some(theme.text),
+                })
+                let shown = if model.manual_text.len() > 0u64 { model.manual_text.clone() } else { "Type the character".clone() }
+                v.text_box("manual", shown, .Fill, .Hug, fst)
+                let trimmed = std.text.trim(model.manual_text.clone())
+                let chosen = if trimmed.len() > 0u64 {
+                    let c: str = ""
+                    c.push_scalar(std.text.scalar_at(trimmed.clone(), 0u64))
+                    c
+                } else { "" }
+                let ast = v.style(ui.Style {
+                    bg: .Some(theme.indicator),
+                    radius: RADIUS_FIELD,
+                    font: type_font(TYPE_BODY),
+                    color: .Some(theme.text),
+                    text_align: .Some(.Center),
+                })
+                v.button_box(
+                    "manual-apply",
+                    "Set",
+                    .Fixed { pt: 64.0 },
+                    .Fixed { pt: 42.0 },
+                    ast,
+                    OverlayAction.Manual { line, char, text: chosen },
+                )
+            })
+        }
+
+        let has_preview = match model.preview_image {
+            .Some(_) => model.preview_line == line && model.preview_char == char,
+            .None => false,
+        }
+        let panel_width = match layout.width { .Some(w) => w, .None => 411.0 }
+        let per_row = candidates_per_row(panel_width, has_preview)
+        let glyph = fallback_glyph(model.clone())
+        v.row("alternatives-body", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            min_h: 0.0,
+            gap: 10.0,
+            align: .Start,
+        }, |mut v| {
+            let pvst = v.style(ui.Style {
+                bg: .Some(theme.bg),
+                radius: RADIUS_PREVIEW,
+            })
+            v.col("alternatives-preview", ui.Box {
+                w: .Fixed { pt: CHIPS_PREVIEW_WIDTH },
+                h: .Fill,
+                style: pvst,
+                align: .Center,
+                justify: .Center,
+            }, |mut v| {
+                match model.preview_image {
+                    .Some(img) => {
+                        if has_preview {
+                            v.image("preview-img", ui.Size { w: CHIPS_PREVIEW_WIDTH, h: CHIPS_PREVIEW_WIDTH }, img)
+                        } else {
+                            let gst = v.style(ui.Style {
+                                font: type_font_pt(56.0, 500),
+                                color: .Some(theme.text),
+                            })
+                            v.text("glyph", glyph.clone(), gst)
+                        }
+                    }
+                    .None => {
+                        let gst = v.style(ui.Style {
+                            font: type_font_pt(56.0, 500),
+                            color: .Some(theme.text),
+                        })
+                        v.text("glyph", glyph.clone(), gst)
+                    }
+                }
+            })
+            v.scroll("alternatives-scroll", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                min_h: 0.0,
+            }, |mut v| {
+                v.col("alternatives-content", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM }, |mut v| {
+                    let rows: u64 = if model.candidates.len() == 0u64 {
+                        0u64
+                    } else {
+                        (model.candidates.len() + per_row - 1u64) / per_row
+                    }
+                    for ri in 0..rows {
+                        v.row("row${ri}", ui.Box {
+                            w: .Fill,
+                            h: .Hug,
+                            gap: CHIPS_CANDIDATE_GAP,
+                            justify: .End,
+                        }, |mut v| {
+                            let start = ri * per_row
+                            let end_raw = start + per_row
+                            let end = if end_raw < model.candidates.len() { end_raw } else { model.candidates.len() }
+                            for ci in start..end {
+                                let cand = model.candidates[ci].clone()
+                                let cst = v.style(ui.Style {
+                                    bg: .Some(if cand.selected { theme.indicator } else { theme.control_off }),
+                                    radius: CHIPS_CANDIDATE_RADIUS,
+                                    font: type_font_pt(20.0, 500),
+                                    color: .Some(candidate_color(cand.source.clone(), cand.selected, theme)),
+                                    text_align: .Some(.Center),
+                                })
+                                v.button_box(
+                                    "candidate-${line}-${char}-${ci}",
+                                    cand.ch.clone(),
+                                    .Fixed { pt: CHIPS_CANDIDATE_SIZE },
+                                    .Fixed { pt: CHIPS_CANDIDATE_SIZE },
+                                    cst,
+                                    OverlayAction.Candidate {
+                                        line,
+                                        char,
+                                        ch: cand.ch.clone(),
+                                        source: cand.source.clone(),
+                                    },
+                                )
+                            }
+                        })
+                    }
+                })
+            })
+        })
+    })
+}
+
+test "candidates per row matches mobile formula" {
+    assert candidates_per_row(411.0, true) == 5u64
+    assert candidates_per_row(300.0, true) == 3u64
+    assert candidates_per_row(411.0, false) == 6u64
+    assert candidates_per_row(50.0, true) == 1u64
+}
+
+test "fallback glyph prefers selected then first" {
+    let empty = AlternativesModel {}
+    assert fallback_glyph(empty) == "?"
+    let model = AlternativesModel {
+        candidates: [
+            CandidateModel { ch: "あ".clone(), selected: false, source: "".clone() },
+            CandidateModel { ch: "い".clone(), selected: true, source: "lm".clone() },
+        ],
+        ..AlternativesModel {}
+    }
+    assert fallback_glyph(model.clone()) == "い"
+    let explicit = AlternativesModel { fallback_glyph: .Some("う".clone()), ..model.clone() }
+    assert fallback_glyph(explicit) == "う"
+}
+
+test "source tint applies to non-head candidates" {
+    let theme = overlay_theme()
+    assert candidate_color("head", false, theme) == theme.text
+    assert candidate_color("", false, theme) == theme.text
+    assert candidate_color("lm", false, theme) == source_tint()
+    assert candidate_color("component", false, theme) == source_tint()
+    assert candidate_color("lm", true, theme) == theme.text
+}
+
+struct AltTestState {
+    picked: u64 = 0u64
+    manual: u64 = 0u64
+    closes: u64 = 0u64
+}
+
+priv fn alt_test_model() -> AlternativesModel {
+    AlternativesModel {
+        line: 1u64,
+        char: 2u64,
+        manual: true,
+        candidates: [
+            CandidateModel { ch: "あ".clone(), selected: true, source: "head".clone() },
+            CandidateModel { ch: "い".clone(), selected: false, source: "lm".clone() },
+            CandidateModel { ch: "う".clone(), selected: false, source: "component".clone() },
+        ],
+        ..AlternativesModel {}
+    }
+}
+
+priv fn alt_test_draw(_s: AltTestState, mut v: ui.View<OverlayAction>) {
+    let theme = overlay_theme()
+    v.col("root", ui.Box { w: .Fixed { pt: 411.0 }, h: .Fixed { pt: 600.0 } }, |mut v| {
+        alternatives_panel(
+            mut v,
+            alt_test_model(),
+            theme,
+            panel_placement_sheet(300.0, false, .None, .Some(0.0)),
+        )
+    })
+}
+
+priv fn alt_test_on(mut s: AltTestState, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
+    match msg {
+        .Candidate { .. } => s.picked += 1u64,
+        .Manual { .. } => s.manual += 1u64,
+        .ClosePanel => s.closes += 1u64,
+        _ => (),
+    }
+    cmds
+}
+
+test "alternatives panel renders and emits candidate" {
+    let app = AltTestState {}
+    let w = ui.Scene.open<OverlayAction>(64, 411.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, alt_test_draw)
+    let panel = ui.key("root").child("alternatives-panel-1-2")
+    assert w.slab.v.decl.find(panel) is Option.Some(_)
+    assert w.slab.v.decl.find(panel.child("alternatives-body").child("alternatives-preview").child("glyph")) is Option.Some(_)
+    assert w.slab.v.decl.find(panel.child("manual-row").child("manual-apply")) is Option.Some(_)
+    let state = AltTestState {}
+    let cand = panel.child("alternatives-body").child("alternatives-scroll").child("alternatives-content").child("row0").child("candidate-1-2-1")
+    assert w.slab.v.decl.find(cand) is Option.Some(_)
+    w.input_with(mut state, .Activate { id: cand }, alt_test_draw, alt_test_on)
+    w.input_with(mut state, .Activate { id: panel.child("manual-row").child("manual-apply") }, alt_test_draw, alt_test_on)
+    w.input_with(mut state, .Activate { id: panel.child("alternatives-header").child("alternatives-close") }, alt_test_draw, alt_test_on)
+    assert state.picked == 1u64 && state.manual == 1u64 && state.closes == 1u64
+}

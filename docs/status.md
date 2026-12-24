@@ -261,9 +261,17 @@ lookup paths are ported).
 - `packages/ui/widgets.blood`: slider math, circle button, tag chips,
   switch/radio, progress bar, card section, divider, toast and FAB
   primitives with a headless render test.
+- `packages/ui/lookup.blood`: lookup panel model/title/copy rules, sheet and
+  side-column placement, scrolling entry cards, empty/loading states and
+  header alternatives/copy/close actions; headless activation test.
+- `packages/ui/alternatives.blood`: candidate grid sizing, fallback glyph,
+  source tint, preview fallback, manual correction row and candidate/close
+  actions; headless activation test.
+- `packages/ui/neighbors.blood`: horizontal strip and vertical column
+  layouts, landscape vertical glyph forms, selected/unselected action routing
+  and centring offset math; headless tests.
 - Host ncnn is pinned to the AVX2/FMA dispatch path in `tools/build_ncnn.sh`
   so recognition fixtures stay byte-exact on wide-vector CI runners.
 
-Next Stage 3 slices: lookup/alternatives/neighbours panels, app node/screen
-views, font registration and screenshot goldens, then Stage 4/5. See
-`docs/blood-port/`.
+Next Stage 3 slices: app node/screen views, font registration and screenshot
+goldens, then Stage 4/5. See `docs/blood-port/`.

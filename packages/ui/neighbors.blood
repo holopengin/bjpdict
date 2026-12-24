@@ -1,0 +1,241 @@
+/// Neighbour character strip / column ported from `jpdict-ui/src/neighbors.rs`.
+namespace jp.ui
+
+pub struct NeighborLineModel {
+    pub line: u64 = 0u64
+    pub chars: Vec<str> = []
+}
+
+pub struct NeighborsModel {
+    pub lines: Vec<NeighborLineModel> = []
+    pub selected_line: u64 = 0u64
+    pub selected_char: u64 = 0u64
+}
+
+pub struct NeighborsLayout {
+    pub orientation: Orientation = Orientation.Horizontal
+    pub is_landscape: bool = false
+    pub top_pin: Option<f32> = .None
+    pub bottom_pin: Option<f32> = .None
+    pub left_pin: Option<f32> = .None
+    pub right_pin: Option<f32> = .None
+    pub viewport_w: f32 = 411.0
+    pub width: f32 = SHEET_NEIGHBOR_COLUMN_WIDTH
+    pub viewport_h: f32 = 600.0
+    pub long_press_copy: bool = true
+}
+
+/// Desktop chip rule: vertical presentation forms in landscape, plain text in
+/// portrait.
+pub fn chip_label(value: str, vertical_forms: bool) -> str {
+    if vertical_forms {
+        let out = ""
+        for ch: u32 in value.chars() { out.push_scalar(jp.core.to_vertical_glyph(ch)) }
+        out
+    } else {
+        value.clone()
+    }
+}
+
+/// Scroll offset that centres an item whose left/top edge starts at `cursor`.
+pub fn selected_scroll_offset(cursor: f32, chip_size: f32, viewport_extent: f32) -> f32 {
+    let v = cursor + chip_size * 0.5 - viewport_extent * 0.5
+    if v > 0.0 { v } else { 0.0 }
+}
+
+/// Render the neighbour strip (horizontal) or column (vertical).
+pub fn neighbors_strip(
+    mut v: ui.View<OverlayAction>,
+    model: NeighborsModel,
+    theme: Theme,
+    layout: NeighborsLayout,
+) {
+    let has_lines: bool = false
+    for line in model.lines {
+        if line.chars.len() > 0u64 { has_lines = true; break }
+    }
+    if !has_lines { return }
+    let chip = CHIPS_NEIGHBOR_SIZE
+    let gap = CHIPS_NEIGHBOR_GAP
+    let pad = 4.0
+    let vertical = layout.orientation is Orientation.Vertical
+    let vertical_forms = vertical && layout.is_landscape
+    let strip_key = if vertical { "neighbor-column".clone() } else { "neighbor-strip".clone() }
+    let strip_st = v.style(ui.Style {
+        bg: .Some(theme.card),
+        radius: if vertical { RADIUS_CHIP_ALT } else { CHIPS_STRIP_RADIUS },
+    })
+
+    if vertical {
+        v.col(strip_key, ui.Box {
+            w: .Fixed { pt: if layout.width > 1.0 { layout.width } else { 1.0 } },
+            h: .Fixed { pt: if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 } },
+            style: strip_st,
+            gap: gap,
+            align: .Center,
+            pad: ui.Insets.all(pad),
+        }, |mut v| {
+            ev_neighbor_children(mut v, model.clone(), theme, vertical, vertical_forms)
+        })
+    } else {
+        v.row(strip_key, ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: CHIPS_STRIP_HEIGHT },
+            style: strip_st,
+            gap: gap,
+            align: .Center,
+            pad: ui.Insets.all(pad),
+        }, |mut v| {
+            ev_neighbor_children(mut v, model.clone(), theme, vertical, vertical_forms)
+        })
+    }
+}
+
+priv fn ev_neighbor_children(
+    mut v: ui.View<OverlayAction>,
+    model: NeighborsModel,
+    theme: Theme,
+    vertical: bool,
+    vertical_forms: bool,
+) {
+    let rendered: u64 = 0u64
+    for li in 0..model.lines.len() {
+        let line = model.lines[li].clone()
+        if line.chars.len() == 0u64 { continue }
+        if rendered > 0u64 {
+            let sep_st = v.style(ui.Style { bg: .Some(theme.separator) })
+            if vertical {
+                v.rect("vsep${li}", ui.Box {
+                    style: sep_st,
+                    w: .Fixed { pt: 24.0 },
+                    h: .Fixed { pt: 1.0 },
+                })
+            } else {
+                v.rect("hsep${li}", ui.Box {
+                    style: sep_st,
+                    w: .Fixed { pt: 1.0 },
+                    h: .Fixed { pt: CHIPS_NEIGHBOR_SEPARATOR_HEIGHT },
+                })
+            }
+        }
+        rendered += 1u64
+        let line_no = line.line
+        for ci in 0..line.chars.len() {
+            let ch = line.chars[ci].clone()
+            let selected = line_no == model.selected_line && ci == model.selected_char
+            let label = chip_label(ch.clone(), vertical_forms)
+            let key = if selected {
+                "neighbor-selected-${line_no}-${ci}"
+            } else {
+                "neighbor-${line_no}-${ci}"
+            }
+            let cst = v.style(ui.Style {
+                bg: .Some(if selected { theme.indicator } else { theme.control_off }),
+                radius: CHIPS_NEIGHBOR_RADIUS,
+                font: type_font_pt(16.0, 500),
+                color: .Some(theme.text),
+                text_align: .Some(.Center),
+            })
+            let msg = if selected {
+                OverlayAction.Alternatives { line: line_no, char: ci }
+            } else {
+                OverlayAction.Lookup { line: line_no, char: ci }
+            }
+            v.button_box(
+                key,
+                label,
+                .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                cst,
+                msg,
+            )
+        }
+    }
+}
+
+test "chip label maps vertical forms only when requested" {
+    assert chip_label("あ", false) == "あ"
+    let v = chip_label("ー", true)
+    assert v != "ー"
+    assert chip_label("あ", true) == "あ"
+}
+
+test "selected offset centres and clamps at zero" {
+    assert selected_scroll_offset(0.0, 34.0, 300.0) == 0.0
+    assert selected_scroll_offset(100.0, 34.0, 300.0) == 0.0
+    assert std.f32.abs(selected_scroll_offset(200.0, 34.0, 300.0) - 67.0) < 1e-5
+}
+
+priv fn nb_test_model() -> NeighborsModel {
+    NeighborsModel {
+        lines: [
+            NeighborLineModel { line: 0u64, chars: ["あ".clone(), "い".clone()] },
+            NeighborLineModel { line: 1u64, chars: ["う".clone()] },
+        ],
+        selected_line: 1u64,
+        selected_char: 0u64,
+    }
+}
+
+struct NbTestState {
+    lookups: u64 = 0u64
+    alts: u64 = 0u64
+}
+
+priv fn nb_test_draw(_s: NbTestState, mut v: ui.View<OverlayAction>) {
+    let theme = overlay_theme()
+    v.col("root", ui.Box { w: .Fixed { pt: 411.0 }, h: .Fixed { pt: 600.0 } }, |mut v| {
+        neighbors_strip(mut v, nb_test_model(), theme, NeighborsLayout {})
+    })
+}
+
+priv fn nb_test_on(mut s: NbTestState, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
+    match msg {
+        .Lookup { .. } => s.lookups += 1u64,
+        .Alternatives { .. } => s.alts += 1u64,
+        _ => (),
+    }
+    cmds
+}
+
+test "horizontal strip renders and actions route" {
+    let app = NbTestState {}
+    let w = ui.Scene.open<OverlayAction>(64, 411.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, nb_test_draw)
+    let strip = ui.key("root").child("neighbor-strip")
+    assert w.slab.v.decl.find(strip) is Option.Some(_)
+    assert w.slab.v.decl.find(strip.child("neighbor-selected-1-0")) is Option.Some(_)
+    let state = NbTestState {}
+    w.input_with(mut state, .Activate { id: strip.child("neighbor-0-0") }, nb_test_draw, nb_test_on)
+    w.input_with(mut state, .Activate { id: strip.child("neighbor-selected-1-0") }, nb_test_draw, nb_test_on)
+    assert state.lookups == 1u64 && state.alts == 1u64
+}
+
+priv fn nb_vert_draw(_s: NbTestState, mut v: ui.View<OverlayAction>) {
+    let theme = overlay_theme()
+    v.col("root", ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 600.0 } }, |mut v| {
+        neighbors_strip(
+            mut v,
+            nb_test_model(),
+            theme,
+            NeighborsLayout {
+                orientation: Orientation.Vertical,
+                is_landscape: true,
+                width: 42.0,
+                viewport_h: 600.0,
+                ..NeighborsLayout {}
+            },
+        )
+    })
+}
+
+test "vertical column variant renders" {
+    let app = NbTestState {}
+    let w = ui.Scene.open<OverlayAction>(64, 42.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, nb_vert_draw)
+    let col = ui.key("root").child("neighbor-column")
+    assert w.slab.v.decl.find(col) is Option.Some(_)
+    assert w.slab.v.decl.find(col.child("neighbor-selected-1-0")) is Option.Some(_)
+}

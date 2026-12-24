@@ -1,0 +1,343 @@
+/// Shared lookup sheet / panel ported from `jpdict-ui/src/lookup.rs`.
+namespace jp.ui
+
+pub struct LookupPanelModel {
+    pub line: u64 = 0u64
+    pub char: u64 = 0u64
+    pub word: str = ""
+    pub loading: bool = false
+    pub entries: Vec<jp.core.FormattedEntry> = []
+    pub show_pitch: bool = true
+    pub show_bookmark: bool = true
+    pub show_alternatives: bool = true
+    pub show_copy: bool = true
+    pub show_close: bool = true
+}
+
+pub fn LookupPanelModel.title(model: LookupPanelModel) -> str {
+    if model.word.len() == 0u64 {
+        if model.loading { "Looking up…".clone() } else { "No results".clone() }
+    } else {
+        model.word.clone()
+    }
+}
+
+pub fn LookupPanelModel.copy_text(model: LookupPanelModel) -> str {
+    if model.word.len() > 0u64 {
+        model.word.clone()
+    } else if model.entries.len() > 0u64 {
+        model.entries[0u64].term.clone()
+    } else {
+        ""
+    }
+}
+
+pub fn lookup_model_from_formatted(
+    line: u64,
+    char: u64,
+    word: str,
+    loading: bool,
+    entries: [jp.core.FormattedEntry],
+) -> LookupPanelModel {
+    let list: Vec<jp.core.FormattedEntry> = []
+    for e in entries { list.push(e.clone()) }
+    LookupPanelModel {
+        line,
+        char,
+        word: word.clone(),
+        loading,
+        entries: list,
+    }
+}
+
+pub struct PanelPlacement {
+    pub style: SheetStyle = SheetStyle.BottomSheet
+    pub panel_h: f32 = 300.0
+    pub at_top: bool = false
+    pub top_pin: Option<f32> = .None
+    pub bottom_pin: Option<f32> = .Some(0.0)
+    pub left_pin: Option<f32> = .None
+    pub right_pin: Option<f32> = .None
+    pub width: Option<f32> = .None
+    pub content_width: Option<f32> = .None
+    pub scroll_key: Option<str> = .None
+}
+
+pub fn panel_placement_sheet(
+    panel_h: f32,
+    at_top: bool,
+    top_pin: Option<f32>,
+    bottom_pin: Option<f32>,
+) -> PanelPlacement {
+    PanelPlacement {
+        style: SheetStyle.BottomSheet,
+        panel_h,
+        at_top,
+        top_pin,
+        bottom_pin,
+        left_pin: .None,
+        right_pin: .None,
+        width: .None,
+        content_width: .None,
+        scroll_key: .None,
+    }
+}
+
+pub fn panel_placement_side_column(width: f32, height: f32, right: bool) -> PanelPlacement {
+    let cw = width - SPACE_MD * 2.0
+    PanelPlacement {
+        style: SheetStyle.SideColumn { right },
+        panel_h: height,
+        at_top: true,
+        top_pin: .None,
+        bottom_pin: .None,
+        left_pin: .None,
+        right_pin: .None,
+        width: .Some(width),
+        content_width: .Some(if cw > 1.0 { cw } else { 1.0 }),
+        scroll_key: .Some("dict_scroll".clone()),
+    }
+}
+
+pub fn panel_placement_with_pins(
+    p: PanelPlacement,
+    left: Option<f32>,
+    top: Option<f32>,
+    right: Option<f32>,
+    bottom: Option<f32>,
+) -> PanelPlacement {
+    PanelPlacement {
+        style: p.style,
+        panel_h: p.panel_h,
+        at_top: p.at_top,
+        top_pin: top,
+        bottom_pin: bottom,
+        left_pin: left,
+        right_pin: right,
+        width: p.width,
+        content_width: p.content_width,
+        scroll_key: p.scroll_key.clone(),
+    }
+}
+
+/// Render the lookup sheet/panel.
+pub fn lookup_panel(
+    mut v: ui.View<OverlayAction>,
+    model: LookupPanelModel,
+    theme: Theme,
+    layout: PanelPlacement,
+) {
+    let line = model.line
+    let char = model.char
+    let panel_key = "dictionary-panel-${line}-${char}"
+    let sheet_w: ui.Sizing = match layout.style {
+        SheetStyle.BottomSheet => .Fill,
+        SheetStyle.SideColumn { .. } => {
+            let w = match layout.width { .Some(w) => w, .None => SHEET_SIDE_COLUMN_WIDTH }
+            .Fixed { pt: w }
+        }
+    }
+    let panel_h = if layout.panel_h > 1.0 { layout.panel_h } else { 1.0 }
+    let pst = v.style(ui.Style {
+        bg: .Some(theme.card),
+        pad: ui.Insets.all(SHEET_PADDING),
+        radius: match layout.style {
+            SheetStyle.BottomSheet => RADIUS_SHEET,
+            SheetStyle.SideColumn { .. } => 0.0,
+        },
+    })
+    v.col(panel_key.clone(), ui.Box {
+        w: sheet_w,
+        h: .Fixed { pt: panel_h },
+        gap: SHEET_GAP,
+        style: pst,
+    }, |mut v| {
+        // Header: alternatives / title / loading caption / copy / close.
+        v.row("lookup-header", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM, align: .Center }, |mut v| {
+            if model.show_alternatives {
+                circle_button(
+                    mut v,
+                    "lookup-alternatives-${line}-${char}",
+                    "候",
+                    SHEET_HEADER_BUTTON,
+                    theme,
+                    OverlayAction.Alternatives { line, char },
+                )
+            }
+            let title_st = v.style(ui.Style {
+                font: type_font(TYPE_SHEET_TITLE),
+                color: .Some(theme.text),
+            })
+            v.text_box("lookup-title", model.title(), .Fill, .Hug, title_st)
+            if model.loading && model.word.len() > 0u64 {
+                let cap_st = v.style(ui.Style {
+                    font: type_font(TYPE_SECTION),
+                    color: .Some(theme.text_secondary),
+                })
+                v.text("lookup-caption", "Looking up…", cap_st)
+            }
+            if model.show_copy {
+                let copy_text = model.copy_text()
+                circle_button(
+                    mut v,
+                    "lookup-copy",
+                    "⧉",
+                    SHEET_HEADER_BUTTON,
+                    theme,
+                    OverlayAction.Copy { text: copy_text, label: .Some("Word") },
+                )
+            }
+            if model.show_close {
+                circle_button(
+                    mut v,
+                    "lookup-close",
+                    "×",
+                    SHEET_HEADER_BUTTON,
+                    theme,
+                    OverlayAction.ClosePanel,
+                )
+            }
+        })
+
+        let scroll_key = match layout.scroll_key.clone() {
+            .Some(k) => k,
+            .None => "dictionary-scroll".clone(),
+        }
+        let content_w = match layout.content_width {
+            .Some(w) => w,
+            .None => SHEET_DESCRIPTION_WIDTH,
+        }
+        let text_w = content_w - ENTRY_CARD_PADDING * 2.0
+        let text_w = if text_w > 1.0 { text_w } else { 1.0 }
+        let opts_base = EntryOptions {
+            show_pitch: model.show_pitch,
+            show_bookmark: model.show_bookmark,
+            bookmark_saved: false,
+            bookmark_key: .None,
+            text_width: text_w,
+            show_copy_actions: true,
+        }
+        v.scroll(scroll_key, ui.Box { w: .Fill, h: .Fill, min_h: 0.0 }, |mut v| {
+            v.col("lookup-content", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM }, |mut v| {
+                if model.entries.len() == 0u64 {
+                    if !model.loading {
+                        let empty_st = v.style(ui.Style {
+                            font: type_font(TYPE_BODY),
+                            color: .Some(theme.text_secondary),
+                        })
+                        v.text("lookup-empty", "No results found", empty_st)
+                    }
+                } else {
+                    for i in 0..model.entries.len() {
+                        let entry = model.entries[i].clone()
+                        let opts = EntryOptions {
+                            bookmark_saved: entry.bookmark_saved,
+                            ..opts_base.clone()
+                        }
+                        entry_card(mut v, "lookup-entry-${i}", entry, theme, opts)
+                    }
+                }
+            })
+        })
+    })
+}
+
+priv fn lk_test_sample() -> LookupPanelModel {
+    let entry = jp.core.FormattedEntry {
+        term: "食べる".clone(),
+        reading_groups: [],
+        deinflection: .None,
+        dictionary_name: .None,
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+    LookupPanelModel {
+        line: 2u64,
+        char: 3u64,
+        word: "食べる".clone(),
+        entries: [entry],
+        ..LookupPanelModel {}
+    }
+}
+
+test "lookup title and copy text rules" {
+    let m = lk_test_sample()
+    assert m.title() == "食べる"
+    assert m.copy_text() == "食べる"
+    let m2 = LookupPanelModel { ..m.clone() }
+    m2.word = ""
+    assert m2.title() == "No results"
+    assert m2.copy_text() == "食べる"
+    m2.loading = true
+    assert m2.title() == "Looking up…"
+    m2.entries.clear()
+    assert m2.copy_text() == ""
+}
+
+struct LkTestState {
+    alts: u64 = 0u64
+    copies: u64 = 0u64
+    closes: u64 = 0u64
+}
+
+priv fn lk_test_draw(_s: LkTestState, mut v: ui.View<OverlayAction>) {
+    let theme = overlay_theme()
+    let root_st = v.style(ui.Style { bg: .Some(theme.bg) })
+    v.col("root", ui.Box { w: .Fixed { pt: 411.0 }, h: .Fixed { pt: 600.0 }, style: root_st }, |mut v| {
+        lookup_panel(
+            mut v,
+            lk_test_sample(),
+            theme,
+            panel_placement_sheet(300.0, false, .None, .Some(0.0)),
+        )
+    })
+}
+
+priv fn lk_test_on(mut s: LkTestState, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
+    match msg {
+        .Alternatives { .. } => s.alts += 1u64,
+        .Copy { .. } => s.copies += 1u64,
+        .ClosePanel => s.closes += 1u64,
+        _ => (),
+    }
+    cmds
+}
+
+test "lookup panel lays out and header actions activate" {
+    let app = LkTestState {}
+    let w = ui.Scene.open<OverlayAction>(64, 411.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, lk_test_draw)
+    let panel = ui.key("root").child("dictionary-panel-2-3")
+    assert w.slab.v.decl.find(panel) is Option.Some(_)
+    assert w.slab.v.decl.find(panel.child("lookup-header").child("lookup-alternatives-2-3")) is Option.Some(_)
+    assert w.slab.v.decl.find(panel.child("dictionary-scroll").child("lookup-content").child("lookup-entry-0")) is Option.Some(_)
+    let state = LkTestState {}
+    w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-alternatives-2-3") }, lk_test_draw, lk_test_on)
+    w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-copy") }, lk_test_draw, lk_test_on)
+    w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-close") }, lk_test_draw, lk_test_on)
+    assert state.alts == 1u64 && state.copies == 1u64 && state.closes == 1u64
+}
+
+priv fn lk_side_draw(_s: LkTestState, mut v: ui.View<OverlayAction>) {
+    let theme = overlay_theme()
+    let model = LookupPanelModel { loading: false, ..LookupPanelModel {} }
+    v.col("root", ui.Box { w: .Fixed { pt: 800.0 }, h: .Fixed { pt: 600.0 } }, |mut v| {
+        lookup_panel(
+            mut v,
+            model,
+            theme,
+            panel_placement_side_column(300.0, 600.0, true),
+        )
+    })
+}
+
+test "lookup panel empty and side column render" {
+    let app = LkTestState {}
+    let w = ui.Scene.open<OverlayAction>(64, 800.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, lk_side_draw)
+    let panel = ui.key("root").child("dictionary-panel-0-0")
+    assert w.slab.v.decl.find(panel) is Option.Some(_)
+    assert w.slab.v.decl.find(panel.child("dict_scroll").child("lookup-content").child("lookup-empty")) is Option.Some(_)
+}
