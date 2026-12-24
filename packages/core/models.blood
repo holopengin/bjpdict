@@ -117,6 +117,13 @@ pub struct FormattedEntry {
     pub bookmark_saved: bool
 }
 
+/// One matched term with its database rows and the chain that reached it.
+pub struct TermMatch {
+    pub term: str
+    pub entries: Vec<DictionaryEntry>
+    pub chain: Option<DeinflectionChain>
+}
+
 /// OCR result line shared by hosts and the overlay geometry helpers.
 pub struct LineResult {
     pub text: str = ""

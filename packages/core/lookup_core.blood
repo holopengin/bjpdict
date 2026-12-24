@@ -1,0 +1,712 @@
+/// Pure dictionary-lookup pipeline ported from
+/// `jpdict-core/src/lookup_core.rs`.
+///
+/// Accepts stored rows plus plain text and returns owned display data without
+/// opening a database or touching UI state.
+namespace jp.core
+
+/// Owned result of a dictionary lookup.
+pub struct LookupOutcome {
+    pub matches: Vec<FormattedEntry>
+    pub max_len: u64
+}
+
+/// One dictionary-form candidate produced for a query prefix.
+pub struct SearchCandidate {
+    pub term: str
+    pub required_types: Option<Vec<str>>
+    pub chain: Option<DeinflectionChain>
+}
+
+/// Candidates for one Unicode-character prefix length.
+pub struct CandidateGroup {
+    pub length: u64
+    pub candidates: Vec<SearchCandidate>
+}
+
+/// Prepared query variants, ready for a database query and result grouping.
+pub struct PreparedCandidates {
+    pub terms: std.Set<str>
+    pub by_length: Vec<CandidateGroup>
+}
+
+/// Database rows grouped under the matched dictionary terms.
+pub struct ProcessedResults {
+    pub matches: Vec<TermMatch>
+    pub max_len: u64
+}
+
+/// The search text for a tap: the next 20 global characters with full-width
+/// spaces (the blank placeholder) stripped.
+pub fn following_text(active_all_chars: [str], global_idx: u64) -> str {
+    let start = global_idx
+    if start > active_all_chars.len() { start = active_all_chars.len() }
+    let end = if start + 20u64 < active_all_chars.len() { start + 20u64 } else { active_all_chars.len() }
+    let joined = ""
+    let i = start
+    while i < end {
+        joined.push(active_all_chars[i])
+        i += 1u64
+    }
+    let out = ""
+    for c: u32 in joined.chars() {
+        if c != 0x3000u32 { out.push_scalar(c) }
+    }
+    out
+}
+
+/// Count U+3000 chars in the original text that were filtered out.
+pub fn expand_max_len(active_all_chars: [str], global_idx: u64, max_len: u64) -> u64 {
+    let i = global_idx
+    if i > active_all_chars.len() { i = active_all_chars.len() }
+    let seen_non_space: u64 = 0u64
+    let expanded: u64 = 0u64
+    while i < active_all_chars.len() {
+        if seen_non_space >= max_len { break }
+        expanded += 1u64
+        if active_all_chars[i] != "\u{3000}" { seen_non_space += 1u64 }
+        i += 1u64
+    }
+    expanded
+}
+
+/// The matched surface text, taken across the whole OCR stream.
+pub fn matched_term_at(active_all_chars: [str], global_idx: u64, term_len: u64) -> str {
+    let out = ""
+    let i = global_idx
+    if i > active_all_chars.len() { i = active_all_chars.len() }
+    let taken: u64 = 0u64
+    while i < active_all_chars.len() {
+        if taken >= term_len { break }
+        let ch = active_all_chars[i]
+        if ch != "\u{3000}" {
+            out.push(ch)
+            taken += 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn lookup_prefix_chars(text: str, count: u64) -> str {
+    let out = ""
+    let n: u64 = 0u64
+    for c: u32 in text.chars() {
+        if n >= count { break }
+        out.push_scalar(c)
+        n += 1u64
+    }
+    out
+}
+
+priv fn lookup_push_deinflections(
+    deinflections: [DeinflectionResult],
+    same_as: str,
+    surface: str,
+    mut terms: std.Set<str>,
+    mut candidates: Vec<SearchCandidate>,
+) {
+    for d in deinflections {
+        if d.term == same_as || d.reasons.len() == 0u64 { continue }
+        let required_types: Option<Vec<str>> = if d.rule_types.len() == 0u64 {
+            .None
+        } else {
+            .Some(d.rule_types.clone())
+        };
+        candidates.push(SearchCandidate {
+            term: d.term.clone(),
+            required_types,
+            chain: .Some(DeinflectionChain {
+                surface: surface.clone(),
+                steps: d.reasons.clone(),
+            }),
+        })
+        if !terms.contains_str(d.term) {
+            terms.insert(d.term.clone())
+        }
+    }
+}
+
+/// Prepare search candidates from the following text.
+pub fn prepare_search_candidates(following_text: str, deinflector: Deinflector) -> PreparedCandidates {
+    let terms = std.Set.new<str>()
+    let by_length: Vec<CandidateGroup> = []
+    let max_len = std.text.char_count(following_text)
+
+    let remaining: u64 = max_len
+    while remaining > 0u64 {
+        let len = remaining
+        let query_text_raw = lookup_prefix_chars(following_text, len)
+        let query_text = normalize(query_text_raw)
+        let modernised = kana_orthography_modernise(query_text)
+        let sound_changed = kana_sound_changes_modernise(modernised)
+
+        let variants: Vec<str> = []
+        let raw_variants: [str; 8] = [
+            query_text_raw.clone(),
+            query_text.clone(),
+            katakana_to_hiragana(query_text),
+            collapse_emphatic(query_text),
+            modernised.clone(),
+            katakana_to_hiragana(modernised),
+            sound_changed.clone(),
+            katakana_to_hiragana(sound_changed),
+        ]
+        for variant in raw_variants {
+            let present = false
+            for existing in variants {
+                if existing == variant { present = true; break }
+            }
+            if !present { variants.push(variant.clone()) }
+        }
+
+        let deinflections = deinflector.deinflect(query_text)
+        let modernised_deinflections: Vec<DeinflectionResult> = if modernised != query_text {
+            deinflector.deinflect(modernised)
+        } else {
+            []
+        }
+        let sound_changed_deinflections: Vec<DeinflectionResult> = if sound_changed != modernised {
+            deinflector.deinflect(sound_changed)
+        } else {
+            []
+        }
+
+        let candidates: Vec<SearchCandidate> = []
+        for variant in variants {
+            candidates.push(SearchCandidate {
+                term: variant.clone(),
+                required_types: .None,
+                chain: .None,
+            })
+            if !terms.contains_str(variant) {
+                terms.insert(variant.clone())
+            }
+        }
+
+        lookup_push_deinflections(
+            deinflections.view_of(),
+            query_text,
+            query_text_raw,
+            mut terms,
+            mut candidates,
+        )
+        lookup_push_deinflections(
+            modernised_deinflections.view_of(),
+            modernised,
+            query_text_raw,
+            mut terms,
+            mut candidates,
+        )
+        lookup_push_deinflections(
+            sound_changed_deinflections.view_of(),
+            sound_changed,
+            query_text_raw,
+            mut terms,
+            mut candidates,
+        )
+
+        by_length.push(CandidateGroup { length: len, candidates })
+        remaining -= 1u64
+    }
+    PreparedCandidates { terms, by_length }
+}
+
+priv fn lookup_split_space(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in std.text.split(s, " ") {
+        if piece.len > 0u64 { out.push(piece.clone()) }
+    }
+    out
+}
+
+/// Process database rows into term matches.
+pub fn process_results(
+    db_results: [DictionaryEntry],
+    prepared: PreparedCandidates,
+    following_text: str,
+) -> ProcessedResults {
+    let results_by_term: Vec<(str, Vec<DictionaryEntry>)> = []
+    for entry in db_results {
+        let kanji = entry.kanji.clone()
+        let pos: Option<u64> = .None
+        for j in 0..results_by_term.len() {
+            if results_by_term[j].0 == kanji {
+                pos = .Some(j)
+                break
+            }
+        }
+        match pos {
+            .Some(p) => results_by_term[p].1.push(entry.clone()),
+            .None => {
+                let rows: Vec<DictionaryEntry> = []
+                rows.push(entry.clone())
+                results_by_term.push((kanji.clone(), rows))
+            }
+        }
+        if entry.reading != entry.kanji {
+            let reading = entry.reading.clone()
+            let rpos: Option<u64> = .None
+            for j in 0..results_by_term.len() {
+                if results_by_term[j].0 == reading {
+                    rpos = .Some(j)
+                    break
+                }
+            }
+            match rpos {
+                .Some(p) => results_by_term[p].1.push(entry.clone()),
+                .None => {
+                    let rows: Vec<DictionaryEntry> = []
+                    rows.push(entry.clone())
+                    results_by_term.push((reading, rows))
+                }
+            }
+        }
+    }
+
+    let matches: Vec<TermMatch> = []
+    let max_len: u64 = 0u64
+    for group in prepared.by_length {
+        let found: bool = false
+        for candidate in group.candidates {
+            let matched_index: Option<u64> = .None
+            for j in 0..results_by_term.len() {
+                if results_by_term[j].0 == candidate.term {
+                    matched_index = .Some(j)
+                    break
+                }
+            }
+            let Some(idx) = matched_index else { continue }
+            let term_entries = results_by_term[idx].1
+
+            let filtered: Vec<DictionaryEntry> = []
+            match candidate.required_types {
+                .Some(required_types) => {
+                    for entry in term_entries {
+                        let entry_tags = lookup_split_space(entry.rules)
+                        let keep = required_types.len() == 0u64
+                        if !keep {
+                            for req in required_types {
+                                for et in entry_tags {
+                                    if et == req { keep = true }
+                                }
+                            }
+                        }
+                        if !keep {
+                            let has_v_entry = false
+                            for et in entry_tags {
+                                if et.starts_with("v") { has_v_entry = true; break }
+                            }
+                            if has_v_entry {
+                                for req in required_types {
+                                    if req.starts_with("v") { keep = true }
+                                }
+                            }
+                        }
+                        if keep { filtered.push(entry.clone()) }
+                    }
+                }
+                .None => {
+                    let query_text = normalize(lookup_prefix_chars(following_text, group.length))
+                    for entry in term_entries {
+                        let is_kanji_entry = match entry.onyomi { .Some(_) => true, .None => false }
+                            || match entry.kunyomi { .Some(_) => true, .None => false }
+                        if !is_kanji_entry || entry.kanji == query_text {
+                            filtered.push(entry.clone())
+                        }
+                    }
+                }
+            }
+
+            if filtered.len() > 0u64 {
+                matches.push(TermMatch {
+                    term: candidate.term.clone(),
+                    entries: filtered,
+                    chain: candidate.chain.clone(),
+                })
+                found = true
+            }
+        }
+        if found && max_len == 0u64 {
+            max_len = group.length
+        }
+    }
+
+    let seen = std.Set.new<str>()
+    let kept: Vec<TermMatch> = []
+    for tm in matches {
+        if seen.insert(tm.term.clone()) {
+            kept.push(tm.clone())
+        }
+    }
+    ProcessedResults { matches: kept, max_len }
+}
+
+// ---------------------------------------------------------------------------
+// Result formatting
+// ---------------------------------------------------------------------------
+
+priv fn lookup_flush_group(
+    mut current_group_tags: Option<Vec<str>>,
+    mut current_group_senses: Vec<FormattedSense>,
+    mut group_seen_tags: std.Set<str>,
+    mut sense_groups: Vec<FormattedSenseGroup>,
+) {
+    let tags_opt: Option<Vec<str>> = std.mem.take(mut current_group_tags)
+    let Some(tags) = tags_opt else { return }
+    if current_group_senses.len() == 0u64 { return }
+    let is_forms: bool = false
+    for tag in tags {
+        if std.text.eq_ignore_ascii_case(tag, "Forms")
+            || std.text.eq_ignore_ascii_case(tag, "Other forms") {
+            is_forms = true
+        }
+    }
+    let filtered_tags: Vec<str> = []
+    for tag in tags {
+        if group_seen_tags.insert(tag.clone()) {
+            filtered_tags.push(tag.clone())
+        }
+    }
+    let senses: Vec<FormattedSense> = std.mem.take(mut current_group_senses)
+    sense_groups.push(FormattedSenseGroup {
+        tags: filtered_tags,
+        senses,
+        is_forms,
+        header: [],
+        trailing: [],
+    })
+}
+
+priv fn lookup_clone_opt(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+/// Format dictionary results into displayable entries.
+pub fn format_dictionary_results(
+    matches: [TermMatch],
+    dict_names: std.Map<i64, str>,
+) -> Vec<FormattedEntry> {
+    let entries: Vec<FormattedEntry> = []
+    for term_match in matches {
+        let pitch_entries: Vec<DictionaryEntry> = []
+        let term_entries: Vec<DictionaryEntry> = []
+        for entry in term_match.entries {
+            if pitch_positions_of(entry.definitions) is .Some(_) {
+                pitch_entries.push(entry.clone())
+            } else {
+                term_entries.push(entry.clone())
+            }
+        }
+        let pitch_by_reading: std.Map<str, Vec<i32>> = std.Map.new<str, Vec<i32>>()
+        for entry in pitch_entries {
+            let reading = match pitch_reading_of(entry.definitions) {
+                .Some(r) => r,
+                .None => entry.reading.clone(),
+            }
+            let positions: Vec<i32> = match pitch_positions_of(entry.definitions) {
+                .Some(p) => p,
+                .None => [],
+            }
+            let merged: Vec<i32> = match pitch_by_reading.get_cloned(reading) {
+                .Some(v) => v,
+                .None => [],
+            }
+            for p in positions { merged.push(p) }
+            pitch_by_reading.insert(reading, merged)
+        }
+        pitch_by_reading.for_each_mut(|_k: str, mut v: Vec<i32>| {
+            v.sort()
+            v.dedup()
+        })
+        if term_entries.len() == 0u64 { continue }
+
+        let by_dict: Vec<(i64, Vec<DictionaryEntry>)> = []
+        for entry in term_entries {
+            let did = entry.dictionary_id
+            let pos: Option<u64> = .None
+            for j in 0..by_dict.len() {
+                if by_dict[j].0 == did { pos = .Some(j); break }
+            }
+            match pos {
+                .Some(p) => by_dict[p].1.push(entry.clone()),
+                .None => {
+                    let rows: Vec<DictionaryEntry> = []
+                    rows.push(entry.clone())
+                    by_dict.push((did, rows))
+                }
+            }
+        }
+
+        for pair in move by_dict {
+            let dictionary_id = pair.0
+            let dict_entries = pair.1
+            let seen_glossaries = std.Set.new<str>()
+            let seen_row_glossaries = std.Set.new<str>()
+            let reading_groups: Vec<FormattedReadingGroup> = []
+
+            let grouped: Vec<(str, Vec<DictionaryEntry>)> = []
+            for entry in dict_entries {
+                let reading = entry.reading.clone()
+                let pos: Option<u64> = .None
+                for j in 0..grouped.len() {
+                    if grouped[j].0 == reading { pos = .Some(j); break }
+                }
+                match pos {
+                    .Some(p) => grouped[p].1.push(entry.clone()),
+                    .None => {
+                        let rows: Vec<DictionaryEntry> = []
+                        rows.push(entry.clone())
+                        grouped.push((reading, rows))
+                    }
+                }
+            }
+
+            for reading_pair in move grouped {
+                let reading = reading_pair.0
+                let reading_entries = reading_pair.1
+                let is_kanji_entry = if reading_entries.len() > 0u64 {
+                    match reading_entries[0].onyomi { .Some(_) => true, .None => false }
+                        || match reading_entries[0].kunyomi { .Some(_) => true, .None => false }
+                } else {
+                    false
+                }
+                let kanji_seen = std.Set.new<str>()
+                let kanji_variants: Vec<str> = []
+                for entry in reading_entries {
+                    if kanji_seen.insert(entry.kanji.clone()) {
+                        kanji_variants.push(entry.kanji.clone())
+                    }
+                }
+                let headwords: Vec<FormattedHeadword> = []
+                for kanji in move kanji_variants {
+                    let found_idx: u64 = 0u64
+                    let found: bool = false
+                    for j in 0..reading_entries.len() {
+                        if reading_entries[j].kanji == kanji {
+                            found_idx = j
+                            found = true
+                            break
+                        }
+                    }
+                    if !found { found_idx = 0u64 }
+                    let hw_entry = reading_entries[found_idx]
+                    let onyomi = lookup_clone_opt(hw_entry.onyomi)
+                    let kunyomi = lookup_clone_opt(hw_entry.kunyomi)
+                    headwords.push(FormattedHeadword { kanji, onyomi, kunyomi })
+                }
+
+                let sense_groups: Vec<FormattedSenseGroup> = []
+                let global_sense_num: u64 = 1u64
+                let group_seen_tags = std.Set.new<str>()
+                let current_group_tags: Option<Vec<str>> = .None
+                let current_group_senses: Vec<FormattedSense> = []
+
+                for entry in reading_entries {
+                    if !seen_row_glossaries.insert(entry.definitions.clone()) { continue }
+                    let definitions_value: std.json.Value = try {
+                        std.json.Value.parse(entry.definitions)?
+                    } catch {
+                        std.json.Bad { .. } => std.json.Value.Str { value: entry.definitions.clone() },
+                    }
+
+                    let meta_tags: Vec<str> = []
+                    let sense_tags: std.Map<u64, Vec<str>> = std.Map.new<u64, Vec<str>>()
+                    if entry.jlpt is .Some(jlpt) {
+                        if jlpt.len > 0u64 {
+                            meta_tags.push("jlpt: N${jlpt}")
+                        }
+                    }
+
+                    let segments: Vec<str> = std.text.split(entry.rules, " | ")
+                    let segment_indices: [u64; 2] = [0u64, 2u64]
+                    for segment_index in segment_indices {
+                        if segment_index < segments.len() {
+                            let segment = segments[segment_index]
+                            let current_sense: Option<u64> = .None
+                            for tag in lookup_split_space(segment) {
+                                let number_opt: Option<u64> = try {
+                                    .Some(std.text.parse_u64(tag)?)
+                                } catch {
+                                    std.Malformed { .. } | std.Overflow { .. } => .None,
+                                }
+                                match number_opt {
+                                    .Some(number) => current_sense = .Some(number),
+                                    .None => {
+                                        if !tag.starts_with("grade:") {
+                                            match current_sense {
+                                                .Some(sense) => {
+                                                    let list: Vec<str> = match sense_tags.get_cloned(sense) {
+                                                        .Some(v) => v,
+                                                        .None => [],
+                                                    }
+                                                    list.push(tag.clone())
+                                                    sense_tags.insert(sense, list)
+                                                }
+                                                .None => meta_tags.push(tag.clone()),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let seen_tags = std.Set.new<str>()
+                    let tags: Vec<str> = []
+                    for tag in meta_tags {
+                        if seen_tags.insert(tag.clone()) { tags.push(tag.clone()) }
+                    }
+                    match sense_tags.get_cloned(1u64) {
+                        .Some(list) => {
+                            for tag in list {
+                                if seen_tags.insert(tag.clone()) { tags.push(tag.clone()) }
+                            }
+                        }
+                        .None => (),
+                    }
+
+                    let parsed = parse_glossary_value(definitions_value)
+                    let parsed_structured = parsed.structured
+                    let parsed_groups = parsed.groups
+                    let parsed_plain = parsed.plain
+                    let parsed_trailing = parsed.trailing
+
+                    if parsed_structured {
+                        lookup_flush_group(
+                            mut current_group_tags,
+                            mut current_group_senses,
+                            mut group_seen_tags,
+                            mut sense_groups,
+                        )
+                        let group_count = parsed_groups.len()
+                        let last: u64 = if group_count > 0u64 { group_count - 1u64 } else { 0u64 }
+                        let index: u64 = 0u64
+                        for group in move parsed_groups {
+                            let senses_out: Vec<FormattedSense> = []
+                            for nodes in group.senses {
+                                senses_out.push(FormattedSense {
+                                    index: global_sense_num,
+                                    nodes: nodes.clone(),
+                                })
+                                global_sense_num += 1u64
+                            }
+                            let trailing_out = group.trailing.clone()
+                            if index == last {
+                                let all: Vec<DefinitionNode> = []
+                                for n in parsed_trailing.clone() {
+                                    all.push(n.clone())
+                                }
+                                for n in trailing_out.clone() {
+                                    all.push(n.clone())
+                                }
+                                trailing_out = all
+                            }
+                            sense_groups.push(FormattedSenseGroup {
+                                tags: [],
+                                senses: senses_out,
+                                is_forms: false,
+                                header: group.header.clone(),
+                                trailing: trailing_out,
+                            })
+                            index += 1u64
+                        }
+                    } else {
+                        let same: bool = match current_group_tags.clone() {
+                            .None => true,
+                            .Some(existing) => existing == tags,
+                        }
+                        if same {
+                            current_group_tags = .Some(tags)
+                            current_group_senses.push(FormattedSense {
+                                index: global_sense_num,
+                                nodes: parsed_plain,
+                            })
+                            global_sense_num += 1u64
+                        } else {
+                            lookup_flush_group(
+                                mut current_group_tags,
+                                mut current_group_senses,
+                                mut group_seen_tags,
+                                mut sense_groups,
+                            )
+                            current_group_tags = .Some(tags)
+                            current_group_senses.push(FormattedSense {
+                                index: global_sense_num,
+                                nodes: parsed_plain,
+                            })
+                            global_sense_num += 1u64
+                        }
+                    }
+                }
+
+                lookup_flush_group(
+                    mut current_group_tags,
+                    mut current_group_senses,
+                    mut group_seen_tags,
+                    mut sense_groups,
+                )
+                let render_senses = if reading_entries.len() > 0u64 {
+                    seen_glossaries.insert(reading_entries[0].definitions.clone())
+                } else {
+                    true
+                }
+                let pitch_positions: Vec<i32> = match pitch_by_reading.get_cloned(reading) {
+                    .Some(v) => v,
+                    .None => [],
+                };
+                reading_groups.push(FormattedReadingGroup {
+                    reading,
+                    headwords,
+                    sense_groups,
+                    is_kanji_entry,
+                    pitch_positions,
+                    render_senses,
+                })
+            }
+
+            let bookmark: Option<BookmarkCandidate> = .None
+            match dict_names.lookup(dictionary_id) {
+                .Some(name) => {
+                    let found_pair: Option<(str, str)> = .None
+                    for gi in 0..reading_groups.len() {
+                        let group = reading_groups[gi]
+                        if group.headwords.len() > 0u64 {
+                            found_pair = .Some((group.headwords[0].kanji.clone(), group.reading.clone()))
+                            break
+                        }
+                    }
+                    match found_pair {
+                        .Some(pair) => {
+                            let rows: Vec<str> = []
+                            for entry in dict_entries {
+                                rows.push(entry.definitions.clone())
+                            }
+                            bookmark = .Some(BookmarkCandidate {
+                                kanji: pair.0,
+                                reading: pair.1,
+                                dictionary_name: name.clone(),
+                                definitions_text: plain_all_text(rows.view_of()),
+                            })
+                        }
+                        .None => (),
+                    }
+                }
+                .None => (),
+            }
+
+            entries.push(FormattedEntry {
+                term: term_match.term.clone(),
+                reading_groups,
+                deinflection: term_match.chain.clone(),
+                dictionary_name: dict_names.lookup(dictionary_id),
+                bookmark,
+                bookmark_saved: false,
+            })
+        }
+    }
+    entries
+}

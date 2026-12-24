@@ -104,11 +104,20 @@ fixture tests using `std.sys.SystemFs`):
   nodes, deinflection-pair skipping, fail-open fallbacks), glossary sense-group
   splitter, redirect target extraction with percent decoding, plain-text walker
   and flat JSON boundary; Jitendex fixture parity tests.
+- `lookup_core.blood`: following-text/blank-highlight helpers, prefix search
+  candidate preparation (normalization, pre-reform/sound-change variants,
+  deinflection chains), result processing with rule/reading/kanji filtering and
+  dedup, and dictionary result formatting (per-dictionary entries, reading
+  groups, headwords, pitch positions, sense groups/tags/headers/trailing,
+  bookmarks and plain-text snapshots).
+- `dictionary_models.blood`: `DictionaryEntry`/`DictionaryMeta`/`DictionaryTag`
+  row models moved into `jp.core` so the pure lookup pipeline consumes them
+  without a package cycle; `jp.data` retains settings/storage concerns.
 - `glyph.blood` + `LineResult` model: glyph paint/text/fit sizing, padded
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
-- Tests now 125 workspace tests (core 113, data 9, other package skeletons 3).
+- Tests now 132 workspace tests (core 122, data 7, other package skeletons 3).
 
 Data module in `packages/data`:
 

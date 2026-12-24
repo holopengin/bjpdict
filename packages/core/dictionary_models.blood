@@ -1,5 +1,7 @@
-/// Database schema models ported from `jpdict-core/src/data/models.rs`.
-namespace jp.data
+/// Dictionary storage row models ported from `jpdict-core/src/data/models.rs`.
+/// These live in `jp.core` because the pure lookup/formatting core consumes
+/// stored `DictionaryEntry` rows; `jp.data` owns SQLite-backed storage.
+namespace jp.core
 
 /// A single dictionary entry (term or kanji).
 @derive(std.Eq, std.Json)

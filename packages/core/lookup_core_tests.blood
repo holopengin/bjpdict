@@ -1,0 +1,298 @@
+/// Tests for `lookup_core.blood` ported from `jpdict-core/src/lookup_core.rs`
+/// and the formatting cases in `lookup.rs` / `overlay_state.rs`.
+namespace jp.core
+
+priv fn lct_entry(
+    move kanji: str,
+    move reading: str,
+    move definitions: str,
+    move rules: str,
+    dictionary_id: i64,
+) -> DictionaryEntry {
+    DictionaryEntry.new(kanji, reading, definitions, rules, 0i32, dictionary_id)
+}
+
+priv fn lct_kanji_entry(
+    move kanji: str,
+    move reading: str,
+    move definitions: str,
+    dictionary_id: i64,
+    move onyomi: Option<str>,
+    move kunyomi: Option<str>,
+) -> DictionaryEntry {
+    let e = DictionaryEntry.new(kanji, reading, definitions, "", 0i32, dictionary_id)
+    e.onyomi = onyomi
+    e.kunyomi = kunyomi
+    e
+}
+
+priv fn lct_dict_names(id: i64, name: str) -> std.Map<i64, str> {
+    let names: std.Map<i64, str> = std.Map.new<i64, str>()
+    names.insert(id, name.clone())
+    names
+}
+
+priv fn lct_defs_json(term: str) -> str needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("tests/data/jitendex/entries.json") ?? "{}"
+    let root: std.json.Value = std.json.Value.parse(text) ?? .Null
+    if root.get_view("entries") is .Some(entries) {
+        if entries is .List { items } {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let e = items.get(i)
+                if e.get_view("term") is .Some(t) {
+                    if t.as_str() is .Some(ts) {
+                        if ts == term {
+                            if e.get_view("definitions") is .Some(defs) {
+                                return std.json.encode(defs)
+                            }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+    "null"
+}
+
+test "following text strips blanks and highlight expansion counts them" {
+    let active: [str; 4] = ["食", "\u{3000}", "べ", "る"]
+    assert following_text(active, 0u64) == "食べる"
+    assert expand_max_len(active, 0u64, 2u64) == 3u64
+    assert expand_max_len(active, 0u64, 0u64) == 0u64
+    assert matched_term_at(active, 0u64, 2u64) == "食べ"
+    let cross: [str; 5] = ["日", "本", "\u{3000}", "語", "と"]
+    assert matched_term_at(cross, 0u64, 3u64) == "日本語"
+    assert following_text(cross, 2u64) == "語と"
+    assert following_text(cross, 99u64) == ""
+}
+
+test "prepare candidates normalizes, modernizes and deinflects prefixes" {
+    let raw = "{\"past\":[{\"kanaIn\":\"た\",\"kanaOut\":\"る\",\"rulesIn\":[],\"rulesOut\":[\"v1\"]}]}"
+    let Some(d) = Deinflector.from_json_str(raw) else { return assert false }
+    let prepared = prepare_search_candidates("食べた", d)
+    assert prepared.by_length.len() == 3u64
+    assert prepared.by_length[0].length == 3u64
+    assert prepared.by_length[1].length == 2u64
+    assert prepared.by_length[2].length == 1u64
+    assert prepared.terms.contains_str("食べた")
+    assert prepared.terms.contains_str("食べる")
+
+    let group = prepared.by_length[0]
+    let direct: Vec<str> = []
+    let chain_found = false
+    for c in group.candidates {
+        if c.required_types is .None {
+            direct.push(c.term.clone())
+            if c.term == "食べた" {
+                assert c.chain is .None
+            }
+        }
+        if c.term == "食べる" {
+            match c.required_types {
+                .Some(types) => assert types.len() == 1u64 && types[0] == "v1",
+                .None => assert false,
+            }
+            match c.chain {
+                .Some(ch) => assert ch.steps.len() == 1u64 && ch.steps[0] == "past",
+                .None => assert false,
+            }
+            chain_found = true
+        }
+    }
+    assert direct.contains("食べた")
+    assert chain_found
+
+    let modern = prepare_search_candidates("きやう", Deinflector.empty())
+    let terms3 = modern.by_length[0]
+    let has_modern = false
+    for c in terms3.candidates {
+        if c.term == "きょう" { has_modern = true }
+    }
+    assert has_modern
+    assert modern.terms.contains_str("きやう")
+    assert modern.terms.contains_str("きょう")
+}
+
+test "prepare candidates with shipped deinflector reaches dictionary forms" {
+    provide { std.sys.SystemFs } {
+        let text: str = std.sys.Fs.read_text("assets/deinflect.json") ?? "{}"
+        let Some(d) = Deinflector.from_json_str(text) else { return assert false }
+        let prepared = prepare_search_candidates("食べた", d)
+        assert prepared.terms.contains_str("食べる")
+        let first = prepared.by_length[0]
+        let found = false
+        for c in first.candidates {
+            if c.term == "食べる" {
+                found = true
+                match c.chain {
+                    .Some(ch) => assert ch.steps.contains("past"),
+                    .None => assert false,
+                }
+            }
+        }
+        assert found
+    }
+}
+
+test "process results filters rules, readings, kanji entries and dedups terms" {
+    let raw = "{\"past\":[{\"kanaIn\":\"た\",\"kanaOut\":\"る\",\"rulesIn\":[],\"rulesOut\":[\"v1\"]}]}"
+    let Some(d) = Deinflector.from_json_str(raw) else { return assert false }
+    let prepared = prepare_search_candidates("食べた", d)
+    let entries: Vec<DictionaryEntry> = []
+    entries.push(lct_entry("食べる", "たべる", "[\"to eat\"]", "v1", 1i64))
+    entries.push(lct_entry("食べる", "たべる", "[\"to eat\"]", "n", 1i64))
+    let processed = process_results(entries.view_of(), prepared, "食べた")
+    assert processed.max_len == 3u64
+    assert processed.matches.len() == 1u64
+    assert processed.matches[0].term == "食べる"
+    assert processed.matches[0].entries.len() == 1u64
+    assert processed.matches[0].entries[0].rules == "v1"
+    match processed.matches[0].chain {
+        .Some(ch) => {
+            assert ch.surface == "食べた" && ch.steps == ["past"]
+        }
+        .None => assert false,
+    }
+
+    // A direct reading match must not include a kanji entry with that reading.
+    let prepared2 = prepare_search_candidates("しょく", Deinflector.empty())
+    let entries2: Vec<DictionaryEntry> = []
+    entries2.push(lct_entry("食う", "しょく", "[\"eat\"]", "", 1i64))
+    entries2.push(lct_kanji_entry("食", "しょく", "[\"meal\"]", 2i64, .Some("ショク"), .Some("たべる")))
+    let processed2 = process_results(entries2.view_of(), prepared2, "しょく")
+    assert processed2.matches.len() == 1u64
+    let saw_reading_only = false
+    for tm in processed2.matches {
+        if tm.term == "しょく" {
+            assert tm.entries.len() == 1u64
+            assert tm.entries[0].kanji == "食う"
+            assert tm.entries[0].definitions == "[\"eat\"]"
+            saw_reading_only = true
+        }
+    }
+    assert saw_reading_only
+
+    // Direct kanji query includes the kanji entry because its kanji matches.
+    let prepared3 = prepare_search_candidates("食", Deinflector.empty())
+    let processed3 = process_results(entries2.view_of(), prepared3, "食")
+    let saw_kanji = false
+    for tm in processed3.matches {
+        if tm.term == "食" {
+            for e in tm.entries { if e.dictionary_id == 2i64 { saw_kanji = true } }
+        }
+    }
+    assert saw_kanji
+}
+
+test "format results groups readings, senses, pitch and bookmarks" {
+    let entries: Vec<DictionaryEntry> = []
+    entries.push(lct_entry("食べる", "たべる", "[\"to eat\"]", "v1", 1i64))
+    entries.push(lct_entry(
+        "食べる",
+        "たべる",
+        "{\"reading\":\"たべる\",\"pitches\":[{\"position\":2},{\"position\":0},{\"position\":2}]}",
+        "",
+        1i64,
+    ))
+    let matches: Vec<TermMatch> = [TermMatch {
+        term: "食べる",
+        entries,
+        chain: .Some(DeinflectionChain { surface: "食べた", steps: ["past"] }),
+    }]
+    let out = format_dictionary_results(matches.view_of(), lct_dict_names(1i64, "JMdict"))
+    assert out.len() == 1u64
+    let entry = out[0]
+    assert entry.term == "食べる"
+    assert entry.dictionary_name is .Some("JMdict")
+    match entry.deinflection {
+        .Some(chain) => assert chain.surface == "食べた" && chain.steps == ["past"],
+        .None => assert false,
+    }
+    assert !entry.bookmark_saved
+    assert entry.reading_groups.len() == 1u64
+    let rg = entry.reading_groups[0]
+    assert rg.reading == "たべる"
+    assert !rg.is_kanji_entry
+    assert rg.render_senses
+    assert rg.pitch_positions == [0i32, 2i32]
+    assert rg.headwords.len() == 1u64 && rg.headwords[0].kanji == "食べる"
+    assert rg.headwords[0].onyomi is .None
+    assert rg.sense_groups.len() == 1u64
+    assert rg.sense_groups[0].senses.len() == 1u64
+    assert rg.sense_groups[0].senses[0].index == 1u64
+    assert rg.sense_groups[0].senses[0].nodes == [DefinitionNode.Text("to eat")]
+    match entry.bookmark {
+        .Some(bm) => {
+            assert bm.kanji == "食べる" && bm.reading == "たべる"
+            assert bm.dictionary_name == "JMdict" && bm.definitions_text == "to eat"
+        }
+        .None => assert false,
+    }
+}
+
+test "duplicate glossary rows and repeated reading entries do not multiply senses" {
+    let entries: Vec<DictionaryEntry> = []
+    entries.push(lct_entry("分", "ぶん", "[\"part\"]", "", 1i64))
+    entries.push(lct_entry("分", "ぶん", "[\"part\"]", "", 1i64))
+    let matches: Vec<TermMatch> = [TermMatch { term: "分", entries, chain: .None }]
+    let out = format_dictionary_results(matches.view_of(), lct_dict_names(1i64, "JMdict"))
+    assert out.len() == 1u64
+    assert out[0].reading_groups.len() == 1u64
+    let rg = out[0].reading_groups[0]
+    assert rg.render_senses
+    assert rg.sense_groups.len() == 1u64
+    assert rg.sense_groups[0].senses.len() == 1u64
+    match out[0].bookmark {
+        .Some(bm) => assert bm.definitions_text == "part",
+        .None => assert false,
+    }
+}
+
+test "format jitendex fixture splits sense groups and keeps forms trailing" {
+    provide { std.sys.SystemFs } {
+        let defs = lct_defs_json("支持杭")
+        let entries: Vec<DictionaryEntry> = []
+        entries.push(lct_entry("支持杭", "しじぐい", defs, "", 1i64))
+        let matches: Vec<TermMatch> = [TermMatch { term: "支持杭", entries, chain: .None }]
+        let out = format_dictionary_results(matches.view_of(), lct_dict_names(1i64, "Jitendex"))
+        assert out.len() == 1u64
+        assert out[0].reading_groups.len() == 1u64
+        let rg = out[0].reading_groups[0]
+        assert rg.sense_groups.len() == 1u64
+        let sg = rg.sense_groups[0]
+        assert sg.senses.len() == 1u64
+        assert sg.senses[0].index == 1u64
+        assert !sg.header.is_empty()
+        assert !sg.trailing.is_empty()
+        let has_table = false
+        for n in sg.trailing {
+            if n is .Table { .. } { has_table = true }
+        }
+        assert has_table
+        let tokens = dft_lookup_tokens(sg.senses[0].nodes.view_of())
+        assert tokens.contains("bearing pile")
+    }
+}
+
+priv fn dft_lookup_tokens(nodes: [DefinitionNode]) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in nodes {
+        match n {
+            .Text(t) => out.push(t.clone()),
+            .Tag { text } => out.push(text.clone()),
+            .Ruby { term, .. } => out.push(term.clone()),
+            .Group { nodes, .. } => {
+                for sub in dft_lookup_tokens(nodes.view_of()) { out.push(sub.clone()) }
+            }
+            .ListBlock { items, .. } => {
+                for item in items {
+                    for sub in dft_lookup_tokens(item.view_of()) { out.push(sub.clone()) }
+                }
+            }
+            _ => (),
+        }
+    }
+    out
+}
