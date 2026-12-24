@@ -94,6 +94,7 @@ pub struct BookmarkKey {
 
 /// Everything the bookmark toggle needs to save a headword without a second
 /// database read: identity plus snapshotted plain definition text.
+@derive(std.Eq)
 pub struct BookmarkCandidate {
     pub kanji: str
     pub reading: str
@@ -138,6 +139,7 @@ pub struct LineResult {
     pub crop_h: i32 = 0
     pub crop_x: i32 = 0
     pub crop_y: i32 = 0
+    pub overrides: std.Map<i32, (u32, f32)> = std.Map.new<i32, (u32, f32)>()
     pub seq_len_total: i32 = 0
     pub quad: Option<RotatedBox> = .None
     pub from_screen_text: bool = false
@@ -186,6 +188,28 @@ pub fn LineResult.set_char_at(mut line: LineResult, char_idx: u64, new_char: u32
     for c in chars { out.push_scalar(c) }
     line.text = out
     .Some(old)
+}
+
+pub struct NeighborChar {
+    pub text: str
+    pub is_selected: bool
+    pub char_idx: u64
+}
+
+pub struct NeighborLine {
+    pub chars: Vec<NeighborChar>
+    pub line_idx: u64
+}
+
+pub struct AlternativeChar {
+    pub char: u32
+    pub is_selected: bool
+    pub source: OovSource
+}
+
+pub struct AlternativesUiState {
+    pub candidates: Vec<AlternativeChar>
+    pub show_manual_input: bool
 }
 
 test "bookmark candidate key carries the natural identity" {

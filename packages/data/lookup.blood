@@ -355,3 +355,30 @@ pub fn lookup_definition_text(
 ) -> Vec<jp.core.FormattedEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
     lookup_search_definitions(mut db, query, RESULT_LIMIT)?
 }
+
+/// Synchronous session lookup convenience: blank routes to alternatives,
+/// cached outcomes skip the DB, misses call the shared term+kanji chain and
+/// feed the outcome/failure back through the session token guard.
+pub fn overlay_lookup_now(
+    mut session: jp.core.OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+    mut db: DictionaryDatabase,
+    deinflector: jp.core.Deinflector,
+) -> Vec<jp.core.Effect> needs { std.sys.Fs } {
+    if session.is_blank_at(line_idx, char_idx) {
+        return session.open_alternatives(line_idx, char_idx)
+    }
+    let Some(plan) = session.prepare_lookup(line_idx, char_idx) else { return [] }
+    if plan.cached is .Some(_) { return [] }
+    match lookup_term_with_kanji(
+        mut db,
+        deinflector.clone(),
+        plan.active_all_chars.view_of(),
+        plan.global_idx,
+        plan.window.clone(),
+    ) {
+        .Some(outcome) => session.apply_lookup(line_idx, char_idx, plan.token, outcome),
+        .None => session.lookup_failed(line_idx, char_idx, plan.token),
+    }
+}

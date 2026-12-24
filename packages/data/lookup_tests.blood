@@ -251,3 +251,159 @@ test "bookmark candidate and saved state are stamped by lookup" {
         assert saved.matches[0].bookmark_saved
     }
 }
+
+priv fn lt_session(
+    lines: [jp.core.LineResult],
+) -> jp.core.OverlaySession {
+    let s = jp.core.OverlaySession.new(1024u32, 768u32, 1024.0, 768.0)
+    let no_boxes: [jp.core.BoundingBox] = []
+    s.set_lines(lines, no_boxes)
+    s
+}
+
+priv fn lt_session_line(
+    text: str,
+    l: i32,
+    t: i32,
+) -> jp.core.LineResult {
+    let line = jp.core.LineResult {}
+    line.text = text.clone()
+    let len = std.text.char_count(text)
+    let i: u64 = 0u64
+    while i < len {
+        let x = l + i.to_i32() * 10i32
+        line.char_boxes.push(jp.core.BoundingBox.from_ltrb(x, t, x + 10i32, t + 10i32))
+        i += 1u64
+    }
+    for ch: u32 in text.chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        line.alternatives.push(pair)
+    }
+    line
+}
+
+test "overlay lookup now resolves deinflection kanji pass and caches outcomes" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let jm = db.insert_dictionary("JMdict", 0i32)?
+        let kd = db.insert_dictionary("KANJIDIC", 1i32)?
+        let kd_entry = lt_kanji_entry("日", "にち", "", "[\"day\"]", kd, .Some("ニチ"), .Some("ひ"))
+        db.insert_entries([
+            lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", jm),
+            lt_entry("日本語", "にほんご", "n", "[\"Japanese language\"]", jm),
+            kd_entry,
+        ])?
+        let lines: Vec<jp.core.LineResult> = [
+            lt_session_line("食べた", 0, 0),
+            lt_session_line("日本語", 0, 20),
+        ]
+        let s = lt_session(lines.view_of())
+        let raw = "{\"past\":[{\"kanaIn\":\"た\",\"kanaOut\":\"る\",\"rulesIn\":[],\"rulesOut\":[\"v1\"]}]}"
+        let .Some(deinf) = jp.core.Deinflector.from_json_str(raw) else { assert false; return }
+        assert overlay_lookup_now(mut s, 0u64, 0u64, mut db, deinf.clone()).len() == 0u64
+        let .Some(snapshot) = s.current_lookup.clone() else { assert false; return }
+        assert snapshot.max_len == 3u64
+        assert snapshot.word == "食べた"
+        assert snapshot.entries[0u64].term == "食べる"
+        let .Some(chain) = snapshot.entries[0u64].deinflection else { assert false; return }
+        assert chain.surface == "食べた"
+        assert chain.steps == ["past"]
+        assert s.selection_len == 3u64
+        assert s.highlight_coords() == [(0u64, 0u64), (0u64, 1u64), (0u64, 2u64)]
+        assert s.lookup_cache_len() == 1u64
+        assert s.tap_glyph(0u64, 0u64).len() == 0u64
+        assert s.lookup_state == .Ready
+
+        let _ = overlay_lookup_now(mut s, 1u64, 0u64, mut db, deinf.clone())
+        let .Some(snap2) = s.current_lookup.clone() else { assert false; return }
+        let terms: Vec<str> = []
+        for e in snap2.entries { terms.push(e.term.clone()) }
+        assert terms == ["日本語", "日"]
+
+        let _ = overlay_lookup_now(mut s, 0u64, 2u64, mut db, deinf)
+        let before = s.lookup_cache_len()
+        assert s.lookup_state == .Empty
+        let _ = s.tap_glyph(0u64, 2u64)
+        assert s.lookup_state == .Empty
+        assert s.lookup_cache_len() == before
+        match s.current_lookup {
+            .Some(cur) => assert cur.entries.len() == 0u64,
+            .None => assert false,
+        }
+    }
+}
+
+test "overlay lookup now splices redirect targets with redirect chain" {
+    provide { std.sys.MemFs } {
+        let pure_single = "[{\"content\": {\"content\": [\"⟶\", {\"content\": \"あかん\", \"href\": \"?query=あかん&wildcards=off\", \"lang\": \"ja\", \"tag\": \"a\"}], \"style\": {\"fontSize\": \"130%\"}, \"tag\": \"span\"}, \"type\": \"structured-content\"}]"
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([
+            lt_entry("あかーん", "あかーん", "", pure_single, did),
+            lt_entry("あかん", "あかん", "", "[\"to not do\"]", did),
+        ])?
+        let lines: Vec<jp.core.LineResult> = [lt_session_line("あかーん", 0, 0)]
+        let s = lt_session(lines.view_of())
+        let _ = overlay_lookup_now(mut s, 0u64, 0u64, mut db, jp.core.Deinflector.empty())
+        let .Some(snap) = s.current_lookup.clone() else { assert false; return }
+        let terms: Vec<str> = []
+        for e in snap.entries { terms.push(e.term.clone()) }
+        assert terms == ["あかーん", "あかん"]
+        let target_idx: Option<u64> = .None
+        let ti: u64 = 0u64
+        while ti < snap.entries.len() {
+            if snap.entries[ti].term == "あかん" { target_idx = .Some(ti) }
+            ti += 1u64
+        }
+        let .Some(idx) = target_idx else { assert false; return }
+        let .Some(chain) = snap.entries[idx].deinflection else { assert false; return }
+        assert chain.surface == "あかーん"
+        assert chain.steps == ["redirect"]
+    }
+}
+
+test "overlay bookmark candidate stamp toggle effects and db persistence" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        db.insert_entries([lt_entry("食べる", "たべる", "v1", "[\"to eat\"]", did)])?
+        let lines: Vec<jp.core.LineResult> = [lt_session_line("食べる", 0, 0)]
+        let s = lt_session(lines.view_of())
+        let _ = overlay_lookup_now(mut s, 0u64, 0u64, mut db, jp.core.Deinflector.empty())
+        let .Some(snap) = s.current_lookup.clone() else { assert false; return }
+        let .Some(candidate) = snap.entries[0u64].bookmark.clone() else { assert false; return }
+        assert candidate.kanji == "食べる"
+        assert candidate.reading == "たべる"
+        assert candidate.dictionary_name == "JMdict"
+        assert candidate.definitions_text == "to eat"
+        assert !snap.entries[0u64].bookmark_saved
+
+        let effects = s.toggle_bookmark_effects("食べる")
+        assert effects.len() == 2u64
+        assert effects[0u64] == jp.core.Effect.PersistBookmark { candidate: candidate.clone(), saved: true }
+        assert effects[1u64] == jp.core.Effect.Toast { text: "Bookmarked 食べる" }
+        match s.current_lookup {
+            .Some(cur) => assert cur.entries[0u64].bookmark_saved,
+            .None => assert false,
+        }
+        assert s.lookup_cache_len() == 0u64
+        match s.view_snapshot().lookup {
+            .Some(l) => assert l.bookmarked,
+            .None => assert false,
+        }
+
+        let saved = toggle_bookmark(mut db, candidate.clone())?
+        assert saved
+        let _ = overlay_lookup_now(mut s, 0u64, 0u64, mut db, jp.core.Deinflector.empty())
+        match s.current_lookup {
+            .Some(cur) => assert cur.entries[0u64].bookmark_saved,
+            .None => assert false,
+        }
+        let unknown = s.toggle_bookmark_effects("存在しない")
+        assert unknown == [jp.core.Effect.Toast { text: "Cannot bookmark 存在しない" }]
+    }
+}

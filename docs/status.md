@@ -129,6 +129,16 @@ fixture tests using `std.sys.SystemFs`):
   slices), elision fit checks, sampled-ink threshold, ink-profile larger runs
   and scales, route recovery/dedup policy and whitespace-collapsed route char
   boxes; ports the full Rust screen-text regression suite.
+- `overlay_session.blood`: shared pure overlay state machine (installed lines
+  and derived global streams, cursor/selection/highlights, panels and tap/back
+  layer semantics, alternatives/OOV/variant/gap candidates, inline manual
+  correction, LRU(24) lookup cache, two-phase prepare/apply/fail lookup with
+  token guard, bookmark toggles/effects, copy targets/neighbour menus, lazy
+  nav graph with box cap and same-line fallback, gravity/fit/hit-test math,
+  refit and camelCase JSON snapshot including entries/senses/nodes). Added
+  missing model types (`AlternativeChar`, `AlternativesUiState`, `NeighborChar`,
+  `NeighborLine`, `LineResult.overrides`) and `data.lookup.overlay_lookup_now`
+  with the DB-backed session tests (deinflection/kanji/redirect/bookmark).
 - `packages/core/conformance_core_tests.blood` runs the committed
   `tests/conformance/cases` geometry, normalize, deinflection, furigana, gap,
   ruby_style and char_lm fixtures against the Blood ports.
@@ -140,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 230 workspace tests (core 158, data 69, other package skeletons 3).
+- Tests now 259 workspace tests (core 184, data 72, other package skeletons 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -171,9 +181,10 @@ Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
   English-gloss search.
 - `pkg/bsqlite` and `pkg/zip` dependencies resolved through pinned Blood lock.
 
-Next Stage 1 slices: port the remaining pure overlay session layer
-(`overlay_session`), add the HTTP transport seam for verified downloads, and
-extend conformance runners as Stage 2 OCR FFI lands.
+Stage 1 pure core/data vertical slice is now complete (Stage 1/2 seam: HTTP
+transport stays behind the host downloader by decision; verified file/chunk
+hashing and all DB-backed lookup paths are ported). Next: Stage 2 OCR FFI
+native core and conformance runners, then UI/hosts.
 
 ## Stage 2+ — not started
 

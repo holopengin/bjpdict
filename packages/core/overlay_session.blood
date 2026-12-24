@@ -1,0 +1,2371 @@
+/// Shared pure overlay session state machine ported from
+/// `jpdict-core/src/overlay_session/{types,mod}.rs`.
+namespace jp.core
+
+pub const MAX_NAV_BOXES: u64 = 20_000u64
+pub const MIN_NAV_BOXES: u64 = 5u64
+pub const LOOKUP_CACHE_SIZE: u64 = 24u64
+
+@derive(Copy)
+pub struct CameraState {
+    pub scale: f32 = 1.0
+    pub tx: f32 = 0.0
+    pub ty: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub struct Cursor {
+    pub line: u64
+    pub char_idx: u64
+}
+
+pub fn Cursor.new(line: u64, char_idx: u64) -> Cursor {
+    Cursor { line, char_idx }
+}
+
+@derive(Copy, Eq)
+pub enum Panel {
+    Closed
+    Lookup
+    Alternatives
+}
+
+pub fn Panel.as_str(p: Panel) -> str {
+    match p {
+        .Closed => "closed",
+        .Lookup => "lookup",
+        .Alternatives => "alternatives",
+    }
+}
+
+@derive(std.Eq)
+pub enum Effect {
+    CloseOverlay
+    RequestLookup { line: u64, char_idx: u64, token: u64, window: str, global_idx: u64 }
+    RequestPreview { line: u64, char_idx: u64 }
+    Clipboard { value: str, label: str }
+    Toast { text: str }
+    PersistBookmark { candidate: BookmarkCandidate, saved: bool }
+}
+
+pub struct LookupPlan {
+    pub token: u64
+    pub line: u64
+    pub char_idx: u64
+    pub window: str
+    pub global_idx: u64
+    pub active_all_chars: Vec<str>
+    pub cached: Option<LookupOutcome>
+}
+
+@derive(Copy, Eq)
+pub enum LookupState {
+    Idle
+    Pending { token: u64 }
+    Ready
+    Empty
+}
+
+pub fn LookupState.is_loading(s: LookupState) -> bool {
+    s is .Pending { .. }
+}
+
+pub struct LookupSnapshot {
+    pub line: u64
+    pub char_idx: u64
+    pub window: str
+    pub word: str
+    pub max_len: u64
+    pub entries: Vec<FormattedEntry>
+    pub token: u64
+    pub generation: u64
+}
+
+pub fn LookupSnapshot.term(s: LookupSnapshot) -> str {
+    s.word.clone()
+}
+
+pub struct PendingLookup {
+    pub line: u64
+    pub char_idx: u64
+    pub token: u64
+    pub window: str
+    pub global_idx: u64
+}
+
+pub struct BookmarkToggle {
+    pub candidate: BookmarkCandidate
+    pub saved: bool
+}
+
+pub fn BookmarkToggle.toast_text(t: BookmarkToggle) -> str {
+    if t.saved {
+        "Bookmarked ${t.candidate.kanji}"
+    } else {
+        "Removed ${t.candidate.kanji}"
+    }
+}
+
+pub fn BookmarkToggle.into_effects(t: BookmarkToggle) -> Vec<Effect> {
+    let effects: Vec<Effect> = []
+    effects.push(Effect.PersistBookmark { candidate: t.candidate.clone(), saved: t.saved })
+    effects.push(Effect.Toast { text: t.toast_text() })
+    effects
+}
+
+pub struct LookupCache {
+    priv entries: Vec<(str, LookupOutcome)>
+    priv capacity: u64
+}
+
+pub fn LookupCache.new(capacity: u64) -> LookupCache {
+    LookupCache { entries: [], capacity }
+}
+
+pub fn LookupCache.len(c: LookupCache) -> u64 {
+    c.entries.len()
+}
+
+pub fn LookupCache.is_empty(c: LookupCache) -> bool {
+    c.entries.len() == 0u64
+}
+
+pub fn LookupCache.contains(c: LookupCache, window: str) -> bool {
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].0 == window { return true }
+        i += 1u64
+    }
+    false
+}
+
+pub fn LookupCache.peek(c: LookupCache, window: str) -> Option<LookupOutcome> {
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].0 == window { return .Some(c.entries[i].1.clone()) }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn LookupCache.get(mut c: LookupCache, window: str) -> Option<LookupOutcome> {
+    let found: i64 = -1i64
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].0 == window {
+            found = i.to_i64()
+            break
+        }
+        i += 1u64
+    }
+    if found < 0i64 { return .None }
+    let pos = found.to_u64()
+    let entry = c.entries[pos].clone()
+    let out = entry.1.clone()
+    let rebuilt: Vec<(str, LookupOutcome)> = []
+    let j: u64 = 0u64
+    while j < c.entries.len() {
+        if j != pos { rebuilt.push(c.entries[j].clone()) }
+        j += 1u64
+    }
+    rebuilt.push(entry)
+    c.entries = rebuilt
+    .Some(out)
+}
+
+pub fn LookupCache.put(mut c: LookupCache, window: str, outcome: LookupOutcome) {
+    if c.capacity == 0u64 { return }
+    let found: i64 = -1i64
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        if c.entries[i].0 == window {
+            found = i.to_i64()
+            break
+        }
+        i += 1u64
+    }
+    if found >= 0i64 {
+        let pos = found.to_u64()
+        let rebuilt: Vec<(str, LookupOutcome)> = []
+        let j: u64 = 0u64
+        while j < c.entries.len() {
+            if j != pos { rebuilt.push(c.entries[j].clone()) }
+            j += 1u64
+        }
+        c.entries = rebuilt
+    }
+    c.entries.push((window.clone(), outcome.clone()))
+    while c.entries.len() > c.capacity {
+        let shifted: Vec<(str, LookupOutcome)> = []
+        let k: u64 = 1u64
+        while k < c.entries.len() {
+            shifted.push(c.entries[k].clone())
+            k += 1u64
+        }
+        c.entries = shifted
+    }
+}
+
+pub fn LookupCache.clear(mut c: LookupCache) {
+    c.entries.clear()
+}
+
+pub fn LookupCache.windows(c: LookupCache) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < c.entries.len() {
+        out.push(c.entries[i].0.clone())
+        i += 1u64
+    }
+    out
+}
+
+pub struct SelectionSnapshot {
+    pub line: u64
+    pub char_idx: u64
+    pub length: u64
+}
+
+pub struct SnapshotLine {
+    pub index: u64
+    pub text: str
+    pub chars: Vec<str>
+    pub boxes: Vec<[f32; 4]>
+    pub char_boxes: Vec<BoundingBox>
+    pub quad: Option<RotatedBox>
+    pub tilt: f32
+    pub vertical: bool
+    pub screen_text: bool
+    pub glyph_scale: f32
+    pub char_scales: Vec<f32>
+    pub half_width: Vec<bool>
+}
+
+pub struct SnapshotLookup {
+    pub line: u64
+    pub char_idx: u64
+    pub word: str
+    pub max_len: u64
+    pub window: str
+    pub entries: Vec<FormattedEntry>
+    pub loading: bool
+    pub bookmarked: bool
+    pub lookup_state: LookupState
+}
+
+pub struct SnapshotCandidate {
+    pub ch: str
+    pub selected: bool
+    pub source: str
+}
+
+pub struct SnapshotAlternatives {
+    pub line: u64
+    pub char_idx: u64
+    pub manual: bool
+    pub manual_active: bool
+    pub candidates: Vec<SnapshotCandidate>
+}
+
+pub struct SnapshotNeighborLine {
+    pub line: u64
+    pub chars: Vec<str>
+}
+
+pub struct SnapshotNeighbors {
+    pub lines: Vec<SnapshotNeighborLine>
+    pub selected_line: u64
+    pub selected_char: u64
+}
+
+pub struct ViewSnapshot {
+    pub generation: u64
+    pub status: str
+    pub progress: Option<f32>
+    pub loading: bool
+    pub density: f32
+    pub status_bar_height: f32
+    pub image_width: u32
+    pub image_height: u32
+    pub window_width: f32
+    pub window_height: f32
+    pub lines: Vec<SnapshotLine>
+    pub line_boxes: Vec<BoundingBox>
+    pub selection: Option<SelectionSnapshot>
+    pub highlights: Vec<(u64, u64)>
+    pub lookup: Option<SnapshotLookup>
+    pub alternatives: Option<SnapshotAlternatives>
+    pub neighbors: Option<SnapshotNeighbors>
+    pub panel: Option<Panel>
+    pub manual_active: bool
+    pub toast: Option<str>
+    pub show_back: bool
+    pub show_diff: bool
+    pub face: FontFace
+    pub show_pitch: bool
+    pub overlay_screenshot_alpha: f32
+}
+
+@derive(Copy, Eq)
+pub struct GravityState {
+    pub landscape: GravityOption
+    pub portrait: GravityOption
+}
+
+@derive(Copy, Eq)
+pub enum GravityOption {
+    Start
+    End
+    Top
+    Bottom
+}
+
+pub fn gravity_option(g: Gravity) -> GravityOption {
+    match g {
+        .Start => .Start,
+        .End => .End,
+        .Top => .Top,
+        .Bottom => .Bottom,
+    }
+}
+
+pub struct OverlaySession {
+    pub lines: Vec<LineResult>
+    pub line_boxes: Vec<BoundingBox>
+    pub img_w: u32
+    pub img_h: u32
+    pub window_w: f32
+    pub window_h: f32
+    pub active_all_chars: Vec<str>
+    pub active_all_alternatives: Vec<Vec<(u32, f32)>>
+    pub cursor: Option<Cursor>
+    pub selection_len: u64
+    pub highlights: Vec<(u64, u64)>
+    pub is_controller_navigation: bool
+    pub last_landscape_gravity: Gravity
+    pub last_portrait_gravity: Gravity
+    pub panel: Panel
+    pub alternatives_anchor: Option<Cursor>
+    pub manual_active: bool
+    pub lookup_cache: LookupCache
+    pub current_lookup: Option<LookupSnapshot>
+    pub lookup_state: LookupState
+    pub lookup_token: u64
+    pub pending_lookup: Option<PendingLookup>
+    pub generation: u64
+    pub nav_graph: Option<NavGraph>
+    pub nav_positions: Vec<(f32, f32)>
+    pub nav_dirty: bool
+    pub global_data_updates: u64
+    pub nav_graph_builds: u64
+    pub char_lm: Option<CharLm>
+    pub oov_candidates: Option<OovCandidates>
+    pub kanji_variants: Option<KanjiVariantTable>
+    pub deinflector: Option<Deinflector>
+    pub status: str
+    pub progress: Option<f32>
+    pub loading: bool
+    pub toast: Option<str>
+    pub show_back: bool
+    pub show_diff: bool
+    pub face: FontFace
+    pub show_pitch: bool
+    pub overlay_screenshot_alpha: f32
+    pub density: f32
+    pub status_bar_height: f32
+}
+
+pub fn OverlaySession.new(img_w: u32, img_h: u32, window_w: f32, window_h: f32) -> OverlaySession {
+    OverlaySession {
+        lines: [],
+        line_boxes: [],
+        img_w,
+        img_h,
+        window_w,
+        window_h,
+        active_all_chars: [],
+        active_all_alternatives: [],
+        cursor: .None,
+        selection_len: 0u64,
+        highlights: [],
+        is_controller_navigation: false,
+        last_landscape_gravity: .Start,
+        last_portrait_gravity: .Top,
+        panel: .Closed,
+        alternatives_anchor: .None,
+        manual_active: false,
+        lookup_cache: LookupCache.new(LOOKUP_CACHE_SIZE),
+        current_lookup: .None,
+        lookup_state: .Idle,
+        lookup_token: 0u64,
+        pending_lookup: .None,
+        generation: 0u64,
+        nav_graph: .None,
+        nav_positions: [],
+        nav_dirty: true,
+        global_data_updates: 0u64,
+        nav_graph_builds: 0u64,
+        char_lm: .None,
+        oov_candidates: .None,
+        kanji_variants: .None,
+        deinflector: .None,
+        status: "",
+        progress: .None,
+        loading: false,
+        toast: .None,
+        show_back: false,
+        show_diff: false,
+        face: .Sans,
+        show_pitch: false,
+        overlay_screenshot_alpha: 0.86,
+        density: 1.0,
+        status_bar_height: 0.0,
+    }
+}
+
+priv fn os_char_count(text: str) -> u64 {
+    std.text.char_count(text)
+}
+
+priv fn os_char_at(text: str, idx: u64) -> Option<u32> {
+    let i: u64 = 0u64
+    for ch: u32 in text.chars() {
+        if i == idx { return .Some(ch) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn os_clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn os_chars_strings(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for ch: u32 in text.chars() {
+        let s = ""
+        s.push_scalar(ch)
+        out.push(s)
+    }
+    out
+}
+
+pub fn OverlaySession.set_window(mut s: OverlaySession, width: f32, height: f32) {
+    s.window_w = width
+    s.window_h = height
+}
+
+pub fn OverlaySession.set_image_size(mut s: OverlaySession, width: u32, height: u32) {
+    s.img_w = width
+    s.img_h = height
+}
+
+pub fn OverlaySession.set_overlay_screenshot_alpha(mut s: OverlaySession, alpha: f32) {
+    if !std.f32.is_nan(alpha) && alpha != std.f32.INFINITY && alpha != -std.f32.INFINITY {
+        s.overlay_screenshot_alpha = std.f32.clamp(alpha, 0.0, 1.0)
+    }
+}
+
+pub fn OverlaySession.install_char_lm(mut s: OverlaySession, lm: Option<CharLm>) {
+    s.char_lm = lm.clone()
+}
+
+pub fn OverlaySession.install_oov_candidates(mut s: OverlaySession, oov: Option<OovCandidates>) {
+    s.oov_candidates = oov.clone()
+}
+
+pub fn OverlaySession.install_kanji_variants(mut s: OverlaySession, variants: Option<KanjiVariantTable>) {
+    s.kanji_variants = variants.clone()
+}
+
+pub fn OverlaySession.install_deinflector(mut s: OverlaySession, deinflector: Option<Deinflector>) {
+    s.deinflector = deinflector.clone()
+}
+
+pub fn OverlaySession.set_lines(
+    mut s: OverlaySession,
+    lines: [LineResult],
+    line_boxes: [BoundingBox],
+) {
+    s.lines.clear()
+    let i: u64 = 0u64
+    while i < lines.len {
+        s.lines.push(lines[i].clone())
+        i += 1u64
+    }
+    s.line_boxes.clear()
+    let b: u64 = 0u64
+    while b < line_boxes.len {
+        s.line_boxes.push(line_boxes[b])
+        b += 1u64
+    }
+    s.cursor = .None
+    s.selection_len = 0u64
+    s.highlights.clear()
+    s.is_controller_navigation = false
+    s.panel = .Closed
+    s.alternatives_anchor = .None
+    s.manual_active = false
+    s.current_lookup = .None
+    s.pending_lookup = .None
+    s.lookup_state = .Idle
+    s.lookup_token = s.lookup_token.wrapping_add(1u64)
+    s.lookup_cache.clear()
+    s.generation = s.generation.wrapping_add(1u64)
+    s.refresh_global_data()
+}
+
+pub fn OverlaySession.update_global_data(mut s: OverlaySession) {
+    s.refresh_global_data()
+}
+
+priv fn OverlaySession.refresh_global_data(mut s: OverlaySession) {
+    s.global_data_updates = s.global_data_updates.wrapping_add(1u64)
+    s.active_all_chars.clear()
+    s.active_all_alternatives.clear()
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        let line = s.lines[li].clone()
+        for ch: u32 in line.text.chars() {
+            let one = ""
+            one.push_scalar(ch)
+            s.active_all_chars.push(one)
+        }
+        for alts in line.alternatives {
+            s.active_all_alternatives.push(alts.clone())
+        }
+        li += 1u64
+    }
+    s.nav_graph = .None
+    s.nav_positions.clear()
+    s.nav_dirty = true
+}
+
+pub fn OverlaySession.active_chars(s: OverlaySession) -> Vec<str> {
+    s.active_all_chars.clone()
+}
+
+pub fn OverlaySession.get_global_idx(s: OverlaySession, line_idx: u64, char_idx: u64) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < line_idx && i < s.lines.len() {
+        total += os_char_count(s.lines[i].text)
+        i += 1u64
+    }
+    total + char_idx
+}
+
+pub fn OverlaySession.get_coords_from_global_idx(s: OverlaySession, global_idx: u64) -> Option<(u64, u64)> {
+    let count: u64 = 0u64
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        let line_len = os_char_count(s.lines[li].text)
+        if global_idx < count + line_len {
+            return .Some((li, global_idx - count))
+        }
+        count += line_len
+        li += 1u64
+    }
+    .None
+}
+
+pub fn OverlaySession.current_cursor(s: OverlaySession) -> Option<(u64, u64)> {
+    match s.cursor {
+        .Some(c) => .Some((c.line, c.char_idx)),
+        .None => .None,
+    }
+}
+
+pub fn OverlaySession.ensure_cursor_position(mut s: OverlaySession) {
+    let valid = false
+    match s.cursor {
+        .Some(c) => {
+            if c.line < s.lines.len() && c.char_idx < os_char_count(s.lines[c.line].text) {
+                valid = true
+            }
+        }
+        .None => (),
+    }
+    if valid { return }
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        if s.lines[li].text.len > 0u64 {
+            s.cursor = .Some(Cursor.new(li, 0u64))
+            s.selection_len = 1u64
+            s.update_highlight_coords(li, 0u64, 1u64)
+            return
+        }
+        li += 1u64
+    }
+}
+
+pub fn OverlaySession.ensure_cursor(mut s: OverlaySession) {
+    s.ensure_cursor_position()
+}
+
+pub fn OverlaySession.set_cursor(mut s: OverlaySession, line_idx: u64, char_idx: u64) -> bool {
+    if line_idx >= s.lines.len() { return false }
+    if char_idx >= os_char_count(s.lines[line_idx].text) { return false }
+    s.cursor = .Some(Cursor.new(line_idx, char_idx))
+    s.selection_len = 1u64
+    s.update_highlight_coords(line_idx, char_idx, 1u64)
+    true
+}
+
+pub fn OverlaySession.highlight_coords(s: OverlaySession) -> Vec<(u64, u64)> {
+    s.highlights.clone()
+}
+
+pub fn OverlaySession.update_highlight_coords(
+    mut s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+    word_length: u64,
+) {
+    s.highlights.clear()
+    s.highlights.push((line_idx, char_idx))
+    let global_idx = s.get_global_idx(line_idx, char_idx)
+    let limit = if word_length > 1u64 { word_length } else { 1u64 }
+    let i: u64 = 1u64
+    while i < limit {
+        match s.get_coords_from_global_idx(global_idx + i) {
+            .Some(coords) => s.highlights.push(coords),
+            .None => (),
+        }
+        i += 1u64
+    }
+}
+
+pub fn OverlaySession.is_blank_at(s: OverlaySession, line_idx: u64, char_idx: u64) -> bool {
+    if line_idx >= s.lines.len() { return false }
+    match os_char_at(s.lines[line_idx].text, char_idx) {
+        .Some(ch) => ch == GAP_CHAR,
+        .None => false,
+    }
+}
+
+pub fn OverlaySession.move_selection(mut s: OverlaySession, dx: i32, dy: i32) -> Vec<Effect> {
+    if s.lines.len() == 0u64 { return [] }
+    if s.current_cursor() is .None { s.ensure_cursor_position() }
+    let Some(cursor) = s.cursor else { return [] }
+    let pos = cursor.line.to_i32()
+    let last_line = s.lines.len().to_i32() - 1i32
+    if pos > last_line { pos = last_line }
+    if dy != 0u32.to_i32() {
+        pos += dy
+        pos = os_clamp_i32(pos, 0i32, last_line)
+    }
+    let line_idx = pos.to_u64()
+    let char_count = os_char_count(s.lines[line_idx].text)
+    if char_count == 0u64 { return [] }
+    let ch = cursor.char_idx.to_i32()
+    if dx != 0 {
+        ch += dx
+        ch = os_clamp_i32(ch, 0i32, char_count.to_i32() - 1i32)
+    }
+    s.tap_glyph(line_idx, ch.to_u64())
+}
+
+pub fn OverlaySession.tap_glyph(mut s: OverlaySession, line_idx: u64, char_idx: u64) -> Vec<Effect> {
+    if line_idx >= s.lines.len() { return [] }
+    let Some(ch) = os_char_at(s.lines[line_idx].text, char_idx) else { return [] }
+    if ch == GAP_CHAR {
+        return s.open_alternatives(line_idx, char_idx)
+    }
+    match s.prepare_lookup(line_idx, char_idx) {
+        .Some(plan) => match plan.cached {
+            .None => {
+                let effects: Vec<Effect> = []
+                effects.push(Effect.RequestLookup {
+                    line: line_idx,
+                    char_idx,
+                    token: plan.token,
+                    window: plan.window.clone(),
+                    global_idx: plan.global_idx,
+                })
+                effects
+            }
+            .Some(_) => [],
+        },
+        .None => [],
+    }
+}
+
+pub fn OverlaySession.tap_outside(mut s: OverlaySession) -> Vec<Effect> {
+    s.close_layer()
+}
+
+pub fn OverlaySession.close_layer(mut s: OverlaySession) -> Vec<Effect> {
+    if s.manual_active {
+        s.manual_active = false
+        return []
+    }
+    match s.panel {
+        .Alternatives => {
+            s.panel = .Lookup
+            s.alternatives_anchor = .None
+            []
+        }
+        .Lookup => {
+            s.close_lookup_panel()
+            []
+        }
+        .Closed => {
+            let effects: Vec<Effect> = []
+            effects.push(Effect.CloseOverlay)
+            effects
+        }
+    }
+}
+
+pub fn OverlaySession.close_panel(mut s: OverlaySession) -> Vec<Effect> {
+    if s.manual_active {
+        s.manual_active = false
+        return []
+    }
+    match s.panel {
+        .Alternatives => {
+            s.panel = .Lookup
+            s.alternatives_anchor = .None
+            []
+        }
+        .Lookup => {
+            s.close_lookup_panel()
+            []
+        }
+        .Closed => [],
+    }
+}
+
+priv fn OverlaySession.close_lookup_panel(mut s: OverlaySession) {
+    s.panel = .Closed
+    s.alternatives_anchor = .None
+    s.manual_active = false
+    s.pending_lookup = .None
+    s.current_lookup = .None
+    s.lookup_state = .Idle
+    s.lookup_token = s.lookup_token.wrapping_add(1u64)
+    s.selection_len = 1u64
+    match s.cursor {
+        .Some(cursor) => s.update_highlight_coords(cursor.line, cursor.char_idx, 1u64),
+        .None => (),
+    }
+}
+
+pub fn OverlaySession.open_alternatives(mut s: OverlaySession, line_idx: u64, char_idx: u64) -> Vec<Effect> {
+    if line_idx >= s.lines.len() { return [] }
+    if char_idx >= os_char_count(s.lines[line_idx].text) { return [] }
+    let anchor = Cursor.new(line_idx, char_idx)
+    s.cursor = .Some(anchor)
+    s.selection_len = 1u64
+    s.update_highlight_coords(line_idx, char_idx, 1u64)
+    s.panel = .Alternatives
+    s.alternatives_anchor = .Some(anchor)
+    s.manual_active = false
+    if s.pending_lookup is .Some(_) || s.lookup_state.is_loading() {
+        s.pending_lookup = .None
+        s.lookup_state = .Idle
+        s.lookup_token = s.lookup_token.wrapping_add(1u64)
+    }
+    match s.current_lookup.clone() {
+        .Some(cur) => {
+            if cur.line != line_idx || cur.char_idx != char_idx {
+                s.current_lookup = .None
+                if s.lookup_state != .Idle { s.lookup_state = .Idle }
+            }
+        }
+        .None => (),
+    }
+    let effects: Vec<Effect> = []
+    effects.push(Effect.RequestPreview { line: line_idx, char_idx })
+    effects
+}
+
+pub fn OverlaySession.open_manual(mut s: OverlaySession) -> Vec<Effect> {
+    let anchor_opt: Option<Cursor> = match s.alternatives_anchor {
+        .Some(a) => .Some(a),
+        .None => s.cursor,
+    }
+    let Some(anchor) = anchor_opt else { return [] }
+    let effects: Vec<Effect> = []
+    if s.panel != .Alternatives || s.alternatives_anchor is .None {
+        effects = s.open_alternatives(anchor.line, anchor.char_idx)
+    }
+    s.manual_active = true
+    effects
+}
+
+pub fn OverlaySession.close_manual(mut s: OverlaySession) -> Vec<Effect> {
+    s.manual_active = false
+    []
+}
+
+pub fn OverlaySession.set_manual_active(mut s: OverlaySession, active: bool) {
+    s.manual_active = active
+}
+
+pub fn OverlaySession.alternatives_ui_state(
+    s: OverlaySession,
+    line: Option<u64>,
+    char_idx: Option<u64>,
+) -> Option<AlternativesUiState> {
+    let fallback: Option<Cursor> = match s.alternatives_anchor {
+        .Some(a) => .Some(a),
+        .None => s.cursor,
+    }
+    let line_idx: u64 = match line {
+        .Some(v) => v,
+        .None => match fallback {
+            .Some(c) => c.line,
+            .None => 0u64,
+        },
+    }
+    let resolved_char: u64 = match char_idx {
+        .Some(v) => v,
+        .None => match fallback {
+            .Some(c) => if c.line == line_idx { c.char_idx } else { 0u64 },
+            .None => 0u64,
+        },
+    }
+    let Some(candidates) = s.alternatives_candidates(line_idx, resolved_char) else { return .None }
+    .Some(AlternativesUiState { candidates, show_manual_input: true })
+}
+
+priv fn OverlaySession.alternatives_candidates(
+    s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+) -> Option<Vec<AlternativeChar>> {
+    if line_idx >= s.lines.len() { return .None }
+    let Some(current_char) = os_char_at(s.lines[line_idx].text, char_idx) else { return .None }
+    if current_char == GAP_CHAR {
+        let text = s.lines[line_idx].text.clone()
+        let raw = s.lines[line_idx].raw_alternatives.clone()
+        let context = context_before(text, char_idx)
+        let lm = s.char_lm.clone()
+        let ranked_raw = generate(raw, GAP_CANDIDATE_MAX, lm.clone(), context.view_of())
+        let ranked = if ranked_raw.len() == 0u64 {
+            fallback(GAP_CANDIDATE_MAX, lm.clone(), context.view_of())
+        } else {
+            ranked_raw
+        }
+        let candidates: Vec<AlternativeChar> = []
+        candidates.push(AlternativeChar { char: GAP_CHAR, is_selected: true, source: .Head })
+        let ranked_source: OovSource = if s.char_lm is .Some(_) { .Lm } else { .Head }
+        for ch in ranked {
+            candidates.push(AlternativeChar { char: ch, is_selected: false, source: ranked_source })
+        }
+        return .Some(candidates)
+    }
+    if char_idx >= s.lines[line_idx].alternatives.len() { return .None }
+    let alts_raw = s.lines[line_idx].alternatives[char_idx].clone()
+    let head: Vec<u32> = []
+    let idx: u64 = 0u64
+    while idx < alts_raw.len() && idx < 15u64 {
+        head.push(alts_raw[idx].0)
+        idx += 1u64
+    }
+    let oov = s.oov_candidates.clone()
+    let variant_forms: Vec<u32> = match s.kanji_variants {
+        .Some(table) => table.obsolete_forms_of(current_char),
+        .None => [],
+    }
+    let assembled = assemble_oov(current_char, head.view_of(), oov, variant_forms)
+    let out: Vec<AlternativeChar> = []
+    for item in assembled {
+        out.push(AlternativeChar {
+            char: item.ch,
+            is_selected: item.ch == current_char,
+            source: item.source,
+        })
+    }
+    .Some(out)
+}
+
+pub fn OverlaySession.neighbor_ui_state(s: OverlaySession) -> Vec<NeighborLine> {
+    let out: Vec<NeighborLine> = []
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        let chars: Vec<NeighborChar> = []
+        let ci: u64 = 0u64
+        for ch: u32 in s.lines[li].text.chars() {
+            let text = ""
+            text.push_scalar(ch)
+            let selected = false
+            match s.cursor {
+                .Some(c) => if c.line == li && c.char_idx == ci { selected = true },
+                .None => (),
+            }
+            chars.push(NeighborChar { text, is_selected: selected, char_idx: ci })
+            ci += 1u64
+        }
+        out.push(NeighborLine { chars, line_idx: li })
+        li += 1u64
+    }
+    out
+}
+
+pub fn OverlaySession.update_character(
+    mut s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+    new_char: u32,
+) -> Vec<Effect> {
+    if line_idx >= s.lines.len() { return [] }
+    let old_opt = s.lines[line_idx].set_char_at(char_idx, new_char)
+    let Some(old_char) = old_opt else { return [] }
+    s.lines[line_idx].overrides.insert(char_idx.to_i32(), (new_char, 1.0))
+    if old_char == GAP_CHAR {
+        let text = s.lines[line_idx].text.clone()
+        let raw = s.lines[line_idx].raw_alternatives.clone()
+        let context = context_before(text, char_idx)
+        let lm = s.char_lm.clone()
+        let ranked_raw = generate(raw, GAP_CANDIDATE_MAX, lm.clone(), context.view_of())
+        let ranked = if ranked_raw.len() == 0u64 {
+            fallback(GAP_CANDIDATE_MAX, lm.clone(), context.view_of())
+        } else {
+            ranked_raw
+        }
+        if char_idx < s.lines[line_idx].alternatives.len() {
+            let out: Vec<(u32, f32)> = []
+            out.push((GAP_CHAR, 0.0))
+            for ch in ranked { out.push((ch, 0.0)) }
+            s.lines[line_idx].alternatives[char_idx] = out
+        }
+    }
+    s.refresh_global_data()
+    s.pending_lookup = .None
+    s.lookup_token = s.lookup_token.wrapping_add(1u64)
+    s.current_lookup = .None
+    s.lookup_state = .Idle
+    s.alternatives_anchor = .None
+    s.manual_active = false
+    s.panel = .Lookup
+    match s.prepare_lookup(line_idx, char_idx) {
+        .Some(plan) => match plan.cached {
+            .None => {
+                let effects: Vec<Effect> = []
+                effects.push(Effect.RequestLookup {
+                    line: line_idx,
+                    char_idx,
+                    token: plan.token,
+                    window: plan.window.clone(),
+                    global_idx: plan.global_idx,
+                })
+                effects
+            }
+            .Some(_) => [],
+        },
+        .None => [],
+    }
+}
+
+pub fn OverlaySession.select_alternative(mut s: OverlaySession, ch: u32) -> Vec<Effect> {
+    let anchor_opt: Option<Cursor> = match s.alternatives_anchor {
+        .Some(a) => .Some(a),
+        .None => s.cursor,
+    }
+    let Some(anchor) = anchor_opt else { return [] }
+    if anchor.line >= s.lines.len() { return [] }
+    let Some(current) = os_char_at(s.lines[anchor.line].text, anchor.char_idx) else { return [] }
+    if current == ch {
+        s.panel = .Lookup
+        s.alternatives_anchor = .None
+        s.manual_active = false
+        return []
+    }
+    s.update_character(anchor.line, anchor.char_idx, ch)
+}
+
+pub fn OverlaySession.navigate_alternatives(
+    s: OverlaySession,
+    dir: GamepadAction,
+    landscape: bool,
+) -> Option<u32> {
+    let diff = alternatives_delta(dir, landscape)
+    if diff == 0 { return .None }
+    let anchor_opt: Option<Cursor> = match s.alternatives_anchor {
+        .Some(a) => .Some(a),
+        .None => s.cursor,
+    }
+    let Some(anchor) = anchor_opt else { return .None }
+    if anchor.line >= s.lines.len() { return .None }
+    let Some(current) = os_char_at(s.lines[anchor.line].text, anchor.char_idx) else { return .None }
+    let Some(ui) = s.alternatives_ui_state(.Some(anchor.line), .Some(anchor.char_idx)) else { return .None }
+    let candidates: Vec<u32> = []
+    let ci: u64 = 0u64
+    while ci < ui.candidates.len() {
+        candidates.push(ui.candidates[ci].char)
+        ci += 1u64
+    }
+    let current_index: i64 = -1i64
+    let k: u64 = 0u64
+    while k < candidates.len() {
+        if candidates[k] == current {
+            current_index = k.to_i64()
+            break
+        }
+        k += 1u64
+    }
+    if current_index < 0i64 { return .None }
+    let new_raw = os_clamp_i32(
+        current_index.to_i32() + diff,
+        0i32,
+        candidates.len().to_i32() - 1i32,
+    )
+    let new_index = new_raw.to_u64()
+    if new_index != current_index.to_u64() {
+        .Some(candidates[new_index])
+    } else {
+        .None
+    }
+}
+
+pub fn OverlaySession.navigate_alternatives_apply(
+    mut s: OverlaySession,
+    dir: GamepadAction,
+    landscape: bool,
+) -> Vec<Effect> {
+    match s.navigate_alternatives(dir, landscape) {
+        .Some(ch) => s.select_alternative(ch),
+        .None => [],
+    }
+}
+
+pub fn OverlaySession.lookup_window(s: OverlaySession, line_idx: u64, char_idx: u64) -> Option<(str, u64)> {
+    if line_idx >= s.lines.len() { return .None }
+    if char_idx >= os_char_count(s.lines[line_idx].text) { return .None }
+    let global_idx = s.get_global_idx(line_idx, char_idx)
+    if global_idx >= s.active_all_chars.len() { return .None }
+    let window = following_text(s.active_all_chars.view_of(), global_idx)
+    if window.len == 0u64 { return .None }
+    .Some((window, global_idx))
+}
+
+pub fn OverlaySession.lookup_cache_peek(s: OverlaySession, window: str) -> Option<LookupOutcome> {
+    s.lookup_cache.peek(window)
+}
+
+pub fn OverlaySession.lookup_cache_len(s: OverlaySession) -> u64 {
+    s.lookup_cache.len()
+}
+
+pub fn OverlaySession.lookup_cache_put(mut s: OverlaySession, window: str, outcome: LookupOutcome) {
+    s.lookup_cache.put(window, outcome)
+}
+
+pub fn OverlaySession.invalidate_lookup_cache(mut s: OverlaySession) {
+    s.lookup_cache.clear()
+}
+
+priv fn OverlaySession.anchor_glyph(mut s: OverlaySession, line_idx: u64, char_idx: u64) {
+    s.cursor = .Some(Cursor.new(line_idx, char_idx))
+    s.selection_len = 1u64
+    s.update_highlight_coords(line_idx, char_idx, 1u64)
+    s.panel = .Lookup
+    s.alternatives_anchor = .None
+    s.manual_active = false
+}
+
+pub fn OverlaySession.prepare_lookup(mut s: OverlaySession, line_idx: u64, char_idx: u64) -> Option<LookupPlan> {
+    if line_idx >= s.lines.len() { return .None }
+    let Some(current_char) = os_char_at(s.lines[line_idx].text, char_idx) else { return .None }
+    if current_char == GAP_CHAR { return .None }
+    s.anchor_glyph(line_idx, char_idx)
+    let global_idx = s.get_global_idx(line_idx, char_idx)
+    let window = if current_char == 0x3000u32 || global_idx >= s.active_all_chars.len() {
+        ""
+    } else {
+        following_text(s.active_all_chars.view_of(), global_idx)
+    }
+    if window.len == 0u64 {
+        s.pending_lookup = .None
+        s.current_lookup = .None
+        s.lookup_state = .Empty
+        s.lookup_token = s.lookup_token.wrapping_add(1u64)
+        s.selection_len = 1u64
+        s.update_highlight_coords(line_idx, char_idx, 1u64)
+        return .None
+    }
+    match s.pending_lookup.clone() {
+        .Some(pending) => {
+            let state_matches = match s.lookup_state {
+                .Pending { token } => token == pending.token,
+                _ => false,
+            }
+            let same_pending = pending.line == line_idx
+                && pending.char_idx == char_idx
+                && pending.window == window
+                && state_matches
+            if same_pending {
+                return .Some(LookupPlan {
+                    token: pending.token,
+                    line: line_idx,
+                    char_idx,
+                    window: window.clone(),
+                    global_idx,
+                    active_all_chars: s.active_all_chars.clone(),
+                    cached: .None,
+                })
+            }
+        }
+        .None => (),
+    }
+    s.lookup_token = s.lookup_token.wrapping_add(1u64)
+    let token = s.lookup_token
+    match s.lookup_cache.get(window) {
+        .Some(outcome) => {
+            s.apply_outcome_locked(line_idx, char_idx, global_idx, window, token, outcome.clone(), false)
+            .Some(LookupPlan {
+                token,
+                line: line_idx,
+                char_idx,
+                window: window.clone(),
+                global_idx,
+                active_all_chars: s.active_all_chars.clone(),
+                cached: .Some(outcome),
+            })
+        }
+        .None => {
+            s.current_lookup = .None
+            s.pending_lookup = .Some(PendingLookup {
+                line: line_idx,
+                char_idx,
+                token,
+                window: window.clone(),
+                global_idx,
+            })
+            s.lookup_state = .Pending { token }
+            s.selection_len = 1u64
+            s.update_highlight_coords(line_idx, char_idx, 1u64)
+            .Some(LookupPlan {
+                token,
+                line: line_idx,
+                char_idx,
+                window: window.clone(),
+                global_idx,
+                active_all_chars: s.active_all_chars.clone(),
+                cached: .None,
+            })
+        }
+    }
+}
+
+pub fn OverlaySession.apply_lookup(
+    mut s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+    token: u64,
+    outcome: LookupOutcome,
+) -> Vec<Effect> {
+    let valid_anchor = if line_idx < s.lines.len() {
+        char_idx < os_char_count(s.lines[line_idx].text)
+    } else {
+        false
+    }
+    if !valid_anchor { return [] }
+    match s.pending_lookup.clone() {
+        .Some(pending) => {
+            if pending.token == token && pending.line == line_idx && pending.char_idx == char_idx {
+                s.pending_lookup = .None
+                s.lookup_token = token
+                s.lookup_cache.put(pending.window.clone(), outcome.clone())
+                s.apply_outcome_locked(
+                    line_idx,
+                    char_idx,
+                    pending.global_idx,
+                    pending.window.clone(),
+                    token,
+                    outcome,
+                    false,
+                )
+            }
+            return []
+        }
+        .None => (),
+    }
+    if s.lookup_token == token {
+        match s.current_lookup.clone() {
+            .Some(current) => {
+                let ready_or_empty = match s.lookup_state {
+                    .Ready => true,
+                    .Empty => true,
+                    _ => false,
+                }
+                if current.line == line_idx && current.char_idx == char_idx && ready_or_empty {
+                    let global_idx = s.get_global_idx(line_idx, char_idx)
+                    s.lookup_cache.put(current.window.clone(), outcome.clone())
+                    s.apply_outcome_locked(
+                        line_idx,
+                        char_idx,
+                        global_idx,
+                        current.window.clone(),
+                        token,
+                        outcome,
+                        false,
+                    )
+                }
+            }
+            .None => (),
+        }
+    }
+    []
+}
+
+pub fn OverlaySession.lookup_failed(
+    mut s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+    token: u64,
+) -> Vec<Effect> {
+    let Some(pending) = s.pending_lookup.clone() else { return [] }
+    if pending.token != token || pending.line != line_idx || pending.char_idx != char_idx {
+        return []
+    }
+    s.pending_lookup = .None
+    let outcome = LookupOutcome { matches: [], max_len: 0u64 }
+    s.lookup_cache.put(pending.window.clone(), outcome.clone())
+    s.apply_outcome_locked(
+        line_idx,
+        char_idx,
+        pending.global_idx,
+        pending.window.clone(),
+        token,
+        outcome,
+        false,
+    )
+    []
+}
+
+priv fn OverlaySession.apply_outcome_locked(
+    mut s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+    global_idx: u64,
+    window: str,
+    token: u64,
+    outcome: LookupOutcome,
+    put_cache: bool,
+) {
+    let word = matched_term_at(s.active_all_chars.view_of(), global_idx, outcome.max_len)
+    let max_len = outcome.max_len
+    let state: LookupState = if outcome.matches.len() == 0u64 { .Empty } else { .Ready }
+    if put_cache {
+        s.lookup_cache.put(window, outcome.clone())
+    }
+    s.current_lookup = .Some(LookupSnapshot {
+        line: line_idx,
+        char_idx,
+        window: window.clone(),
+        word,
+        max_len,
+        entries: outcome.matches.clone(),
+        token,
+        generation: s.generation,
+    })
+    s.pending_lookup = .None
+    s.lookup_state = state
+    s.lookup_token = token
+    s.cursor = .Some(Cursor.new(line_idx, char_idx))
+    s.panel = .Lookup
+    s.alternatives_anchor = .None
+    s.manual_active = false
+    s.selection_len = if max_len > 1u64 { max_len } else { 1u64 }
+    s.update_highlight_coords(line_idx, char_idx, s.selection_len)
+}
+
+pub fn OverlaySession.toggle_bookmark(mut s: OverlaySession, term_or_key: str) -> Option<BookmarkToggle> {
+    let snapshot_opt = s.current_lookup.clone()
+    let Some(snapshot) = snapshot_opt else { return .None }
+    let found = false
+    let candidate_opt: Option<BookmarkCandidate> = .None
+    let saved = false
+    let entry_i: u64 = 0u64
+    while entry_i < snapshot.entries.len() {
+        let entry = snapshot.entries[entry_i]
+        let matches_term = entry.term == term_or_key
+        match entry.bookmark {
+            .Some(c) => {
+                let key_text = "${c.kanji}｜${c.reading}｜${c.dictionary_name}"
+                if key_text == term_or_key { matches_term = true }
+            }
+            .None => (),
+        }
+        if matches_term {
+            match entry.bookmark {
+                .Some(candidate) => {
+                    found = true
+                    candidate_opt = .Some(candidate.clone())
+                    saved = !entry.bookmark_saved
+                }
+                .None => (),
+            }
+            if found { break }
+        }
+        entry_i += 1u64
+    }
+    if !found { return .None }
+    let Some(candidate) = candidate_opt else { return .None }
+    let key = candidate.key()
+    let updated = snapshot.clone()
+    let i: u64 = 0u64
+    while i < updated.entries.len() {
+        match updated.entries[i].bookmark {
+            .Some(entry_bookmark) => {
+                if entry_bookmark.key() == key {
+                    updated.entries[i].bookmark_saved = saved
+                }
+            }
+            .None => (),
+        }
+        i += 1u64
+    }
+    s.current_lookup = .Some(updated)
+    s.lookup_cache.clear()
+    .Some(BookmarkToggle { candidate, saved })
+}
+
+pub fn OverlaySession.toggle_bookmark_effects(mut s: OverlaySession, term: str) -> Vec<Effect> {
+    match s.toggle_bookmark(term) {
+        .Some(toggle) => toggle.into_effects(),
+        .None => {
+            let effects: Vec<Effect> = []
+            effects.push(Effect.Toast { text: "Cannot bookmark ${term}" })
+            effects
+        }
+    }
+}
+
+priv fn OverlaySession.copy_context(
+    s: OverlaySession,
+    line_idx: u64,
+    char_idx: u64,
+) -> Option<(str, u64, Vec<FormattedEntry>)> {
+    if line_idx >= s.lines.len() { return .None }
+    if char_idx >= os_char_count(s.lines[line_idx].text) { return .None }
+    let Some(lookup) = s.current_lookup.clone() else { return .None }
+    if lookup.line != line_idx || lookup.char_idx != char_idx { return .None }
+    .Some((lookup.window.clone(), lookup.max_len, lookup.entries.clone()))
+}
+
+pub fn OverlaySession.copy_targets(s: OverlaySession, line_idx: u64, char_idx: u64) -> Vec<CopyTarget> {
+    match s.copy_context(line_idx, char_idx) {
+        .Some(ctx) => {
+            let (window, max_len, entries) = ctx
+            copy_targets(window, max_len, entries.view_of())
+        }
+        .None => [],
+    }
+}
+
+pub fn OverlaySession.neighbour_copy_menu(s: OverlaySession, line_idx: u64, char_idx: u64) -> Vec<CopyTarget> {
+    if line_idx >= s.lines.len() { return [] }
+    let Some(character_raw) = os_char_at(s.lines[line_idx].text, char_idx) else { return [] }
+    let character = ""
+    character.push_scalar(character_raw)
+    match s.copy_context(line_idx, char_idx) {
+        .Some(ctx) => {
+            let (window, max_len, entries) = ctx
+            neighbour_menu(window, max_len, character, entries.view_of())
+        }
+        .None => {
+            let empty: [FormattedEntry] = []
+            neighbour_menu("", 0u64, character, empty)
+        }
+    }
+}
+
+pub fn OverlaySession.rebuild_nav_if_dirty(mut s: OverlaySession) -> bool {
+    if !s.nav_dirty { return false }
+    s.build_nav_graph()
+    true
+}
+
+pub fn OverlaySession.build_nav_graph(mut s: OverlaySession) {
+    s.nav_graph_builds = s.nav_graph_builds.wrapping_add(1u64)
+    let boxes: Vec<BoundingBox> = []
+    let overflow = false
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        if boxes.len() + s.lines[li].char_boxes.len() > MAX_NAV_BOXES {
+            boxes.clear()
+            overflow = true
+            break
+        }
+        for b in s.lines[li].char_boxes { boxes.push(b) }
+        li += 1u64
+    }
+    if overflow || boxes.len() < MIN_NAV_BOXES || boxes.len() > MAX_NAV_BOXES {
+        s.nav_graph = .None
+        s.nav_positions.clear()
+    } else {
+        let graph = NavGraph.build(boxes.view_of())
+        s.nav_positions = graph.positions.clone()
+        s.nav_graph = .Some(graph)
+    }
+    s.nav_dirty = false
+}
+
+pub fn OverlaySession.mark_nav_dirty(mut s: OverlaySession) {
+    s.nav_graph = .None
+    s.nav_positions.clear()
+    s.nav_dirty = true
+}
+
+pub fn OverlaySession.navigate(mut s: OverlaySession, action: GamepadAction) -> bool {
+    let Some(dir) = navigate_direction(action) else { return false }
+    if s.lines.len() == 0u64 { return false }
+    s.ensure_cursor_position()
+    let Some(cursor) = s.cursor else { return false }
+    s.rebuild_nav_if_dirty()
+    let global = s.get_global_idx(cursor.line, cursor.char_idx)
+    if s.nav_graph is .Some(_) {
+        let target_opt: Option<u64> = match s.nav_graph {
+            .Some(graph) => graph.navigate(global, dir),
+            .None => .None,
+        }
+        let Some(target) = target_opt else { return false }
+        let Some(coords) = s.get_coords_from_global_idx(target) else { return false }
+        s.cursor = .Some(Cursor.new(coords.0, coords.1))
+        s.selection_len = 1u64
+        s.update_highlight_coords(coords.0, coords.1, 1u64)
+        s.is_controller_navigation = true
+        return true
+    }
+    match action {
+        .NavigateLeft | .NavigateRight => {
+            let delta: i64 = if action == .NavigateRight { 1i64 } else { -1i64 }
+            let char_count = os_char_count(s.lines[cursor.line].text)
+            let next = cursor.char_idx.to_i64() + delta
+            if next < 0i64 || next.to_u64() >= char_count {
+                return false
+            }
+            let char_idx = next.to_u64()
+            s.cursor = .Some(Cursor.new(cursor.line, char_idx))
+            s.selection_len = 1u64
+            s.update_highlight_coords(cursor.line, char_idx, 1u64)
+            s.is_controller_navigation = true
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn OverlaySession.image_fit(s: OverlaySession) -> (f32, f32, f32) {
+    let img_w = s.img_w.to_f32()
+    let img_h = s.img_h.to_f32()
+    let base_scale = if img_w > 0.0 && img_h > 0.0 {
+        std.f32.min(s.window_w / img_w, s.window_h / img_h)
+    } else {
+        1.0
+    }
+    let offset_x = (s.window_w - img_w * base_scale) / 2.0
+    let offset_y = (s.window_h - img_h * base_scale) / 2.0
+    (base_scale, offset_x, offset_y)
+}
+
+pub fn OverlaySession.screen_from_image(s: OverlaySession, x: f32, y: f32, camera: CameraState) -> (f32, f32) {
+    let (base_scale, offset_x, offset_y) = s.image_fit()
+    let total_scale = base_scale * camera.scale
+    (
+        x * total_scale + offset_x + camera.tx,
+        y * total_scale + offset_y + camera.ty,
+    )
+}
+
+pub fn OverlaySession.image_from_screen(s: OverlaySession, x: f32, y: f32, camera: CameraState) -> (f32, f32) {
+    let (base_scale, offset_x, offset_y) = s.image_fit()
+    let total_scale = base_scale * camera.scale
+    if std.f32.abs(total_scale) < 1.1920929e-7 {
+        return (x, y)
+    }
+    (
+        (x - offset_x - camera.tx) / total_scale,
+        (y - offset_y - camera.ty) / total_scale,
+    )
+}
+
+pub fn OverlaySession.update_gravity(
+    mut s: OverlaySession,
+    tapped_box: BoundingBox,
+    camera: CameraState,
+) -> Gravity {
+    let center_x = tapped_box.x.to_f32() + tapped_box.w.to_f32() / 2.0
+    let center_y = tapped_box.y.to_f32() + tapped_box.h.to_f32() / 2.0
+    let (screen_x, screen_y) = s.screen_from_image(center_x, center_y, camera)
+    if s.window_w > s.window_h {
+        s.last_landscape_gravity = if screen_x < s.window_w / 2.0 { .End } else { .Start }
+        s.last_landscape_gravity
+    } else {
+        s.last_portrait_gravity = if screen_y < s.window_h / 2.0 { .Bottom } else { .Top }
+        s.last_portrait_gravity
+    }
+}
+
+pub fn OverlaySession.active_gravity(s: OverlaySession) -> Gravity {
+    if s.window_w > s.window_h {
+        s.last_landscape_gravity
+    } else {
+        s.last_portrait_gravity
+    }
+}
+
+pub fn OverlaySession.dictionary_top_inset(s: OverlaySession, gravity: Gravity, status_bar_px: i32) -> i32 {
+    match gravity {
+        .Bottom => 0i32,
+        _ => status_bar_px,
+    }
+}
+
+pub fn OverlaySession.nearest_glyph(
+    s: OverlaySession,
+    img_x: f32,
+    img_y: f32,
+    density: f32,
+) -> Option<(u64, u64)> {
+    let candidates: Vec<(u64, u64, (f32, f32, f32, f32))> = []
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        if s.lines[li].text.len > 0u64 && s.lines[li].char_boxes.len() > 0u64 {
+            let char_count = os_char_count(s.lines[li].text)
+            let boxes = s.lines[li].char_boxes.clone()
+            let ci: u64 = 0u64
+            while ci < boxes.len() {
+                if ci < char_count {
+                    candidates.push((li, ci, glyph_hit_rect_image(boxes[ci], density)))
+                }
+                ci += 1u64
+            }
+        }
+        li += 1u64
+    }
+    glyph_nearest_glyph(candidates.view_of(), img_x, img_y)
+}
+
+priv fn glyph_nearest_glyph(
+    candidates: [(u64, u64, (f32, f32, f32, f32))],
+    x: f32,
+    y: f32,
+) -> Option<(u64, u64)> {
+    nearest_glyph(candidates, x, y)
+}
+
+priv fn os_max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+priv fn os_refit_box(b: BoundingBox, refit: Refit) -> BoundingBox {
+    let left = refit.x(b.left())
+    let top = refit.y(b.top())
+    let right = refit.x(b.right())
+    let bottom = refit.y(b.bottom())
+    BoundingBox.new(
+        left,
+        top,
+        os_max_i32(right - left, 0i32),
+        os_max_i32(bottom - top, 0i32),
+        b.confidence,
+    )
+}
+
+pub fn OverlaySession.refit(mut s: OverlaySession, refit: Refit) -> Vec<Effect> {
+    if refit.is_identity() { return [] }
+    let new_line_boxes: Vec<BoundingBox> = []
+    let li: u64 = 0u64
+    while li < s.line_boxes.len() {
+        new_line_boxes.push(os_refit_box(s.line_boxes[li], refit))
+        li += 1u64
+    }
+    s.line_boxes = new_line_boxes
+    let line_i: u64 = 0u64
+    while line_i < s.lines.len() {
+        let old_boxes = s.lines[line_i].char_boxes.clone()
+        let new_boxes: Vec<BoundingBox> = []
+        let bi: u64 = 0u64
+        while bi < old_boxes.len() {
+            new_boxes.push(os_refit_box(old_boxes[bi], refit))
+            bi += 1u64
+        }
+        s.lines[line_i].char_boxes = new_boxes
+        match s.lines[line_i].quad {
+            .Some(quad) => {
+                s.lines[line_i].quad = .Some(refit_rotated_box(quad, refit))
+            }
+            .None => (),
+        }
+        let old_chunks = s.lines[line_i].chunk_boxes.clone()
+        let new_chunks: Vec<BoundingBox> = []
+        let ci: u64 = 0u64
+        while ci < old_chunks.len() {
+            new_chunks.push(os_refit_box(old_chunks[ci], refit))
+            ci += 1u64
+        }
+        s.lines[line_i].chunk_boxes = new_chunks
+        line_i += 1u64
+    }
+    s.cursor = .None
+    s.selection_len = 0u64
+    s.highlights.clear()
+    s.is_controller_navigation = false
+    s.panel = .Closed
+    s.alternatives_anchor = .None
+    s.manual_active = false
+    s.current_lookup = .None
+    s.pending_lookup = .None
+    s.lookup_state = .Idle
+    s.lookup_token = s.lookup_token.wrapping_add(1u64)
+    s.refresh_global_data()
+    []
+}
+
+priv fn OverlaySession.snapshot_anchor(s: OverlaySession) -> Option<Cursor> {
+    if s.panel == .Alternatives {
+        match s.alternatives_anchor {
+            .Some(a) => .Some(a),
+            .None => s.cursor,
+        }
+    } else {
+        match s.pending_lookup.clone() {
+            .Some(pending) => .Some(Cursor.new(pending.line, pending.char_idx)),
+            .None => match s.current_lookup.clone() {
+                .Some(current) => .Some(Cursor.new(current.line, current.char_idx)),
+                .None => s.cursor,
+            },
+        }
+    }
+}
+
+pub fn OverlaySession.view_snapshot(s: OverlaySession) -> ViewSnapshot {
+    let lines: Vec<SnapshotLine> = []
+    let li: u64 = 0u64
+    while li < s.lines.len() {
+        let line = s.lines[li].clone()
+        let chars_raw: Vec<u32> = []
+        for ch: u32 in line.text.chars() { chars_raw.push(ch) }
+        let chars: Vec<str> = []
+        let half_width: Vec<bool> = []
+        for ch in chars_raw {
+            let one = ""
+            one.push_scalar(ch)
+            chars.push(one)
+            half_width.push(is_half_width(ch))
+        }
+        let boxes: Vec<[f32; 4]> = []
+        for b in line.char_boxes {
+            boxes.push([b.left().to_f32(), b.top().to_f32(), b.right().to_f32(), b.bottom().to_f32()])
+        }
+        let char_scales: Vec<f32> = match line.char_scales {
+            .Some(v) => v.clone(),
+            .None => [],
+        }
+        lines.push(SnapshotLine {
+            index: li,
+            text: line.text.clone(),
+            chars,
+            boxes,
+            char_boxes: line.char_boxes.clone(),
+            quad: line.quad,
+            tilt: line.tilt_deg(),
+            vertical: line.is_vertical,
+            screen_text: line.from_screen_text,
+            glyph_scale: line.glyph_scale,
+            char_scales,
+            half_width,
+        })
+        li += 1u64
+    }
+
+    let selection: Option<SelectionSnapshot> = match s.cursor {
+        .Some(cursor) => .Some(SelectionSnapshot {
+            line: cursor.line,
+            char_idx: cursor.char_idx,
+            length: if s.selection_len > 1u64 { s.selection_len } else { 1u64 },
+        }),
+        .None => .None,
+    }
+
+    let lookup: Option<SnapshotLookup> = match s.pending_lookup.clone() {
+        .Some(pending) => .Some(SnapshotLookup {
+            line: pending.line,
+            char_idx: pending.char_idx,
+            word: "",
+            max_len: 0u64,
+            window: pending.window.clone(),
+            entries: [],
+            loading: true,
+            bookmarked: false,
+            lookup_state: s.lookup_state,
+        }),
+        .None => match s.current_lookup.clone() {
+            .Some(current) => {
+                let bookmarked = false
+                for entry in current.entries {
+                    if entry.bookmark_saved { bookmarked = true }
+                }
+                .Some(SnapshotLookup {
+                    line: current.line,
+                    char_idx: current.char_idx,
+                    word: current.word.clone(),
+                    max_len: current.max_len,
+                    window: current.window.clone(),
+                    entries: current.entries.clone(),
+                    loading: false,
+                    bookmarked,
+                    lookup_state: s.lookup_state,
+                })
+            }
+            .None => .None,
+        },
+    }
+
+    let alternatives: Option<SnapshotAlternatives> = if s.panel == .Alternatives {
+        let anchor_opt: Option<Cursor> = match s.alternatives_anchor {
+            .Some(a) => .Some(a),
+            .None => s.cursor,
+        }
+        match anchor_opt {
+            .Some(anchor) => match s.alternatives_ui_state(.Some(anchor.line), .Some(anchor.char_idx)) {
+                .Some(ui) => {
+                    let candidates: Vec<SnapshotCandidate> = []
+                    for candidate in ui.candidates {
+                        let ch = ""
+                        ch.push_scalar(candidate.char)
+                        candidates.push(SnapshotCandidate {
+                            ch,
+                            selected: candidate.is_selected,
+                            source: source_name(candidate.source),
+                        })
+                    }
+                    .Some(SnapshotAlternatives {
+                        line: anchor.line,
+                        char_idx: anchor.char_idx,
+                        manual: true,
+                        manual_active: s.manual_active,
+                        candidates,
+                    })
+                }
+                .None => .None,
+            },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+
+    let neighbors: Option<SnapshotNeighbors> = match s.snapshot_anchor() {
+        .Some(anchor) => {
+            let all_lines = s.neighbor_ui_state()
+            let ordered: Vec<SnapshotNeighborLine> = []
+            for nl in all_lines {
+                if nl.chars.len() > 0u64 {
+                    let chars: Vec<str> = []
+                    for c in nl.chars { chars.push(c.text.clone()) }
+                    ordered.push(SnapshotNeighborLine { line: nl.line_idx, chars })
+                }
+            }
+            if ordered.len() == 0u64 {
+                .None
+            } else {
+                .Some(SnapshotNeighbors {
+                    lines: ordered,
+                    selected_line: anchor.line,
+                    selected_char: anchor.char_idx,
+                })
+            }
+        }
+        .None => .None,
+    }
+
+    let panel_opt: Option<Panel> = if s.panel != .Closed { .Some(s.panel) } else { .None }
+    ViewSnapshot {
+        generation: s.generation,
+        status: s.status.clone(),
+        progress: match s.progress { .Some(v) => .Some(v), .None => .None },
+        loading: s.loading || s.lookup_state.is_loading(),
+        density: s.density,
+        status_bar_height: s.status_bar_height,
+        image_width: s.img_w,
+        image_height: s.img_h,
+        window_width: s.window_w,
+        window_height: s.window_h,
+        lines,
+        line_boxes: s.line_boxes.clone(),
+        selection,
+        highlights: s.highlights.clone(),
+        lookup,
+        alternatives,
+        neighbors,
+        panel: panel_opt,
+        manual_active: s.manual_active,
+        toast: s.toast.clone(),
+        show_back: s.show_back,
+        show_diff: s.show_diff,
+        face: s.face,
+        show_pitch: s.show_pitch,
+        overlay_screenshot_alpha: s.overlay_screenshot_alpha,
+    }
+}
+
+priv fn source_name(source: OovSource) -> str {
+    match source {
+        .Head => "head",
+        .Components => "components",
+        .Variant => "variant",
+        .Lm => "lm",
+    }
+}
+
+pub fn copy_target_effect(target: CopyTarget) -> Effect {
+    Effect.Clipboard { value: target.value.clone(), label: target.clip_label.clone() }
+}
+
+pub fn copy_target_effects(target: CopyTarget) -> Vec<Effect> {
+    let effects: Vec<Effect> = []
+    effects.push(copy_target_effect(target.clone()))
+    effects.push(Effect.Toast { text: copied_confirmation(target.value) })
+    effects
+}
+
+pub fn OverlaySession.view_snapshot_json(s: OverlaySession) -> str {
+    let snapshot = s.view_snapshot()
+    snapshot_json(snapshot)
+}
+
+pub fn snapshot_json(snapshot: ViewSnapshot) -> str {
+    let out = "{"
+    out.push("\"generation\":")
+    out.push(std.json.encode(snapshot.generation))
+    out.push(",\"status\":")
+    out.push(std.json.encode(snapshot.status))
+    out.push(",\"progress\":")
+    match snapshot.progress {
+        .Some(v) => out.push(std.json.encode(v)),
+        .None => out.push("null"),
+    }
+    out.push(",\"loading\":")
+    out.push(std.json.encode(snapshot.loading))
+    out.push(",\"density\":")
+    out.push(std.json.encode(snapshot.density))
+    out.push(",\"statusBarHeight\":")
+    out.push(std.json.encode(snapshot.status_bar_height))
+    out.push(",\"imageWidth\":")
+    out.push(std.json.encode(snapshot.image_width))
+    out.push(",\"imageHeight\":")
+    out.push(std.json.encode(snapshot.image_height))
+    out.push(",\"windowWidth\":")
+    out.push(std.json.encode(snapshot.window_width))
+    out.push(",\"windowHeight\":")
+    out.push(std.json.encode(snapshot.window_height))
+    out.push(",\"lines\":[")
+    let li: u64 = 0u64
+    while li < snapshot.lines.len() {
+        if li > 0u64 { out.push(",") }
+        out.push(os_json_snapshot_line(snapshot.lines[li]))
+        li += 1u64
+    }
+    out.push("],\"lineBoxes\":[")
+    let bi: u64 = 0u64
+    while bi < snapshot.line_boxes.len() {
+        if bi > 0u64 { out.push(",") }
+        out.push(os_json_bbox(snapshot.line_boxes[bi]))
+        bi += 1u64
+    }
+    out.push("],\"selection\":")
+    match snapshot.selection {
+        .Some(sel) => {
+            let s2 = "{\"line\":"
+            s2.push(std.json.encode(sel.line))
+            s2.push(",\"char\":")
+            s2.push(std.json.encode(sel.char_idx))
+            s2.push(",\"length\":")
+            s2.push(std.json.encode(sel.length))
+            s2.push("}")
+            out.push(s2)
+        }
+        .None => out.push("null"),
+    }
+    out.push(",\"highlights\":[")
+    let hi: u64 = 0u64
+    while hi < snapshot.highlights.len() {
+        if hi > 0u64 { out.push(",") }
+        out.push("[")
+        out.push(std.json.encode(snapshot.highlights[hi].0))
+        out.push(",")
+        out.push(std.json.encode(snapshot.highlights[hi].1))
+        out.push("]")
+        hi += 1u64
+    }
+    out.push("],\"lookup\":")
+    match snapshot.lookup {
+        .Some(lookup) => out.push(os_json_snapshot_lookup(lookup)),
+        .None => out.push("null"),
+    }
+    out.push(",\"alternatives\":")
+    match snapshot.alternatives {
+        .Some(alt) => out.push(os_json_snapshot_alternatives(alt)),
+        .None => out.push("null"),
+    }
+    out.push(",\"neighbors\":")
+    match snapshot.neighbors {
+        .Some(nb) => out.push(os_json_snapshot_neighbors(nb)),
+        .None => out.push("null"),
+    }
+    out.push(",\"panel\":")
+    match snapshot.panel {
+        .Some(panel) => out.push(std.json.encode(Panel.as_str(panel))),
+        .None => out.push("null"),
+    }
+    out.push(",\"manualActive\":")
+    out.push(std.json.encode(snapshot.manual_active))
+    out.push(",\"toast\":")
+    match snapshot.toast {
+        .Some(text) => out.push(std.json.encode(text)),
+        .None => out.push("null"),
+    }
+    out.push(",\"showBack\":")
+    out.push(std.json.encode(snapshot.show_back))
+    out.push(",\"showDiff\":")
+    out.push(std.json.encode(snapshot.show_diff))
+    out.push(",\"face\":")
+    out.push(std.json.encode(snapshot.face))
+    out.push(",\"showPitch\":")
+    out.push(std.json.encode(snapshot.show_pitch))
+    out.push(",\"overlayScreenshotAlpha\":")
+    out.push(std.json.encode(snapshot.overlay_screenshot_alpha))
+    out.push("}")
+    out
+}
+
+priv fn os_json_bbox(b: BoundingBox) -> str {
+    let out = "{\"x\":"
+    out.push(std.json.encode(b.x))
+    out.push(",\"y\":")
+    out.push(std.json.encode(b.y))
+    out.push(",\"w\":")
+    out.push(std.json.encode(b.w))
+    out.push(",\"h\":")
+    out.push(std.json.encode(b.h))
+    out.push(",\"confidence\":")
+    out.push(std.json.encode(b.confidence))
+    out.push("}")
+    out
+}
+
+priv fn os_json_rotated_box(q: RotatedBox) -> str {
+    let out = "{\"cx\":"
+    out.push(std.json.encode(q.cx))
+    out.push(",\"cy\":")
+    out.push(std.json.encode(q.cy))
+    out.push(",\"w\":")
+    out.push(std.json.encode(q.w))
+    out.push(",\"h\":")
+    out.push(std.json.encode(q.h))
+    out.push(",\"angle\":")
+    out.push(std.json.encode(q.angle))
+    out.push(",\"confidence\":")
+    out.push(std.json.encode(q.confidence))
+    out.push("}")
+    out
+}
+
+priv fn os_json_opt_str(v: Option<str>) -> str {
+    match v {
+        .Some(s) => std.json.encode(s),
+        .None => "null",
+    }
+}
+
+priv fn os_json_lookup_state(state: LookupState) -> str {
+    match state {
+        .Idle => "{\"state\":\"idle\"}",
+        .Ready => "{\"state\":\"ready\"}",
+        .Empty => "{\"state\":\"empty\"}",
+        .Pending { token } => {
+            let out = "{\"state\":\"pending\",\"token\":"
+            out.push(std.json.encode(token))
+            out.push("}")
+            out
+        }
+    }
+}
+
+priv fn os_json_snapshot_line(line: SnapshotLine) -> str {
+    let out = "{\"index\":"
+    out.push(std.json.encode(line.index))
+    out.push(",\"text\":")
+    out.push(std.json.encode(line.text))
+    out.push(",\"chars\":[")
+    let i: u64 = 0u64
+    while i < line.chars.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(std.json.encode(line.chars[i]))
+        i += 1u64
+    }
+    out.push("],\"boxes\":[")
+    let b: u64 = 0u64
+    while b < line.boxes.len() {
+        if b > 0u64 { out.push(",") }
+        let vals = line.boxes[b]
+        out.push("[")
+        out.push(std.json.encode(vals[0]))
+        out.push(",")
+        out.push(std.json.encode(vals[1]))
+        out.push(",")
+        out.push(std.json.encode(vals[2]))
+        out.push(",")
+        out.push(std.json.encode(vals[3]))
+        out.push("]")
+        b += 1u64
+    }
+    out.push("],\"charBoxes\":[")
+    let cb: u64 = 0u64
+    while cb < line.char_boxes.len() {
+        if cb > 0u64 { out.push(",") }
+        out.push(os_json_bbox(line.char_boxes[cb]))
+        cb += 1u64
+    }
+    out.push("],\"quad\":")
+    match line.quad {
+        .Some(q) => out.push(os_json_rotated_box(q)),
+        .None => out.push("null"),
+    }
+    out.push(",\"tilt\":")
+    out.push(std.json.encode(line.tilt))
+    out.push(",\"vertical\":")
+    out.push(std.json.encode(line.vertical))
+    out.push(",\"screenText\":")
+    out.push(std.json.encode(line.screen_text))
+    out.push(",\"glyphScale\":")
+    out.push(std.json.encode(line.glyph_scale))
+    out.push(",\"charScales\":[")
+    let cs: u64 = 0u64
+    while cs < line.char_scales.len() {
+        if cs > 0u64 { out.push(",") }
+        out.push(std.json.encode(line.char_scales[cs]))
+        cs += 1u64
+    }
+    out.push("],\"halfWidth\":[")
+    let hw: u64 = 0u64
+    while hw < line.half_width.len() {
+        if hw > 0u64 { out.push(",") }
+        out.push(std.json.encode(line.half_width[hw]))
+        hw += 1u64
+    }
+    out.push("]}")
+    out
+}
+
+priv fn os_json_snapshot_lookup(lookup: SnapshotLookup) -> str {
+    let out = "{\"line\":"
+    out.push(std.json.encode(lookup.line))
+    out.push(",\"char\":")
+    out.push(std.json.encode(lookup.char_idx))
+    out.push(",\"word\":")
+    out.push(std.json.encode(lookup.word))
+    out.push(",\"maxLen\":")
+    out.push(std.json.encode(lookup.max_len))
+    out.push(",\"window\":")
+    out.push(std.json.encode(lookup.window))
+    out.push(",\"entries\":[")
+    let i: u64 = 0u64
+    while i < lookup.entries.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(os_json_formatted_entry(lookup.entries[i]))
+        i += 1u64
+    }
+    out.push("],\"loading\":")
+    out.push(std.json.encode(lookup.loading))
+    out.push(",\"bookmarked\":")
+    out.push(std.json.encode(lookup.bookmarked))
+    out.push(",\"lookupState\":")
+    out.push(os_json_lookup_state(lookup.lookup_state))
+    out.push("}")
+    out
+}
+
+priv fn os_json_snapshot_alternatives(alt: SnapshotAlternatives) -> str {
+    let out = "{\"line\":"
+    out.push(std.json.encode(alt.line))
+    out.push(",\"char\":")
+    out.push(std.json.encode(alt.char_idx))
+    out.push(",\"manual\":")
+    out.push(std.json.encode(alt.manual))
+    out.push(",\"manualActive\":")
+    out.push(std.json.encode(alt.manual_active))
+    out.push(",\"candidates\":[")
+    let i: u64 = 0u64
+    while i < alt.candidates.len() {
+        if i > 0u64 { out.push(",") }
+        let c = alt.candidates[i]
+        out.push("{\"char\":")
+        out.push(std.json.encode(c.ch))
+        out.push(",\"selected\":")
+        out.push(std.json.encode(c.selected))
+        out.push(",\"source\":")
+        out.push(std.json.encode(c.source))
+        out.push("}")
+        i += 1u64
+    }
+    out.push("]}")
+    out
+}
+
+priv fn os_json_snapshot_neighbors(nb: SnapshotNeighbors) -> str {
+    let out = "{\"lines\":["
+    let i: u64 = 0u64
+    while i < nb.lines.len() {
+        if i > 0u64 { out.push(",") }
+        let ln = nb.lines[i]
+        out.push("{\"line\":")
+        out.push(std.json.encode(ln.line))
+        out.push(",\"chars\":[")
+        let j: u64 = 0u64
+        while j < ln.chars.len() {
+            if j > 0u64 { out.push(",") }
+            out.push(std.json.encode(ln.chars[j]))
+            j += 1u64
+        }
+        out.push("]}")
+        i += 1u64
+    }
+    out.push("],\"selectedLine\":")
+    out.push(std.json.encode(nb.selected_line))
+    out.push(",\"selectedChar\":")
+    out.push(std.json.encode(nb.selected_char))
+    out.push("}")
+    out
+}
+
+priv fn os_json_formatted_entry(entry: FormattedEntry) -> str {
+    let out = "{\"term\":"
+    out.push(std.json.encode(entry.term))
+    out.push(",\"reading_groups\":[")
+    let i: u64 = 0u64
+    while i < entry.reading_groups.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(os_json_reading_group(entry.reading_groups[i]))
+        i += 1u64
+    }
+    out.push("],\"deinflection\":")
+    match entry.deinflection {
+        .Some(chain) => {
+            let c = "{\"surface\":"
+            c.push(std.json.encode(chain.surface))
+            c.push(",\"steps\":[")
+            let st: u64 = 0u64
+            while st < chain.steps.len() {
+                if st > 0u64 { c.push(",") }
+                c.push(std.json.encode(chain.steps[st]))
+                st += 1u64
+            }
+            c.push("]}")
+            out.push(c)
+        }
+        .None => out.push("null"),
+    }
+    out.push(",\"dictionary_name\":")
+    out.push(os_json_opt_str(entry.dictionary_name))
+    out.push(",\"bookmark\":")
+    match entry.bookmark {
+        .Some(bm) => {
+            let b = "{\"kanji\":"
+            b.push(std.json.encode(bm.kanji))
+            b.push(",\"reading\":")
+            b.push(std.json.encode(bm.reading))
+            b.push(",\"dictionary_name\":")
+            b.push(std.json.encode(bm.dictionary_name))
+            b.push(",\"definitions_text\":")
+            b.push(std.json.encode(bm.definitions_text))
+            b.push("}")
+            out.push(b)
+        }
+        .None => out.push("null"),
+    }
+    out.push(",\"bookmark_saved\":")
+    out.push(std.json.encode(entry.bookmark_saved))
+    out.push("}")
+    out
+}
+
+priv fn os_json_reading_group(rg: FormattedReadingGroup) -> str {
+    let out = "{\"reading\":"
+    out.push(std.json.encode(rg.reading))
+    out.push(",\"headwords\":[")
+    let i: u64 = 0u64
+    while i < rg.headwords.len() {
+        if i > 0u64 { out.push(",") }
+        let hw = rg.headwords[i]
+        out.push("{\"kanji\":")
+        out.push(std.json.encode(hw.kanji))
+        out.push(",\"onyomi\":")
+        out.push(os_json_opt_str(hw.onyomi))
+        out.push(",\"kunyomi\":")
+        out.push(os_json_opt_str(hw.kunyomi))
+        out.push("}")
+        i += 1u64
+    }
+    out.push("],\"sense_groups\":[")
+    let sg: u64 = 0u64
+    while sg < rg.sense_groups.len() {
+        if sg > 0u64 { out.push(",") }
+        out.push(os_json_sense_group(rg.sense_groups[sg]))
+        sg += 1u64
+    }
+    out.push("],\"is_kanji_entry\":")
+    out.push(std.json.encode(rg.is_kanji_entry))
+    out.push(",\"pitch_positions\":[")
+    let pp: u64 = 0u64
+    while pp < rg.pitch_positions.len() {
+        if pp > 0u64 { out.push(",") }
+        out.push(std.json.encode(rg.pitch_positions[pp]))
+        pp += 1u64
+    }
+    out.push("],\"render_senses\":")
+    out.push(std.json.encode(rg.render_senses))
+    out.push("}")
+    out
+}
+
+priv fn os_json_sense_group(sg: FormattedSenseGroup) -> str {
+    let out = "{\"tags\":["
+    let t: u64 = 0u64
+    while t < sg.tags.len() {
+        if t > 0u64 { out.push(",") }
+        out.push(std.json.encode(sg.tags[t]))
+        t += 1u64
+    }
+    out.push("],\"senses\":[")
+    let i: u64 = 0u64
+    while i < sg.senses.len() {
+        if i > 0u64 { out.push(",") }
+        let sense = sg.senses[i]
+        out.push("{\"index\":")
+        out.push(std.json.encode(sense.index))
+        out.push(",\"nodes\":[")
+        let n: u64 = 0u64
+        while n < sense.nodes.len() {
+            if n > 0u64 { out.push(",") }
+            out.push(os_json_definition_node(sense.nodes[n]))
+            n += 1u64
+        }
+        out.push("]}")
+        i += 1u64
+    }
+    out.push("],\"is_forms\":")
+    out.push(std.json.encode(sg.is_forms))
+    out.push(",\"header\":[")
+    let h: u64 = 0u64
+    while h < sg.header.len() {
+        if h > 0u64 { out.push(",") }
+        out.push(os_json_definition_node(sg.header[h]))
+        h += 1u64
+    }
+    out.push("],\"trailing\":[")
+    let tr: u64 = 0u64
+    while tr < sg.trailing.len() {
+        if tr > 0u64 { out.push(",") }
+        out.push(os_json_definition_node(sg.trailing[tr]))
+        tr += 1u64
+    }
+    out.push("]}")
+    out
+}
+
+priv fn os_json_definition_node(node: DefinitionNode) -> str {
+    match node {
+        .Text(value) => {
+            let out = "{\"Text\":"
+            out.push(std.json.encode(value))
+            out.push("}")
+            out
+        }
+        .Ruby { term, reading } => {
+            let out = "{\"Ruby\":{\"term\":"
+            out.push(std.json.encode(term))
+            out.push(",\"reading\":")
+            out.push(std.json.encode(reading))
+            out.push("}}")
+            out
+        }
+        .Tag { text } => {
+            let out = "{\"Tag\":{\"text\":"
+            out.push(std.json.encode(text))
+            out.push("}}")
+            out
+        }
+        .Citation(value) => {
+            let out = "{\"Citation\":"
+            out.push(std.json.encode(value))
+            out.push("}")
+            out
+        }
+        .Example(ex) => {
+            let out = "{\"Example\":{\"japanese\":"
+            out.push(os_json_opt_str(ex.japanese))
+            out.push(",\"english\":")
+            out.push(os_json_opt_str(ex.english))
+            out.push(",\"content\":")
+            out.push(os_json_node_list(ex.content.view_of()))
+            out.push(",\"parts\":[")
+            let p: u64 = 0u64
+            while p < ex.parts.len() {
+                if p > 0u64 { out.push(",") }
+                out.push(os_json_node_list(ex.parts[p].view_of()))
+                p += 1u64
+            }
+            out.push("]}}")
+            out
+        }
+        .ListBlock { items, list_type } => {
+            let out = "{\"ListBlock\":{\"items\":["
+            let i: u64 = 0u64
+            while i < items.len() {
+                if i > 0u64 { out.push(",") }
+                out.push(os_json_node_list(items[i].view_of()))
+                i += 1u64
+            }
+            out.push("],\"list_type\":")
+            out.push(os_json_opt_str(list_type))
+            out.push("}}")
+            out
+        }
+        .Table { rows } => {
+            let out = "{\"Table\":{\"rows\":["
+            let r: u64 = 0u64
+            while r < rows.len() {
+                if r > 0u64 { out.push(",") }
+                out.push("[")
+                let c: u64 = 0u64
+                while c < rows[r].len() {
+                    if c > 0u64 { out.push(",") }
+                    out.push(os_json_node_list(rows[r][c].view_of()))
+                    c += 1u64
+                }
+                out.push("]")
+                r += 1u64
+            }
+            out.push("]}}")
+            out
+        }
+        .Group { nodes, is_inline } => {
+            let out = "{\"Group\":{\"nodes\":"
+            out.push(os_json_node_list(nodes.view_of()))
+            out.push(",\"is_inline\":")
+            out.push(std.json.encode(is_inline))
+            out.push("}}")
+            out
+        }
+    }
+}
+
+priv fn os_json_node_list(nodes: [DefinitionNode]) -> str {
+    let out = "["
+    let i: u64 = 0u64
+    while i < nodes.len {
+        if i > 0u64 { out.push(",") }
+        out.push(os_json_definition_node(nodes[i].clone()))
+        i += 1u64
+    }
+    out.push("]")
+    out
+}

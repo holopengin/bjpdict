@@ -6,6 +6,7 @@ pub const HIGHLIGHT_CLIP_LABEL: str = "lookup-highlight"
 pub const HEADWORD_CLIP_LABEL: str = "lookup-headword"
 pub const CHARACTER_CLIP_LABEL: str = "lookup-character"
 
+@derive(std.Eq)
 pub struct CopyTarget {
     pub label: str
     pub clip_label: str

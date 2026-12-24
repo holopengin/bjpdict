@@ -1,0 +1,1184 @@
+/// Tests for `overlay_session.blood`, ported from
+/// `jpdict-core/src/overlay_session/tests.rs`.
+namespace jp.core
+
+priv fn ost_bbox(l: i32, t: i32, r: i32, b: i32) -> BoundingBox {
+    BoundingBox.from_ltrb(l, t, r, b)
+}
+
+priv fn ost_line(text: str, boxes: Vec<BoundingBox>) -> LineResult {
+    let l = LineResult {}
+    l.text = text.clone()
+    l.char_boxes = boxes.clone()
+    for ch: u32 in text.chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        l.alternatives.push(pair)
+    }
+    l
+}
+
+priv fn ost_line_with_alts(
+    text: str,
+    alternatives: Vec<Vec<(u32, f32)>>,
+    raw: Vec<Vec<(u32, f32)>>,
+) -> LineResult {
+    let l = LineResult {}
+    l.text = text.clone()
+    l.alternatives = alternatives.clone()
+    l.raw_alternatives = raw.clone()
+    l.is_vertical = true
+    l
+}
+
+priv fn ost_session_with_lines(lines: [LineResult]) -> OverlaySession {
+    let s = OverlaySession.new(1024u32, 768u32, 1024.0, 768.0)
+    let empty_boxes: [BoundingBox] = []
+    s.set_lines(lines, empty_boxes)
+    s
+}
+
+priv fn ost_fixture_oov() -> OovCandidates {
+    let text = "仲:化 中\n伜:化 九 十\n"
+    let i: u64 = 0u64
+    while i < 19u64 {
+        text.push_scalar(0x4E00u32 + i.to_u32())
+        text.push(":中\n")
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 29u64 {
+        text.push_scalar(0x5E00u32 + j.to_u32())
+        text.push(":水\n")
+        j += 1u64
+    }
+    OovCandidates.new(ComponentTable.parse(text))
+}
+
+priv fn ost_panel_chars(ui: AlternativesUiState) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in ui.candidates { out.push(c.char) }
+    out
+}
+
+priv fn ost_entry(term: str) -> FormattedEntry {
+    let groups: Vec<FormattedReadingGroup> = []
+    FormattedEntry {
+        term: term.clone(),
+        reading_groups: groups,
+        deinflection: .None,
+        dictionary_name: .Some("Test"),
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+}
+
+priv fn ost_outcome(term: str, max_len: u64) -> LookupOutcome {
+    let matches: Vec<FormattedEntry> = [ost_entry(term)]
+    LookupOutcome { matches, max_len }
+}
+
+priv fn ost_pack_lm(entries: [(str, u16)]) -> Vec<u8> {
+    let sorted: Vec<([u16; 4], u16)> = []
+    let n = entries.len
+    let i: u64 = 0u64
+    while i < n {
+        let units: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
+        let ci: u64 = 0u64
+        for ch: u32 in entries[i].0.chars() {
+            if ci < 4u64 { units[ci] = ch.to_u16() }
+            ci += 1u64
+        }
+        sorted.push((units, entries[i].1))
+        i += 1u64
+    }
+    sorted.sort_by(|a: ([u16; 4], u16), b: ([u16; 4], u16)| -> std.Ordering {
+        let k: u64 = 0u64
+        while k < 4u64 {
+            let ord = a.0[k].cmp(b.0[k])
+            if ord != .Equal { return ord }
+            k += 1u64
+        }
+        .Equal
+    })
+    let bytes: Vec<u8> = []
+    bytes.push_u32_le(0x314D4C43u32)
+    bytes.push_u32_le(sorted.len().to_u32())
+    bytes.push_u32_le(4u32)
+    bytes.push_u32_le(500u32)
+    for rec in sorted {
+        let k: u64 = 0u64
+        while k < 4u64 {
+            bytes.push_u16_le(rec.0[k])
+            k += 1u64
+        }
+        bytes.push_u16_le(rec.1)
+    }
+    bytes
+}
+
+test "overlay session set lines clears transient state and rebuilds globals once" {
+    let s = OverlaySession.new(1000u32, 800u32, 1000.0, 800.0)
+    assert s.nav_dirty
+    let line1 = ost_line("あいう", [ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10), ost_bbox(20, 0, 30, 10)])
+    let line2 = ost_line("えお", [ost_bbox(0, 20, 10, 30), ost_bbox(10, 20, 20, 30)])
+    let lines: Vec<LineResult> = [line1, line2]
+    let boxes: Vec<BoundingBox> = [ost_bbox(0, 0, 30, 10), ost_bbox(0, 20, 20, 30)]
+    s.set_lines(lines.view_of(), boxes.view_of())
+    assert s.generation == 1u64
+    assert s.global_data_updates == 1u64
+    assert s.active_all_chars == ["あ", "い", "う", "え", "お"]
+    assert s.active_all_alternatives.len() == 5u64
+    assert s.get_global_idx(1u64, 1u64) == 4u64
+    assert s.get_coords_from_global_idx(3u64) == .Some((1u64, 0u64))
+    assert s.get_coords_from_global_idx(99u64) == .None
+    assert s.cursor is .None
+    assert s.nav_dirty
+    assert s.nav_graph is .None
+    assert s.lookup_cache_len() == 0u64
+
+    s.ensure_cursor_position()
+    assert s.current_cursor() == .Some((0u64, 0u64))
+    s.lookup_cache_put("x", LookupOutcome { matches: [], max_len: 0u64 })
+    let new_lines: Vec<LineResult> = [ost_line("か", [ost_bbox(0, 0, 10, 10)])]
+    let empty_boxes: Vec<BoundingBox> = []
+    s.set_lines(new_lines.view_of(), empty_boxes.view_of())
+    assert s.generation == 2u64
+    assert s.cursor is .None
+    assert s.lookup_cache_len() == 0u64
+    assert s.global_data_updates == 2u64
+}
+
+test "overlay session ensure cursor picks first nonempty line" {
+    let empty_line = LineResult {}
+    let lines: Vec<LineResult> = [empty_line, ost_line("あ", []), ost_line("い", [])]
+    let s = ost_session_with_lines(lines.view_of())
+    s.ensure_cursor_position()
+    assert s.current_cursor() == .Some((1u64, 0u64))
+    assert s.highlight_coords() == [(1u64, 0u64)]
+}
+
+test "overlay session move selection clamps and taps" {
+    let lines: Vec<LineResult> = [
+        ost_line("あい", [ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10)]),
+        ost_line("うえ", [ost_bbox(0, 20, 10, 30), ost_bbox(10, 20, 20, 30)]),
+    ]
+    let s = ost_session_with_lines(lines.view_of())
+    s.set_cursor(0u64, 1u64)
+    let effects = s.move_selection(1i32, 0i32)
+    assert s.current_cursor() == .Some((0u64, 1u64))
+    assert effects.len() == 1u64
+    match effects[0u64] { .RequestLookup { line, char_idx, .. } => assert line == 0u64 && char_idx == 1u64, _ => assert false }
+    let _ = s.move_selection(0i32, 1i32)
+    assert s.current_cursor() == .Some((1u64, 1u64))
+    let _ = s.move_selection(-1i32, 0i32)
+    assert s.current_cursor() == .Some((1u64, 0u64))
+    let _ = s.move_selection(0i32, 1i32)
+    assert s.current_cursor() == .Some((1u64, 0u64))
+}
+
+test "overlay session tap outside and close panel walk layers" {
+    let lines: Vec<LineResult> = [ost_line("食", [ost_bbox(0, 0, 10, 10)])]
+    let s = ost_session_with_lines(lines.view_of())
+    let effects = s.tap_glyph(0u64, 0u64)
+    assert effects.len() == 1u64
+    match effects[0u64] { .RequestLookup { line, char_idx, .. } => assert line == 0u64 && char_idx == 0u64, _ => assert false }
+    assert s.panel == .Lookup
+    assert s.view_snapshot().panel == .Some(.Lookup)
+    assert s.tap_outside().len() == 0u64
+    assert s.panel == .Closed
+    assert s.current_lookup is .None
+    let effects2 = s.tap_outside()
+    assert effects2.len() == 1u64 && effects2[0u64] == Effect.CloseOverlay
+    assert s.close_panel().len() == 0u64
+
+    let s2 = ost_session_with_lines(lines.view_of())
+    let alt_effects = s2.open_alternatives(0u64, 0u64)
+    assert alt_effects.len() == 1u64
+    assert alt_effects[0u64] == Effect.RequestPreview { line: 0u64, char_idx: 0u64 }
+    assert s2.panel == .Alternatives
+    assert s2.tap_outside().len() == 0u64
+    assert s2.panel == .Lookup
+    assert s2.close_panel().len() == 0u64
+    assert s2.panel == .Closed
+    let close_effects = s2.close_layer()
+    assert close_effects.len() == 1u64 && close_effects[0u64] == Effect.CloseOverlay
+
+    let s3 = ost_session_with_lines(lines.view_of())
+    s3.open_alternatives(0u64, 0u64)
+    s3.manual_active = true
+    assert s3.close_layer().len() == 0u64
+    assert !s3.manual_active
+    assert s3.panel == .Alternatives
+}
+
+test "overlay session tap blank routes to alternatives without lookup" {
+    let alts: Vec<Vec<(u32, f32)>> = []
+    let a0: Vec<(u32, f32)> = [(0x79C1u32, 1.0)]
+    let a1: Vec<(u32, f32)> = [(GAP_CHAR, 0.0)]
+    let a2: Vec<(u32, f32)> = [(0x3046u32, 1.0)]
+    alts.push(a0); alts.push(a1); alts.push(a2)
+    let raw: Vec<Vec<(u32, f32)>> = []
+    let r0: Vec<(u32, f32)> = [(0x3001u32, 0.7), (0x3002u32, 0.5)]
+    raw.push(r0)
+    let lines: Vec<LineResult> = [ost_line_with_alts("私\u{25CC}う", alts, raw)]
+    let s = ost_session_with_lines(lines.view_of())
+    let effects = s.tap_glyph(0u64, 1u64)
+    assert effects.len() == 1u64 && effects[0u64] == Effect.RequestPreview { line: 0u64, char_idx: 1u64 }
+    assert s.panel == .Alternatives
+    assert s.alternatives_anchor == .Some(Cursor.new(0u64, 1u64))
+    assert s.lookup_state == .Idle
+    let ui = match s.alternatives_ui_state(.None, .None) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert ost_panel_chars(ui.clone())[0u64] == GAP_CHAR
+    assert ui.candidates[0u64].is_selected
+    assert ost_panel_chars(ui).len() > 1u64
+    let ui2 = match s.alternatives_ui_state(.None, .None) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    let has_punct = false
+    for ch in ost_panel_chars(ui2) {
+        if ch == 0x3001u32 { has_punct = true }
+    }
+    assert has_punct
+}
+
+priv fn ost_alt_line() -> LineResult {
+    let alts: Vec<Vec<(u32, f32)>> = []
+    let a0: Vec<(u32, f32)> = [(0x79C1u32, 1.0)]
+    let a1: Vec<(u32, f32)> = [(GAP_CHAR, 0.0)]
+    let a2: Vec<(u32, f32)> = [(0x3046u32, 1.0)]
+    alts.push(a0); alts.push(a1); alts.push(a2)
+    let raw: Vec<Vec<(u32, f32)>> = []
+    let r0: Vec<(u32, f32)> = [(0x3001u32, 0.7), (0x3002u32, 0.5)]
+    raw.push(r0)
+    ost_line_with_alts("私\u{25CC}う", alts, raw)
+}
+
+test "overlay session blank list without model keeps evidence order and head source" {
+    let lines: Vec<LineResult> = [ost_alt_line()]
+    let s = ost_session_with_lines(lines.view_of())
+    let ui = match s.alternatives_ui_state(.Some(0u64), .Some(1u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    let chars = ost_panel_chars(ui.clone())
+    assert chars == [0x25CCu32, 0x3001u32, 0x3002u32]
+    assert ui.show_manual_input
+    assert ui.candidates[0u64].source == .Head
+    let i: u64 = 1u64
+    while i < ui.candidates.len() {
+        assert ui.candidates[i].source == .Head
+        i += 1u64
+    }
+
+    let alts: Vec<Vec<(u32, f32)>> = []
+    let only0: Vec<(u32, f32)> = [(0x79C1u32, 1.0)]
+    alts.push(only0)
+    let raw: Vec<Vec<(u32, f32)>> = []
+    let line = ost_line_with_alts("私\u{25CC}う", alts, raw)
+    let lines2: Vec<LineResult> = [line]
+    let s2 = ost_session_with_lines(lines2.view_of())
+    let ui2 = match s2.alternatives_ui_state(.Some(0u64), .Some(1u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    let chars2 = ost_panel_chars(ui2)
+    assert chars2[0u64] == GAP_CHAR
+    assert chars2[1u64] == 0x3001u32
+    let has_ha = false
+    for ch in chars2 { if ch == 0x306Fu32 { has_ha = true } }
+    assert has_ha
+}
+
+test "overlay session installed model ranks blank entries and marks them lm" {
+    let toy = ost_pack_lm([
+        ("私", 100u16),
+        ("の", 200u16),
+        ("を", 50u16),
+        ("は", 30u16),
+        ("、", 80u16),
+        ("。", 70u16),
+        ("私の", 40u16),
+    ])
+    let Some(lm) = CharLm.from_bytes(toy) else { assert false; return }
+    let lines: Vec<LineResult> = [ost_alt_line()]
+    let s = ost_session_with_lines(lines.view_of())
+    s.install_char_lm(.Some(lm))
+    let ui = match s.alternatives_ui_state(.Some(0u64), .Some(1u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert ui.candidates[0u64].char == GAP_CHAR
+    assert ui.candidates[0u64].source == .Head
+    let i: u64 = 1u64
+    while i < ui.candidates.len() {
+        assert ui.candidates[i].source == .Lm
+        i += 1u64
+    }
+    assert ui.candidates[1u64].char == 0x3001u32
+}
+
+test "overlay session shipped lm prefers ha after today context" {
+    provide { std.sys.SystemFs } {
+        let read_opt: Option<Vec<u8>> = try {
+            .Some(std.sys.Fs.read("assets/lm/char_lm.bin")?)
+        } catch {
+            _ => .None,
+        }
+        let Some(data) = read_opt else { return }
+        let Some(lm) = CharLm.from_bytes(move data) else { return }
+        let alts: Vec<Vec<(u32, f32)>> = []
+        let a0: Vec<(u32, f32)> = [(0x4ECA32u32, 1.0)]
+        let a1: Vec<(u32, f32)> = [(0x65E5u32, 1.0)]
+        let a2: Vec<(u32, f32)> = [(GAP_CHAR, 0.0)]
+        alts.push(a0); alts.push(a1); alts.push(a2)
+        let raw: Vec<Vec<(u32, f32)>> = []
+        let w0: Vec<(u32, f32)> = [(0x3092u32, 0.9)]
+        let w1: Vec<(u32, f32)> = [(0x306Fu32, 0.8)]
+        raw.push(w0); raw.push(w1)
+        let lines: Vec<LineResult> = [ost_line_with_alts("今日\u{25CC}", alts, raw)]
+        let s = ost_session_with_lines(lines.view_of())
+        s.install_char_lm(.Some(lm))
+        let ui = match s.alternatives_ui_state(.Some(0u64), .Some(2u64)) {
+            .Some(v) => v,
+            .None => { assert false; return },
+        }
+        let chars = ost_panel_chars(ui)
+        assert chars[0u64] == GAP_CHAR
+        assert chars[1u64] == 0x306Fu32
+        assert chars[2u64] == 0x3092u32
+    }
+}
+
+test "overlay session oov and variant suggestions carry sources" {
+    let alts0: Vec<Vec<(u32, f32)>> = []
+    let a00: Vec<(u32, f32)> = [(0x4EF2u32, 1.0)]
+    alts0.push(a00)
+    let empty_raw: Vec<Vec<(u32, f32)>> = []
+    let lines: Vec<LineResult> = [ost_line_with_alts("仲", alts0, empty_raw)]
+    let s = ost_session_with_lines(lines.view_of())
+    s.install_oov_candidates(.Some(ost_fixture_oov()))
+    let ui = match s.alternatives_ui_state(.Some(0u64), .Some(0u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert ost_panel_chars(ui.clone()) == [0x4EF2u32, 0x4F1Cu32]
+    assert ui.candidates[0u64].source == .Head
+    assert ui.candidates[1u64].source == .Components
+    let selected_count: u64 = 0u64
+    for c in ui.candidates { if c.is_selected { selected_count += 1u64 } }
+    assert selected_count == 1u64
+
+    let alts1: Vec<Vec<(u32, f32)>> = []
+    let a10: Vec<(u32, f32)> = [(0x63B4u32, 1.0)]
+    alts1.push(a10)
+    let empty_raw1: Vec<Vec<(u32, f32)>> = []
+    let lines2: Vec<LineResult> = [ost_line_with_alts("掴", alts1, empty_raw1)]
+    let s2 = ost_session_with_lines(lines2.view_of())
+    s2.install_kanji_variants(.Some(KanjiVariantTable.parse("摑\t掴\n")))
+    let ui2 = match s2.alternatives_ui_state(.Some(0u64), .Some(0u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert ost_panel_chars(ui2.clone()) == [0x63B4u32, 0x6451u32]
+    assert ui2.candidates[1u64].source == .Variant
+
+    let alts2: Vec<Vec<(u32, f32)>> = []
+    let a20: Vec<(u32, f32)> = [(0x3042u32, 1.0), (0x3044u32, 0.5)]
+    alts2.push(a20)
+    let empty_raw2: Vec<Vec<(u32, f32)>> = []
+    let lines3: Vec<LineResult> = [ost_line_with_alts("あい", alts2, empty_raw2)]
+    let s3 = ost_session_with_lines(lines3.view_of())
+    s3.install_oov_candidates(.Some(ost_fixture_oov()))
+    s3.install_kanji_variants(.Some(KanjiVariantTable.parse("摑\t掴\n")))
+    let ui3 = match s3.alternatives_ui_state(.Some(0u64), .Some(0u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert ost_panel_chars(ui3) == [0x3042u32, 0x3044u32]
+
+    let lines4: Vec<LineResult> = [ost_alt_line()]
+    let s4 = ost_session_with_lines(lines4.view_of())
+    s4.install_oov_candidates(.Some(ost_fixture_oov()))
+    s4.install_kanji_variants(.Some(KanjiVariantTable.parse("摑\t掴\n")))
+    let ui4 = match s4.alternatives_ui_state(.Some(0u64), .Some(1u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert ost_panel_chars(ui4) == [0x25CCu32, 0x3001u32, 0x3002u32]
+}
+
+test "overlay session update character writes override reranks blank and relooks up" {
+    let lines: Vec<LineResult> = [ost_alt_line()]
+    let s = ost_session_with_lines(lines.view_of())
+    let updates_before = s.global_data_updates
+    let effects = s.update_character(0u64, 1u64, 0x306Eu32)
+    assert s.lines[0u64].text == "私のう"
+    assert s.lines[0u64].overrides.lookup(1i32) == .Some((0x306Eu32, 1.0))
+    assert s.global_data_updates == updates_before + 1u64
+    assert s.nav_dirty
+    assert effects.len() == 1u64
+    match effects[0u64] { .RequestLookup { line, char_idx, .. } => assert line == 0u64 && char_idx == 1u64, _ => assert false }
+    let ui = match s.alternatives_ui_state(.Some(0u64), .Some(1u64)) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    let chars = ost_panel_chars(ui.clone())
+    assert chars[0u64] == GAP_CHAR
+    let has_no = false
+    let has_punct = false
+    for ch in chars {
+        if ch == 0x306Eu32 { has_no = true }
+        if ch == 0x3001u32 { has_punct = true }
+    }
+    assert has_no && has_punct
+    let selected: Vec<u32> = []
+    for c in ui.candidates { if c.is_selected { selected.push(c.char) } }
+    assert selected == [0x306Eu32]
+    let _ = s.update_character(0u64, 0u64, 0x516Cu32)
+    assert s.lines[0u64].overrides.lookup(0i32) == .Some((0x516Cu32, 1.0))
+    assert s.lines[0u64].text == "公のう"
+}
+
+test "overlay session select and navigate alternatives use assembled list" {
+    let alts: Vec<Vec<(u32, f32)>> = []
+    let a0: Vec<(u32, f32)> = [(0x3042u32, 1.0), (0x3044u32, 0.5), (0x3046u32, 0.2)]
+    alts.push(a0)
+    let raw: Vec<Vec<(u32, f32)>> = []
+    let lines: Vec<LineResult> = [ost_line_with_alts("あ", alts, raw)]
+    let s = ost_session_with_lines(lines.view_of())
+    s.open_alternatives(0u64, 0u64)
+    assert s.navigate_alternatives(.NavigateRight, false) == .Some(0x3044u32)
+    assert s.navigate_alternatives(.NavigateDown, false) == .None
+    assert s.navigate_alternatives(.NavigateDown, true) == .Some(0x3044u32)
+    assert s.navigate_alternatives(.NavigateRight, true) == .None
+    assert s.navigate_alternatives(.NavigateLeft, false) == .None
+    let effects = s.navigate_alternatives_apply(.NavigateRight, false)
+    assert s.lines[0u64].text == "い"
+    assert s.lines[0u64].overrides.lookup(0i32) == .Some((0x3044u32, 1.0))
+    assert s.panel == .Lookup
+    assert effects.len() == 1u64
+    match effects[0u64] { .RequestLookup { line, char_idx, .. } => assert line == 0u64 && char_idx == 0u64, _ => assert false }
+    s.open_alternatives(0u64, 0u64)
+    assert s.panel == .Alternatives
+    assert s.select_alternative(0x3044u32).len() == 0u64
+    assert s.panel == .Lookup
+}
+
+test "overlay lookup cache is lru 24 and peek does not change order" {
+    let c = LookupCache.new(LOOKUP_CACHE_SIZE)
+    let i: u64 = 0u64
+    while i < LOOKUP_CACHE_SIZE {
+        c.put("w${i}", ost_outcome("t${i}", 1u64))
+        i += 1u64
+    }
+    assert c.len() == LOOKUP_CACHE_SIZE
+    assert c.get("w0") is .Some(_)
+    c.put("w24", ost_outcome("t24", 1u64))
+    assert c.len() == LOOKUP_CACHE_SIZE
+    assert !c.contains("w1")
+    assert c.contains("w0") && c.contains("w24")
+    let before = c.windows()
+    assert c.peek("w2") is .Some(_)
+    let after = c.windows()
+    assert before == after
+    let w = c.windows()
+    assert w[w.len() - 1u64] == "w24"
+}
+
+test "overlay session prepare lookup hits cache without worker request" {
+    let lines: Vec<LineResult> = [ost_line("あ", [ost_bbox(0, 0, 10, 10)])]
+    let s = ost_session_with_lines(lines.view_of())
+    let cached = ost_outcome("あ", 1u64)
+    s.lookup_cache_put("あ", cached.clone())
+    let plan = match s.prepare_lookup(0u64, 0u64) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert plan.window == "あ"
+    assert plan.global_idx == 0u64
+    match plan.cached {
+        .Some(o) => assert o.max_len == 1u64 && o.matches[0u64].term == "あ",
+        .None => assert false,
+    }
+    assert s.lookup_cache_len() == 1u64
+    assert s.lookup_state == .Ready
+    let snapshot = match s.current_lookup {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert snapshot.word == "あ"
+    assert snapshot.max_len == 1u64
+    assert snapshot.entries[0u64].term == "あ"
+    assert snapshot.generation == s.generation
+    assert s.tap_glyph(0u64, 0u64).len() == 0u64
+    assert s.lookup_state == .Ready
+}
+
+test "overlay session lookup window strips fullwidth spaces and failure caches negative" {
+    let lines: Vec<LineResult> = [ost_line(
+        "食\u{3000}べる",
+        [
+            ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10),
+            ost_bbox(20, 0, 30, 10), ost_bbox(30, 0, 40, 10),
+        ],
+    )]
+    let s = ost_session_with_lines(lines.view_of())
+    match s.lookup_window(0u64, 0u64) {
+        .Some(v) => assert v.0 == "食べる" && v.1 == 0u64,
+        .None => assert false,
+    }
+    let plan = match s.prepare_lookup(0u64, 0u64) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert plan.window == "食べる"
+    assert plan.cached is .None
+    assert s.lookup_state == .Pending { token: plan.token }
+    assert s.view_snapshot().loading
+    let plan2 = match s.prepare_lookup(0u64, 0u64) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert plan2.token == plan.token
+    assert plan2.active_all_chars.len() == 4u64
+    assert s.lookup_failed(0u64, 0u64, plan.token).len() == 0u64
+    assert s.lookup_state == .Empty
+    assert s.lookup_cache_len() == 1u64
+    let negative = match s.lookup_cache_peek("食べる") {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert negative.matches.len() == 0u64 && negative.max_len == 0u64
+    match s.current_lookup {
+        .Some(cur) => assert cur.entries.len() == 0u64,
+        .None => assert false,
+    }
+    let plan3 = match s.prepare_lookup(0u64, 0u64) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert plan3.cached is .Some(_)
+    assert s.tap_glyph(0u64, 0u64).len() == 0u64
+
+    let lines2: Vec<LineResult> = [ost_line("あ", [ost_bbox(0, 0, 10, 10)])]
+    let s2 = ost_session_with_lines(lines2.view_of())
+    let first = match s2.prepare_lookup(0u64, 0u64) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    let second = match s2.prepare_lookup(0u64, 0u64) {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert first.token == second.token
+    let stale_token = if first.token > 1u64 { first.token - 1u64 } else { 1u64 }
+    let _ = s2.apply_lookup(0u64, 0u64, stale_token, ost_outcome("古", 1u64))
+    assert s2.current_lookup is .None
+    s2.invalidate_lookup_cache()
+    assert s2.lookup_cache_len() == 0u64
+}
+
+test "overlay session fullwidth space expands selection highlight and word" {
+    let lines: Vec<LineResult> = [ost_line(
+        "食\u{3000}べる",
+        [
+            ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10),
+            ost_bbox(20, 0, 30, 10), ost_bbox(30, 0, 40, 10),
+        ],
+    )]
+    let s = ost_session_with_lines(lines.view_of())
+    s.lookup_cache_put("食べる", ost_outcome("食べる", 4u64))
+    let _ = s.tap_glyph(0u64, 0u64)
+    assert s.selection_len == 4u64
+    assert s.highlight_coords() == [(0u64, 0u64), (0u64, 1u64), (0u64, 2u64), (0u64, 3u64)]
+    let snapshot = s.view_snapshot()
+    match snapshot.selection {
+        .Some(sel) => assert sel.length == 4u64,
+        .None => assert false,
+    }
+    match snapshot.lookup {
+        .Some(lookup) => {
+            assert lookup.word == "食べる"
+            assert lookup.max_len == 4u64
+        }
+        .None => assert false,
+    }
+}
+
+priv fn ost_nav_page() -> Vec<LineResult> {
+    let top = "あいうえおか"
+    let bottom = "かきくけこさ"
+    let boxes_top: Vec<BoundingBox> = []
+    let boxes_bottom: Vec<BoundingBox> = []
+    let c: i32 = 0i32
+    while c < 6i32 {
+        boxes_top.push(ost_bbox(100 + c * 32, 100, 124 + c * 32, 124))
+        boxes_bottom.push(ost_bbox(100 + c * 32, 180, 124 + c * 32, 204))
+        c += 1i32
+    }
+    let out: Vec<LineResult> = [ost_line(top, boxes_top), ost_line(bottom, boxes_bottom)]
+    out
+}
+
+test "overlay session nav graph is lazy capped and falls back to same-line navigation" {
+    let lines = ost_nav_page()
+    let s = ost_session_with_lines(lines.view_of())
+    assert s.nav_graph is .None
+    assert s.nav_graph_builds == 0u64
+    s.ensure_cursor_position()
+    assert s.current_cursor() == .Some((0u64, 0u64))
+    assert s.navigate(.NavigateDown)
+    assert s.current_cursor() == .Some((1u64, 0u64))
+    assert s.nav_graph_builds == 1u64
+    match s.nav_graph.clone() {
+        .Some(g) => assert g.n == 12u64,
+        .None => assert false,
+    }
+    assert s.navigate(.NavigateUp)
+    assert s.current_cursor() == .Some((0u64, 0u64))
+    assert s.nav_graph_builds == 1u64
+    assert s.navigate(.NavigateRight)
+    assert s.current_cursor() == .Some((0u64, 1u64))
+
+    let updates = s.global_data_updates
+    let _ = s.update_character(0u64, 4u64, 0x41u32)
+    assert s.global_data_updates == updates + 1u64
+    assert s.nav_dirty
+    s.ensure_cursor_position()
+    s.set_cursor(0u64, 0u64)
+    assert s.navigate(.NavigateRight)
+    assert s.nav_graph_builds == 2u64
+
+    let small_lines: Vec<LineResult> = [ost_line("あい", [ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10)])]
+    let small = ost_session_with_lines(small_lines.view_of())
+    small.ensure_cursor_position()
+    assert small.navigate(.NavigateRight)
+    assert small.current_cursor() == .Some((0u64, 1u64))
+    assert !small.navigate(.NavigateRight)
+    assert !small.navigate(.NavigateDown)
+    assert small.nav_graph is .None
+}
+
+test "overlay session box cap over limit falls back without building" {
+    let chars: u64 = MAX_NAV_BOXES + 1u64
+    let boxes: Vec<BoundingBox> = []
+    let i: u64 = 0u64
+    while i < chars {
+        let x = 100 + i.to_i32()
+        boxes.push(ost_bbox(x, 100, x + 1, 124))
+        i += 1u64
+    }
+    let line = ost_line(std.text.repeat("あ", chars), boxes)
+    let lines: Vec<LineResult> = [line]
+    let s = OverlaySession.new(1024u32, 768u32, 1024.0, 768.0)
+    let empty_boxes: Vec<BoundingBox> = []
+    s.set_lines(lines.view_of(), empty_boxes.view_of())
+    s.ensure_cursor_position()
+    assert s.navigate(.NavigateRight)
+    assert s.nav_graph is .None
+    assert s.active_all_chars.len() == chars
+    assert s.current_cursor() == .Some((0u64, 1u64))
+    assert !s.navigate(.NavigateDown)
+}
+
+test "overlay session gravity transforms and inset" {
+    let s = OverlaySession.new(1000u32, 800u32, 1000.0, 800.0)
+    s.set_image_size(1000u32, 800u32)
+    let cam = CameraState {}
+    assert s.update_gravity(ost_bbox(100, 300, 200, 400), cam) == .End
+    assert s.last_landscape_gravity == .End
+    assert s.update_gravity(ost_bbox(900, 300, 1000, 400), cam) == .Start
+
+    let p = OverlaySession.new(800u32, 1000u32, 800.0, 1000.0)
+    p.set_image_size(800u32, 1000u32)
+    assert p.update_gravity(ost_bbox(300, 100, 400, 200), cam) == .Bottom
+    assert p.update_gravity(ost_bbox(300, 900, 400, 1000), cam) == .Top
+
+    let letterboxed = OverlaySession.new(500u32, 500u32, 1000.0, 800.0)
+    let fit = letterboxed.image_fit()
+    assert std.f32.abs(fit.0 - 1.6) < 1e-5
+    assert std.f32.abs(fit.1 - 100.0) < 1e-5 && std.f32.abs(fit.2) < 1e-5
+    let (sx, sy) = letterboxed.screen_from_image(300.0, 100.0, cam)
+    assert std.f32.abs(sx - 580.0) < 1e-4 && std.f32.abs(sy - 160.0) < 1e-4
+    let (ix, iy) = letterboxed.image_from_screen(sx, sy, cam)
+    assert std.f32.abs(ix - 300.0) < 1e-3 && std.f32.abs(iy - 100.0) < 1e-3
+    assert letterboxed.update_gravity(ost_bbox(200, 0, 400, 100), cam) == .Start
+    let panned = CameraState { scale: 1.0, tx: -400.0, ty: 0.0 }
+    assert letterboxed.update_gravity(ost_bbox(200, 0, 400, 100), panned) == .End
+
+    let s0 = OverlaySession.new(0u32, 0u32, 800.0, 1000.0)
+    assert s0.dictionary_top_inset(.Top, 196) == 196
+    assert s0.dictionary_top_inset(.Start, 196) == 196
+    assert s0.dictionary_top_inset(.End, 196) == 196
+    assert s0.dictionary_top_inset(.Bottom, 196) == 0
+    assert s0.dictionary_top_inset(.Top, 0) == 0
+}
+
+test "overlay session nearest glyph uses padded boxes and nearest centre" {
+    let lines: Vec<LineResult> = [
+        ost_line("あい", [ost_bbox(0, 0, 40, 40), ost_bbox(40, 0, 80, 40)]),
+        ost_line("う", [ost_bbox(0, 60, 40, 100)]),
+    ]
+    let s = ost_session_with_lines(lines.view_of())
+    s.ensure_cursor_position()
+    assert s.nearest_glyph(20.0, 20.0, 1.0) == .Some((0u64, 0u64))
+    assert s.nearest_glyph(61.0, 20.0, 1.0) == .Some((0u64, 1u64))
+    assert s.nearest_glyph(43.0, 43.0, 1.0) == .Some((0u64, 1u64))
+    assert s.nearest_glyph(20.0, 120.0, 1.0) == .None
+    assert s.nearest_glyph(200.0, 200.0, 1.0) == .None
+    assert s.nearest_glyph(20.0, 80.0, 1.0) == .Some((1u64, 0u64))
+    assert glyph_rect_points([100.0, 100.0, 140.0, 180.0], 0.5) == (44.0, 44.0, 32.0, 52.0)
+}
+
+test "overlay session refit moves boxes and quads and identity is noop" {
+    let rect = ost_bbox(10, 20, 30, 40)
+    let quad = RotatedBox.new(20.0, 30.0, 20.0, 20.0, 0.0, 1.0)
+    let l = ost_line("あ", [ost_bbox(10, 20, 15, 40)])
+    l.quad = .Some(quad)
+    l.overrides.insert(0i32, (0x3042u32, 1.0))
+    let lines: Vec<LineResult> = [l]
+    let line_boxes: Vec<BoundingBox> = [rect]
+    let s = OverlaySession.new(100u32, 100u32, 100.0, 100.0)
+    s.set_lines(lines.view_of(), line_boxes.view_of())
+    let _ = s.rebuild_nav_if_dirty()
+    assert !s.nav_dirty
+    let updates = s.global_data_updates
+    let builds = s.nav_graph_builds
+    assert s.refit(Refit { scale_x: 1.0, scale_y: 1.0, offset_x: 0.0, offset_y: 0.0 }).len() == 0u64
+    assert s.global_data_updates == updates
+    assert !s.nav_dirty
+    assert s.line_boxes[0u64].x == rect.x && s.line_boxes[0u64].y == rect.y
+    let refit = Refit { scale_x: 2.0, scale_y: 2.0, offset_x: 10.0, offset_y: 20.0 }
+    assert s.refit(refit).len() == 0u64
+    let moved_box = s.line_boxes[0u64]
+    assert moved_box.x == 30 && moved_box.y == 60 && moved_box.right() == 70 && moved_box.bottom() == 100
+    let cb = s.lines[0u64].char_boxes[0u64]
+    assert cb.x == 30 && cb.y == 60 && cb.right() == 40 && cb.bottom() == 100
+    match s.lines[0u64].quad {
+        .Some(moved) => {
+            let corners = moved.corners()
+            assert std.f32.abs(corners[0u64].0 - 30.0) < 0.01 && std.f32.abs(corners[0u64].1 - 60.0) < 0.01
+            assert std.f32.abs(corners[1u64].0 - 70.0) < 0.01 && std.f32.abs(corners[1u64].1 - 60.0) < 0.01
+            assert std.f32.abs(corners[3u64].0 - 30.0) < 0.01 && std.f32.abs(corners[3u64].1 - 100.0) < 0.01
+        }
+        .None => assert false,
+    }
+    assert s.lines[0u64].text == "あ"
+    assert s.lines[0u64].overrides.lookup(0i32) == .Some((0x3042u32, 1.0))
+    assert s.global_data_updates == updates + 1u64
+    assert s.nav_dirty
+    assert s.cursor is .None
+    assert s.panel == .Closed
+    assert s.nav_graph_builds == builds
+    let before = image_rotation_fit_rotated(3024, 4032, 1080, 2400, 0)
+    let after = image_rotation_fit_rotated(3024, 4032, 2400, 1080, 0)
+    let r = image_refit(before, after)
+    assert r.scale_x > 0.0 && r.scale_y > 0.0 && !r.is_identity()
+}
+
+priv fn ost_jfield_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn ost_jfield_i64(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? 0i64,
+        .None => 0i64,
+    }
+}
+
+priv fn ost_jfield_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn ost_jnested_str(v: std.json.Value, k1: str, k2: str) -> str {
+    match v.get_view(k1) {
+        .Some(inner) => ost_jfield_str(inner, k2),
+        .None => "",
+    }
+}
+
+priv fn ost_jnested_i64(v: std.json.Value, k1: str, k2: str) -> i64 {
+    match v.get_view(k1) {
+        .Some(inner) => ost_jfield_i64(inner, k2),
+        .None => 0i64,
+    }
+}
+
+priv fn ost_jlist_field_str(v: std.json.Value, key: str, i: u64, field: str) -> str {
+    match v.get_view(key) {
+        .Some(list) => match list {
+            .List { items } => match items.get(i).get_view(field) {
+                .Some(x) => x.as_str() ?? "",
+                .None => "",
+            },
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn ost_jlist_field_i64(v: std.json.Value, key: str, i: u64, field: str) -> i64 {
+    match v.get_view(key) {
+        .Some(list) => match list {
+            .List { items } => match items.get(i).get_view(field) {
+                .Some(x) => x.as_i64() ?? 0i64,
+                .None => 0i64,
+            },
+            _ => 0i64,
+        },
+        .None => 0i64,
+    }
+}
+
+priv fn ost_jlist_field_f64(v: std.json.Value, key: str, i: u64, field: str) -> f64 {
+    match v.get_view(key) {
+        .Some(list) => match list {
+            .List { items } => match items.get(i).get_view(field) {
+                .Some(x) => x.as_f64() ?? 0.0,
+                .None => 0.0,
+            },
+            _ => 0.0,
+        },
+        .None => 0.0,
+    }
+}
+
+priv fn ost_jlist_field_bool(v: std.json.Value, key: str, i: u64, field: str) -> bool {
+    match v.get_view(key) {
+        .Some(list) => match list {
+            .List { items } => match items.get(i).get_view(field) {
+                .Some(x) => x.as_bool() ?? false,
+                .None => false,
+            },
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn ost_jlist_item_str(v: std.json.Value, key: str, i: u64) -> str {
+    match v.get_view(key) {
+        .Some(list) => match list {
+            .List { items } => items.get(i).as_str() ?? "",
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn ost_jlist_item_bool(v: std.json.Value, key: str, i: u64) -> bool {
+    match v.get_view(key) {
+        .Some(list) => match list {
+            .List { items } => items.get(i).as_bool() ?? false,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn ost_jdouble_list_str(v: std.json.Value, k1: str, i: u64, k2: str, j: u64) -> str {
+    match v.get_view(k1) {
+        .Some(list) => match list {
+            .List { items } => match items.get(i).get_view(k2) {
+                .Some(inner) => match inner {
+                    .List { items: inner_items } => inner_items.get(j).as_str() ?? "",
+                    _ => "",
+                },
+                .None => "",
+            },
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn ost_jfirst_box_x(v: std.json.Value) -> f64 {
+    match v.get_view("lines") {
+        .Some(lines) => match lines {
+            .List { items } => match items.get(0u64).get_view("boxes") {
+                .Some(boxes) => match boxes {
+                    .List { items: box_items } => match box_items.get(0u64) {
+                        .List { items: vals } => vals.get(0u64).as_f64() ?? 0.0,
+                        _ => 0.0,
+                    },
+                    _ => 0.0,
+                },
+                .None => 0.0,
+            },
+            _ => 0.0,
+        },
+        .None => 0.0,
+    }
+}
+
+priv fn ost_jis_null(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x is .Null,
+        .None => false,
+    }
+}
+
+test "overlay session copy targets and neighbour menu confirm inside overlay" {
+    let lines: Vec<LineResult> = [ost_line("食べる", [
+        ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10), ost_bbox(20, 0, 30, 10),
+    ])]
+    let s = ost_session_with_lines(lines.view_of())
+    let entry = FormattedEntry {
+        term: "食べる",
+        reading_groups: [],
+        deinflection: .None,
+        dictionary_name: .Some("JMdict"),
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+    s.lookup_cache_put("食べる", LookupOutcome { matches: [entry], max_len: 3u64 })
+    let _ = s.tap_glyph(0u64, 0u64)
+    let targets = s.copy_targets(0u64, 0u64)
+    assert targets.len() == 1u64
+    assert targets[0u64].value == "食べる"
+    let menu = s.neighbour_copy_menu(0u64, 0u64)
+    assert menu.len() == 3u64
+    assert menu[0u64].label == "Copy highlight"
+    assert menu[1u64].label == "Copy character"
+    assert menu[2u64].label == "Copy word"
+    assert menu[0u64].value == "食べる"
+    assert menu[1u64].value == "食"
+    assert menu[2u64].value == "食べる"
+    let other = s.neighbour_copy_menu(0u64, 1u64)
+    assert other.len() == 1u64 && other[0u64].label == "Copy character" && other[0u64].value == "べ"
+    let effects = copy_target_effects(targets[0u64].clone())
+    assert effects.len() == 2u64
+    assert effects[0u64] == Effect.Clipboard { value: "食べる", label: "lookup-highlight" }
+    assert effects[1u64] == Effect.Toast { text: "食べる copied" }
+}
+
+priv fn ost_jnested_bool(v: std.json.Value, k1: str, k2: str) -> bool {
+    match v.get_view(k1) {
+        .Some(inner) => ost_jfield_bool(inner, k2),
+        .None => false,
+    }
+}
+
+priv fn ost_jnested_list_field_str(
+    v: std.json.Value,
+    k1: str,
+    k2: str,
+    i: u64,
+    field: str,
+) -> str {
+    match v.get_view(k1) {
+        .Some(inner) => ost_jlist_field_str(inner, k2, i, field),
+        .None => "",
+    }
+}
+
+priv fn ost_jlines_char_box_x(v: std.json.Value) -> i64 {
+    match v.get_view("lines") {
+        .Some(lines) => match lines {
+            .List { items } => match items.get(0u64).get_view("charBoxes") {
+                .Some(cbs) => match cbs {
+                    .List { items: cb_items } => match cb_items.get(0u64).get_view("x") {
+                        .Some(x) => x.as_i64() ?? -1i64,
+                        .None => -1i64,
+                    },
+                    _ => -1i64,
+                },
+                .None => -1i64,
+            },
+            _ => -1i64,
+        },
+        .None => -1i64,
+    }
+}
+
+priv fn ost_jlines_half_width0(v: std.json.Value) -> bool {
+    match v.get_view("lines") {
+        .Some(lines) => match lines {
+            .List { items } => match items.get(0u64).get_view("halfWidth") {
+                .Some(hw) => match hw {
+                    .List { items: hw_items } => hw_items.get(0u64).as_bool() ?? true,
+                    _ => true,
+                },
+                .None => true,
+            },
+            _ => true,
+        },
+        .None => true,
+    }
+}
+
+priv fn ost_jneighbor_first_char(v: std.json.Value) -> str {
+    match v.get_view("neighbors") {
+        .Some(nb) => match nb.get_view("lines") {
+            .Some(lines) => match lines {
+                .List { items } => match items.get(0u64).get_view("chars") {
+                    .Some(chars) => match chars {
+                        .List { items: chars_items } => chars_items.get(0u64).as_str() ?? "",
+                        _ => "",
+                    },
+                    .None => "",
+                },
+                _ => "",
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+test "overlay session snapshot is camel case serialisable and carries state" {
+    let lines: Vec<LineResult> = [ost_line("食べる", [
+        ost_bbox(100, 100, 132, 132), ost_bbox(132, 100, 164, 132), ost_bbox(164, 100, 196, 132),
+    ])]
+    let s = ost_session_with_lines(lines.view_of())
+    s.lookup_cache_put("食べる", ost_outcome("食べる", 3u64))
+    s.status = "3 ln | 3 chr | 12ms"
+    s.progress = .Some(0.5)
+    s.face = .Serif
+    s.show_pitch = true
+    s.show_diff = true
+    s.toast = .Some("食べる copied")
+    let _ = s.tap_glyph(0u64, 0u64)
+    let snapshot = s.view_snapshot()
+    assert snapshot.image_width == 1024u32
+    match snapshot.selection {
+        .Some(sel) => assert sel.char_idx == 0u64 && sel.length == 3u64,
+        .None => assert false,
+    }
+    assert snapshot.panel == .Some(.Lookup)
+    let json = s.view_snapshot_json()
+    let root = std.json.Value.parse(json) ?? .Null
+    assert ost_jnested_i64(root, "selection", "char") == 0i64
+    assert ost_jnested_i64(root, "selection", "length") == 3i64
+    assert ost_jnested_i64(root, "lookup", "maxLen") == 3i64
+    assert ost_jnested_str(root, "lookup", "word") == "食べる"
+    assert ost_jnested_list_field_str(root, "lookup", "entries", 0u64, "term") == "食べる"
+    assert ost_jlist_field_i64(root, "lines", 0u64, "index") == 0i64
+    assert ost_jlist_field_f64(root, "lines", 0u64, "glyphScale") == 1.0
+    assert !ost_jlist_field_bool(root, "lines", 0u64, "vertical")
+    assert ost_jlines_char_box_x(root) == 100i64
+    assert ost_jfirst_box_x(root) == 100.0
+    assert !ost_jlines_half_width0(root)
+    assert ost_jnested_i64(root, "neighbors", "selectedChar") == 0i64
+    assert ost_jneighbor_first_char(root) == "食"
+    assert ost_jis_null(root, "alternatives")
+    assert ost_jfield_str(root, "face") == "serif"
+    assert ost_jfield_bool(root, "showPitch")
+    assert ost_jfield_bool(root, "showDiff")
+    assert ost_jfield_str(root, "panel") == "lookup"
+}
+
+test "overlay session snapshot alternatives carries sources and manual flags" {
+    let alts: Vec<Vec<(u32, f32)>> = []
+    let a0: Vec<(u32, f32)> = [(0x4EF2u32, 1.0)]
+    alts.push(a0)
+    let raw: Vec<Vec<(u32, f32)>> = []
+    let lines: Vec<LineResult> = [ost_line_with_alts("仲", alts, raw)]
+    let s = ost_session_with_lines(lines.view_of())
+    s.install_oov_candidates(.Some(ost_fixture_oov()))
+    let _ = s.open_alternatives(0u64, 0u64)
+    s.set_manual_active(true)
+    let snap = s.view_snapshot()
+    let alt = match snap.alternatives {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert alt.line == 0u64 && alt.char_idx == 0u64
+    assert alt.manual && alt.manual_active
+    assert alt.candidates[0u64].ch == "仲" && alt.candidates[0u64].source == "head"
+    assert alt.candidates[1u64].ch == "伜" && alt.candidates[1u64].source == "components"
+    let root = std.json.Value.parse(s.view_snapshot_json()) ?? .Null
+    assert ost_jnested_bool(root, "alternatives", "manualActive")
+    assert ost_jnested_i64(root, "alternatives", "line") == 0i64
+    assert ost_jnested_list_field_str(root, "alternatives", "candidates", 1u64, "char") == "伜"
+    assert ost_jfield_str(root, "panel") == "alternatives"
+}
+
+test "overlay session manual layer is consumed by back before panel" {
+    let lines: Vec<LineResult> = [ost_line("仲", [ost_bbox(0, 0, 10, 10)])]
+    let s = ost_session_with_lines(lines.view_of())
+    s.set_cursor(0u64, 0u64)
+    let effects = s.open_manual()
+    assert effects.len() == 1u64
+    match effects[0u64] { .RequestPreview { line, char_idx } => assert line == 0u64 && char_idx == 0u64, _ => assert false }
+    assert s.panel == .Alternatives
+    assert s.manual_active
+    assert s.close_layer().len() == 0u64
+    assert !s.manual_active
+    assert s.panel == .Alternatives
+}
+
+test "overlay session neighbor snapshot order is stable across anchor changes" {
+    let lines: Vec<LineResult> = [
+        ost_line("あい", [ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10)]),
+        ost_line("うえ", [ost_bbox(0, 20, 10, 30), ost_bbox(10, 20, 20, 30)]),
+        ost_line("おか", [ost_bbox(0, 40, 10, 50), ost_bbox(10, 40, 20, 50)]),
+    ]
+    let s = ost_session_with_lines(lines.view_of())
+    s.set_cursor(0u64, 1u64)
+    let first = match s.view_snapshot().neighbors {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert first.lines.len() == 3u64
+    assert first.lines[0u64].line == 0u64 && first.lines[1u64].line == 1u64 && first.lines[2u64].line == 2u64
+    assert first.selected_line == 0u64 && first.selected_char == 1u64
+    let _ = s.tap_glyph(2u64, 0u64)
+    let after = match s.view_snapshot().neighbors {
+        .Some(v) => v,
+        .None => { assert false; return },
+    }
+    assert after.lines.len() == 3u64
+    assert after.lines[0u64].line == 0u64 && after.lines[1u64].line == 1u64 && after.lines[2u64].line == 2u64
+    assert after.selected_line == 2u64 && after.selected_char == 0u64
+}
+
+test "overlay session bookmark toggle updates snapshot clears cache and emits effects" {
+    let lines: Vec<LineResult> = [ost_line("食べる", [
+        ost_bbox(0, 0, 10, 10), ost_bbox(10, 0, 20, 10), ost_bbox(20, 0, 30, 10),
+    ])]
+    let s = ost_session_with_lines(lines.view_of())
+    let candidate = BookmarkCandidate {
+        kanji: "食べる",
+        reading: "たべる",
+        dictionary_name: "JMdict",
+        definitions_text: "to eat",
+    }
+    let entry = FormattedEntry {
+        term: "食べる",
+        reading_groups: [],
+        deinflection: .None,
+        dictionary_name: .Some("JMdict"),
+        bookmark: .Some(candidate.clone()),
+        bookmark_saved: false,
+    }
+    s.lookup_cache_put("食べる", LookupOutcome { matches: [entry], max_len: 3u64 })
+    let _ = s.tap_glyph(0u64, 0u64)
+    let effects = s.toggle_bookmark_effects("食べる")
+    assert effects.len() == 2u64
+    assert effects[0u64] == Effect.PersistBookmark { candidate: candidate.clone(), saved: true }
+    assert effects[1u64] == Effect.Toast { text: "Bookmarked 食べる" }
+    match s.current_lookup {
+        .Some(lookup) => assert lookup.entries[0u64].bookmark_saved,
+        .None => assert false,
+    }
+    assert s.lookup_cache_len() == 0u64
+    match s.view_snapshot().lookup {
+        .Some(lookup) => assert lookup.bookmarked,
+        .None => assert false,
+    }
+    let unknown = s.toggle_bookmark_effects("存在しない")
+    assert unknown == [Effect.Toast { text: "Cannot bookmark 存在しない" }]
+}
