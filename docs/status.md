@@ -123,6 +123,12 @@ fixture tests using `std.sys.SystemFs`):
   connectivity repair, fallback ring and `navigate` bounds; ports the
   horizontal/vertical/single-row/long-row/mixed/corpus/near-square tests and
   strong-connectivity checks.
+- `screen_text.blood`: accessibility-node routing/planning, visual and
+  text-row extraction, proportional fullwidth/halfwidth char boxes, measured
+  advance/line-range/ink-height layouts (host callbacks passed as precomputed
+  slices), elision fit checks, sampled-ink threshold, ink-profile larger runs
+  and scales, route recovery/dedup policy and whitespace-collapsed route char
+  boxes; ports the full Rust screen-text regression suite.
 - `packages/core/conformance_core_tests.blood` runs the committed
   `tests/conformance/cases` geometry, normalize, deinflection, furigana, gap,
   ruby_style and char_lm fixtures against the Blood ports.
@@ -134,7 +140,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 212 workspace tests (core 140, data 69, other package skeletons 3).
+- Tests now 230 workspace tests (core 158, data 69, other package skeletons 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -165,9 +171,9 @@ Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
   English-gloss search.
 - `pkg/bsqlite` and `pkg/zip` dependencies resolved through pinned Blood lock.
 
-Next Stage 1 slices: port the remaining pure overlay/session layer
-(`overlay_session`, `screen_text` as needed), add the HTTP transport seam for
-verified downloads, and extend conformance runners as Stage 2 OCR FFI lands.
+Next Stage 1 slices: port the remaining pure overlay session layer
+(`overlay_session`), add the HTTP transport seam for verified downloads, and
+extend conformance runners as Stage 2 OCR FFI lands.
 
 ## Stage 2+ — not started
 
