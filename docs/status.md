@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 264 workspace tests (core 184, data 72, ocr 6, other skeletons 2).
+- Tests now 270 workspace tests (core 184, data 72, ocr 12, other skeletons 2).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -205,10 +205,15 @@ lookup paths are ported).
   furigana/min-size/enclosing-blob filters, straight-box merge and rotation
   sort; all 3 `detection` cases pass (stand-in prob map, pure-Blood image
   decode).
+- `packages/ocr/ctc_decode.blood`: class remap, vocab/space/blank class
+  decoding, Java PriorityQueue top-15 ordering, greedy blank/repeat/space CTC
+  collapse with fractional peak interpolation, packed top-K and full-logits
+  decode paths, alt-row bookkeeping and vertical-punctuation folding; ported
+  CTC regression tests pass.
 - `packages/ocr/conformance_ocr_tests.blood` runs 18 OCR conformance cases;
   **39 / 48** conformance cases now pass in Blood (remaining: 9 `recognition`
   cases needing ncnn det/rec inference).
 
 Next Stage 2 slices: native PP-OCR C ABI FFI + ncnn linking, port
-`ctc_decode`/`ppocr`/`char_boxes`/`ocr_engine` detect+recognize orchestration,
-wire the 9 recognition cases, then UI/hosts. See `docs/blood-port/`.
+`ppocr`/`char_boxes`/`ocr_engine` detect+recognize orchestration, wire the 9
+recognition cases, then UI/hosts. See `docs/blood-port/`.

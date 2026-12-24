@@ -1,0 +1,348 @@
+/// Pure PP-OCR CTC decoding ported from `jpdict-core/src/ctc_decode.rs`.
+namespace jp.ocr
+
+pub const CTC_TOP_K: u64 = 15u64
+const BLANK_CLASS: i32 = 0i32
+const FULLWIDTH_SPACE_CLASS: i32 = 18708i32
+const SPACE_CLASS: i32 = 18709i32
+
+pub struct CtcDecodeResult {
+    pub text: str
+    pub alternatives: Vec<Vec<(u32, f32)>>
+    pub char_cols: Vec<f32>
+    pub seq_len_total: u64
+    pub raw_alternatives: Vec<Vec<(u32, f32)>>
+    pub alt_rows: Vec<u64>
+}
+
+pub fn CtcDecodeResult.empty(seq_len_total: u64) -> CtcDecodeResult {
+    CtcDecodeResult {
+        text: "",
+        alternatives: [],
+        char_cols: [],
+        seq_len_total,
+        raw_alternatives: [],
+        alt_rows: [],
+    }
+}
+
+pub fn CtcDecodeResult.apply_vertical_punctuation(mut r: CtcDecodeResult) {
+    r.text = jp.core.vertical_punctuation(r.text.clone())
+    let i: u64 = 0u64
+    while i < r.alternatives.len() {
+        let row = r.alternatives[i].clone()
+        r.alternatives[i].clear()
+        for pair in row {
+            r.alternatives[i].push((jp.core.vertical_punctuation_char(pair.0), pair.1))
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < r.raw_alternatives.len() {
+        let row = r.raw_alternatives[j].clone()
+        r.raw_alternatives[j].clear()
+        for pair in row {
+            r.raw_alternatives[j].push((jp.core.vertical_punctuation_char(pair.0), pair.1))
+        }
+        j += 1u64
+    }
+}
+
+pub fn remap_class(remap: [i32], pruned_idx: i32) -> i32 {
+    if pruned_idx >= 0 && pruned_idx.to_u64() < remap.len {
+        remap[pruned_idx.to_u64()]
+    } else {
+        pruned_idx
+    }
+}
+
+pub fn decode_char(vocab: [str], class_idx: i32) -> u32 {
+    if class_idx == SPACE_CLASS {
+        32u32
+    } else if class_idx == FULLWIDTH_SPACE_CLASS {
+        0x3000u32
+    } else if class_idx >= 1i32 && class_idx <= FULLWIDTH_SPACE_CLASS {
+        let idx = (class_idx - 1i32).to_u64()
+        if idx < vocab.len && vocab[idx].len > 0u64 {
+            std.text.scalar_at(vocab[idx], 0u64)
+        } else {
+            0xFFFDu32
+        }
+    } else {
+        0x3000u32
+    }
+}
+
+priv fn ctc_peak_offset(v0: f32, v1: f32, v2: f32) -> f32 {
+    let denom = v0 - 2.0f32 * v1 + v2
+    if denom >= -1e-6f32 { return 0.0f32 }
+    let a = v1 - v0
+    let b = v1 - v2
+    let min_edge = if a < b { a } else { b }
+    if min_edge <= 1.0f32 { return 0.0f32 }
+    let v = 0.5f32 * (v0 - v2) / denom
+    std.f32.clamp(v, -0.5, 0.5)
+}
+
+pub fn java_topk_order(slice: [f32], k: u64) -> Vec<u64> {
+    let data: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < slice.len {
+        data.push(i)
+        let child = data.len() - 1u64
+        while child > 0u64 {
+            let parent = (child - 1u64) / 2u64
+            if slice[data[child]] >= slice[data[parent]] { break }
+            let tmp = data[child]
+            data[child] = data[parent]
+            data[parent] = tmp
+            child = parent
+        }
+        if data.len() > k {
+            let n = data.len()
+            let last = data[n - 1u64]
+            let _ = data.pop() ?? 0u64
+            if n > 1u64 {
+                data[0] = last
+                let parent = 0u64
+                loop {
+                    let left = 2u64 * parent + 1u64
+                    if left >= data.len() { break }
+                    let child2 = left
+                    let right = left + 1u64
+                    if right < data.len() && slice[data[right]] < slice[data[left]] {
+                        child2 = right
+                    }
+                    if slice[data[parent]] <= slice[data[child2]] { break }
+                    let tmp = data[parent]
+                    data[parent] = data[child2]
+                    data[child2] = tmp
+                    parent = child2
+                }
+            }
+        }
+        i += 1u64
+    }
+    data.sort_by(|a: u64, b: u64| -> std.Ordering {
+        if slice[a] > slice[b] { .Less } else if slice[a] < slice[b] { .Greater } else { .Equal }
+    })
+    let out: Vec<u64> = []
+    let z: u64 = 0u64
+    while z < data.len() && z < k {
+        out.push(data[z])
+        z += 1u64
+    }
+    out
+}
+
+pub fn top15_alternatives(vocab: [str], remap: [i32], slice: [f32]) -> Vec<(u32, f32)> {
+    let order = java_topk_order(slice, CTC_TOP_K)
+    let out: Vec<(u32, f32)> = []
+    for idx in order {
+        let class = remap_class(remap, idx.to_i32())
+        out.push((decode_char(vocab, class), slice[idx]))
+    }
+    out
+}
+
+priv fn packed_is_valid(packed: [f32], expected_len: u64) -> bool {
+    if packed.len != expected_len { return false }
+    let i: u64 = 0u64
+    while i < packed.len {
+        let raw = packed[i]
+        if !std.f32.is_finite(raw) || raw - std.f32.trunc(raw) != 0.0
+            || raw < -2147483648.0f32 || raw >= 2147483648.0f32 {
+            return false
+        }
+        i += 2u64
+    }
+    true
+}
+
+priv fn packed_score(packed: [f32], row: u64, top_k: u64, class_idx: i32) -> Option<f32> {
+    let base = row * top_k * 2u64
+    if base + top_k * 2u64 > packed.len { return .None }
+    let k: u64 = 0u64
+    while k < top_k {
+        let at = base + k * 2u64
+        if packed[at].to_i32() == class_idx {
+            return .Some(packed[at + 1u64])
+        }
+        k += 1u64
+    }
+    .None
+}
+
+priv fn ctc_walk(
+    vocab: [str],
+    seq_len: u64,
+    classes: [Option<i32>],
+    alts: [Option<Vec<(u32, f32)>>],
+    left: [Option<f32>],
+    right: [Option<f32>],
+) -> CtcDecodeResult {
+    let text = ""
+    let alternatives: Vec<Vec<(u32, f32)>> = []
+    let char_cols: Vec<f32> = []
+    let raw_alternatives: Vec<Vec<(u32, f32)>> = []
+    let alt_rows: Vec<u64> = []
+    let prev_class = BLANK_CLASS
+    let t: u64 = 0u64
+    while t < seq_len {
+        let class_opt: Option<i32> = if t < classes.len { classes[t] } else { .None }
+        let alt_opt: Option<Vec<(u32, f32)>> = if t < alts.len { alts[t].clone() } else { .None }
+        let has_both = match class_opt {
+            .Some(_) => alt_opt is .Some(_),
+            .None => false,
+        }
+        if !has_both {
+            raw_alternatives.push([])
+            t += 1u64
+            continue
+        }
+        let class_idx = match class_opt { .Some(c) => c, .None => 0i32 }
+        let indexed = match alt_opt { .Some(a) => a, .None => [] }
+        if indexed.len() == 0u64 {
+            raw_alternatives.push([])
+            t += 1u64
+            continue
+        }
+        let max_val = indexed[0u64].1
+        let l_opt: Option<f32> = if t < left.len { left[t] } else { .None }
+        let r_opt: Option<f32> = if t < right.len { right[t] } else { .None }
+        let t_frac = match l_opt {
+            .Some(w0) => match r_opt {
+                .Some(w2) => t.to_f32() + ctc_peak_offset(w0, max_val, w2),
+                .None => t.to_f32(),
+            },
+            .None => t.to_f32(),
+        }
+        raw_alternatives.push(indexed.clone())
+        if class_idx == BLANK_CLASS {
+            prev_class = BLANK_CLASS
+        } else if class_idx == prev_class {
+            // collapse repeat
+        } else {
+            let ch = decode_char(vocab, class_idx)
+            if ch != 0xFFFDu32 {
+                text.push_scalar(ch)
+                char_cols.push(t_frac)
+                alternatives.push(indexed)
+                alt_rows.push(t)
+                prev_class = class_idx
+            }
+        }
+        t += 1u64
+    }
+    CtcDecodeResult {
+        text,
+        alternatives,
+        char_cols,
+        seq_len_total: seq_len,
+        raw_alternatives,
+        alt_rows,
+    }
+}
+
+pub fn ctc_decode_topk(
+    vocab: [str],
+    remap: [i32],
+    packed: [f32],
+    seq_len: u64,
+    top_k: u64,
+) -> CtcDecodeResult {
+    let expected_len = seq_len * top_k * 2u64
+    if top_k == 0u64 || !packed_is_valid(packed, expected_len) {
+        return CtcDecodeResult.empty(seq_len)
+    }
+    let classes: Vec<Option<i32>> = []
+    let alts: Vec<Option<Vec<(u32, f32)>>> = []
+    let left: Vec<Option<f32>> = []
+    let right: Vec<Option<f32>> = []
+    let t: u64 = 0u64
+    while t < seq_len {
+        let base = t * top_k * 2u64
+        let raw_class = packed[base].to_i32()
+        classes.push(.Some(remap_class(remap, raw_class)))
+        let indexed: Vec<(u32, f32)> = []
+        let k: u64 = 0u64
+        while k < top_k {
+            let at = base + k * 2u64
+            let class = remap_class(remap, packed[at].to_i32())
+            indexed.push((decode_char(vocab, class), packed[at + 1u64]))
+            k += 1u64
+        }
+        alts.push(.Some(indexed))
+        if t == 0u64 {
+            left.push(.None)
+        } else {
+            left.push(packed_score(packed, t - 1u64, top_k, raw_class))
+        }
+        right.push(packed_score(packed, t + 1u64, top_k, raw_class))
+        t += 1u64
+    }
+    ctc_walk(vocab, seq_len, classes.view_of(), alts.view_of(), left.view_of(), right.view_of())
+}
+
+pub fn ctc_decode_full(
+    vocab: [str],
+    remap: [i32],
+    logits: [Vec<f32>],
+    num_classes: u64,
+    seq_len: u64,
+) -> CtcDecodeResult {
+    let winners: Vec<Option<u64>> = []
+    let t: u64 = 0u64
+    while t < seq_len {
+        if t < logits.len && logits[t].len() >= num_classes && num_classes > 0u64 {
+            let slice = logits[t]
+            let best_i: u64 = 0u64
+            let best_v: f32 = -std.f32.MAX
+            let i: u64 = 0u64
+            while i < num_classes {
+                if slice[i] > best_v {
+                    best_v = slice[i]
+                    best_i = i
+                }
+                i += 1u64
+            }
+            winners.push(.Some(best_i))
+        } else {
+            winners.push(.None)
+        }
+        t += 1u64
+    }
+    let classes: Vec<Option<i32>> = []
+    let alts: Vec<Option<Vec<(u32, f32)>>> = []
+    let left: Vec<Option<f32>> = []
+    let right: Vec<Option<f32>> = []
+    let t2: u64 = 0u64
+    while t2 < seq_len {
+        match winners[t2] {
+            .Some(idx) => classes.push(.Some(remap_class(remap, idx.to_i32()))),
+            .None => classes.push(.None),
+        }
+        if t2 < logits.len && logits[t2].len() >= num_classes {
+            alts.push(.Some(top15_alternatives(vocab, remap, logits[t2].view_of())))
+        } else {
+            alts.push(.None)
+        }
+        let l: Option<f32> = .None
+        let r: Option<f32> = .None
+        match winners[t2] {
+            .Some(winner) => {
+                if t2 > 0u64 && t2 - 1u64 < logits.len && winner < logits[t2 - 1u64].len() {
+                    l = .Some(logits[t2 - 1u64][winner])
+                }
+                if t2 + 1u64 < logits.len && winner < logits[t2 + 1u64].len() {
+                    r = .Some(logits[t2 + 1u64][winner])
+                }
+            }
+            .None => (),
+        }
+        left.push(l)
+        right.push(r)
+        t2 += 1u64
+    }
+    ctc_walk(vocab, seq_len, classes.view_of(), alts.view_of(), left.view_of(), right.view_of())
+}

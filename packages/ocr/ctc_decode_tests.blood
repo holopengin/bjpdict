@@ -1,0 +1,131 @@
+namespace jp.ocr
+
+priv fn cdt_vocab() -> Vec<str> {
+    let v: Vec<str> = ["あ", "い", "う", "え", "お"]
+    v
+}
+
+priv fn cdt_packed(rows: [Vec<(i32, f32)>], top_k: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for row in rows {
+        assert row.len() == top_k
+        for pair in row {
+            out.push(pair.0.to_f32())
+            out.push(pair.1)
+        }
+    }
+    out
+}
+
+test "ctc remap and decode char pins mobile fallbacks" {
+    let remap: [i32; 3] = [0i32, 10i32, 20i32]
+    assert remap_class(remap, 1i32) == 10i32
+    assert remap_class(remap, 9i32) == 9i32
+    let v = cdt_vocab()
+    assert decode_char(v.view_of(), 0i32) == 0x3000u32
+    assert decode_char(v.view_of(), 1i32) == 0x3042u32
+    assert decode_char(v.view_of(), 18708i32) == 0x3000u32
+    assert decode_char(v.view_of(), 18709i32) == 32u32
+    assert decode_char(v.view_of(), 99999i32) == 0x3000u32
+    let empty: [str] = []
+    assert decode_char(empty, 1i32) == 0xFFFDu32
+}
+
+test "ctc topk order matches java priority queue" {
+    assert java_topk_order([0.5f32, 0.5f32, 0.5f32], 2u64) == [2u64, 1u64]
+    assert java_topk_order([0.1f32, 0.9f32, 0.5f32, 0.5f32], 3u64) == [1u64, 3u64, 2u64]
+    let twenty: [f32; 20] = [
+        0.1f32, 0.2f32, 0.3f32, 0.4f32, 0.5f32, 0.6f32, 0.7f32, 0.8f32, 0.9f32, 1.0f32,
+        1.0f32, 1.0f32, 0.9f32, 0.9f32, 0.5f32, 0.5f32, 0.5f32, 0.2f32, 0.2f32, 0.1f32,
+    ]
+    assert java_topk_order(twenty, 15u64) == [
+        9u64, 10u64, 11u64, 8u64, 12u64, 13u64, 7u64, 6u64, 5u64, 14u64, 16u64, 4u64, 15u64, 3u64, 2u64,
+    ]
+}
+
+test "ctc topk decode pins text columns raw shape and alt rows" {
+    let rows: Vec<Vec<(i32, f32)>> = []
+    rows.push([(1i32, 0.9f32), (2i32, 0.5f32), (0i32, 0.1f32)])
+    rows.push([(1i32, 0.8f32), (2i32, 0.3f32), (0i32, 0.2f32)])
+    rows.push([(0i32, 0.95f32), (1i32, 0.4f32), (2i32, 0.2f32)])
+    rows.push([(1i32, 0.7f32), (3i32, 0.6f32), (0i32, 0.1f32)])
+    rows.push([(18709i32, 0.6f32), (1i32, 0.5f32), (0i32, 0.1f32)])
+    rows.push([(18709i32, 0.5f32), (2i32, 0.4f32), (0i32, 0.1f32)])
+    rows.push([(2i32, 0.9f32), (0i32, 0.3f32), (1i32, 0.1f32)])
+    let packed = cdt_packed(rows.view_of(), 3u64)
+    let v = cdt_vocab()
+    let remap: Vec<i32> = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32]
+    let res = ctc_decode_topk(v.view_of(), remap.view_of(), packed.view_of(), 7u64, 3u64)
+    assert res.text == "ああ い"
+    assert res.char_cols == [0.0f32, 3.0f32, 4.0f32, 6.0f32]
+    assert res.alternatives.len() == 4u64
+    assert res.raw_alternatives.len() == 7u64
+    let z: u64 = 0u64
+    while z < 7u64 { assert res.raw_alternatives[z].len() == 3u64; z += 1u64 }
+    assert res.raw_alternatives[2u64][0u64] == (0x3000u32, 0.95f32)
+    assert res.alt_rows == [0u64, 3u64, 4u64, 6u64]
+    let bad = ctc_decode_topk(v.view_of(), remap.view_of(), [], 3u64, 3u64)
+    assert bad.alt_rows.len() == 0u64
+}
+
+test "ctc space run collapses and blank splits" {
+    let v = cdt_vocab()
+    let remap: Vec<i32> = []
+    let i: u64 = 0u64
+    while i <= 20000u64 { remap.push(i.to_i32()); i += 1u64 }
+    let rows1: Vec<Vec<(i32, f32)>> = []
+    rows1.push([(18709i32, 1.0f32), (0i32, 0.1f32)])
+    rows1.push([(18709i32, 1.0f32), (0i32, 0.1f32)])
+    let p1 = cdt_packed(rows1.view_of(), 2u64)
+    assert ctc_decode_topk(v.view_of(), remap.view_of(), p1.view_of(), 2u64, 2u64).text == " "
+
+    let rows2: Vec<Vec<(i32, f32)>> = []
+    rows2.push([(18709i32, 1.0f32), (0i32, 0.1f32)])
+    rows2.push([(0i32, 1.0f32), (2i32, 0.1f32)])
+    rows2.push([(18709i32, 1.0f32), (0i32, 0.1f32)])
+    let p2 = cdt_packed(rows2.view_of(), 2u64)
+    assert ctc_decode_topk(v.view_of(), remap.view_of(), p2.view_of(), 3u64, 2u64).text == "  "
+
+    let rows3: Vec<Vec<(i32, f32)>> = []
+    rows3.push([(1i32, 1.0f32), (0i32, 0.1f32)])
+    rows3.push([(1i32, 1.0f32), (0i32, 0.1f32)])
+    let p3 = cdt_packed(rows3.view_of(), 2u64)
+    assert ctc_decode_topk(v.view_of(), remap.view_of(), p3.view_of(), 2u64, 2u64).text == "あ"
+}
+
+test "ctc vertical punctuation folds into rows without moving scores or columns" {
+    let v: Vec<str> = ["?", "…", "‥", "a", "あ"]
+    let remap: Vec<i32> = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32]
+    let rows: Vec<Vec<(i32, f32)>> = []
+    rows.push([(1i32, 0.9f32), (4i32, 0.4f32), (0i32, 0.1f32)])
+    rows.push([(2i32, 0.8f32), (1i32, 0.3f32), (0i32, 0.2f32)])
+    rows.push([(3i32, 0.7f32), (2i32, 0.2f32), (0i32, 0.1f32)])
+    rows.push([(4i32, 0.6f32), (3i32, 0.2f32), (0i32, 0.1f32)])
+    rows.push([(5i32, 0.5f32), (4i32, 0.2f32), (0i32, 0.1f32)])
+    let packed = cdt_packed(rows.view_of(), 3u64)
+    let horizontal = ctc_decode_topk(v.view_of(), remap.view_of(), packed.view_of(), 5u64, 3u64)
+    assert horizontal.text == "?…‥aあ"
+    let vertical = horizontal.clone()
+    vertical.apply_vertical_punctuation()
+    assert vertical.text == "？︙︰aあ"
+    assert vertical.char_cols == horizontal.char_cols
+    assert vertical.alt_rows == horizontal.alt_rows
+    vertical.apply_vertical_punctuation()
+    assert vertical.text == "？︙︰aあ"
+}
+
+test "ctc long-line peak interpolation matches packed neighbors" {
+    let v = cdt_vocab()
+    let remap: Vec<i32> = []
+    let i: u64 = 0u64
+    while i < 20u64 { remap.push(i.to_i32()); i += 1u64 }
+    let rows: Vec<Vec<(i32, f32)>> = []
+    rows.push([(2i32, 1.0f32), (1i32, 1.0f32), (0i32, 0.0f32)])
+    rows.push([(1i32, 3.0f32), (2i32, 0.5f32), (0i32, 0.0f32)])
+    rows.push([(1i32, 0.0f32), (2i32, 0.5f32), (0i32, 0.0f32)])
+    let packed = cdt_packed(rows.view_of(), 3u64)
+    let res = ctc_decode_topk(v.view_of(), remap.view_of(), packed.view_of(), 3u64, 3u64)
+    assert res.text == "いあ"
+    assert std.f32.abs(res.char_cols[0u64]) < 1e-6
+    assert std.f32.abs(res.char_cols[1u64] - 0.9) < 1e-5
+}
