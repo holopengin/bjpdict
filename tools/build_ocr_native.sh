@@ -6,7 +6,8 @@
 #   packages/ocr/native/lib/host/libjpocrnative.a     + libncnn.a (Linux)
 #   apps/android/native/lib/libjpocrnative.a            + libncnn.a (Android arm64)
 #
-# Host input: third_party/ncnn/install (tools/build_ncnn.sh) or $NCNN_INSTALL.
+# Host input: committed native/ncnn/lib/x86_64-linux/libncnn.a (Git LFS), or
+# $NCNN_INSTALL pointing at a tools/build_ncnn.sh install prefix.
 # Android input: native/ncnn/lib/arm64-v8a/libncnn.a (Git LFS prebuilt).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,9 +25,13 @@ elif [ "$TARGET" = "host" ]; then
   OUT="$ROOT/packages/ocr/native/lib/host"
   CXX=${CXX:-clang++}
   AR=${AR:-ar}
-  NCNN_INSTALL=${NCNN_INSTALL:-$ROOT/third_party/ncnn/install}
-  NCNN_INC="$NCNN_INSTALL/include"
-  NCNN_LIB="$NCNN_INSTALL/lib"
+  if [ -n "${NCNN_INSTALL:-}" ]; then
+    NCNN_INC="$NCNN_INSTALL/include"
+    NCNN_LIB="$NCNN_INSTALL/lib"
+  else
+    NCNN_INC="$ROOT/native/ncnn/include"
+    NCNN_LIB="$ROOT/native/ncnn/lib/x86_64-linux"
+  fi
   OMP_FLAGS="-fopenmp"
 else
   echo "usage: $0 [host|android]" >&2

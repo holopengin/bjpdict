@@ -21,19 +21,13 @@ jobs:
       - name: Install native build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld cmake g++ g++-14 libgomp1
+          sudo apt-get install -y clang lld g++ libgomp1
 
       - name: Set up Blood
         uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
 
       - name: Fetch pinned Blood packages
         run: blood pkg fetch
-
-      - name: Build pinned host ncnn
-        env:
-          CC: gcc-14
-          CXX: g++-14
-        run: tools/build_ncnn.sh --jobs "$(nproc)"
 
       - name: Build host OCR native bridge
         run: tools/build_ocr_native.sh host

@@ -275,9 +275,12 @@ lookup paths are ported).
   `slider`/`chip`/`progress`/`spacer`/`divider`/`disclosure`), FAB/toast/
   modal layouts and the manual-lookup screen shell, with headless activation
   tests; `widgets.slider` supplies the draggable track.
-- Host ncnn is built at `-O3` with wide-vector CPU dispatch disabled and CI
-  pins GCC 14 in `tools/build_ncnn.sh`/workflow so recognition fixtures stay
-  byte-exact on the AVX2/FMA path.
+- Host ncnn is a committed Git LFS prebuilt (`native/ncnn/lib/x86_64-linux/
+  libncnn.a`) built from the pinned fork with AVX-512/VNNI dispatch disabled,
+  so local and CI execute the identical AVX2/FMA binary and recognition
+  fixtures stay byte-exact across hosts. `tools/build_ocr_native.sh host`
+  links it directly; `tools/build_ncnn.sh` remains the reproducible rebuild
+  path and `NCNN_INSTALL` overrides it.
 
 Next Stage 3 slices: font registration and screenshot goldens. See
 `docs/blood-port/`.
