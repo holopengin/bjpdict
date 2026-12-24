@@ -84,10 +84,17 @@ if [ -f "$BUILD/CMakeCache.txt" ] && \
   echo "build dir $BUILD was configured for another source tree; resetting" >&2
   rm -rf "$BUILD"
 fi
+# Keep the runtime-dispatched x86 path at AVX2/FMA: the checked-in
+# recognition baseline is byte-exact for that kernel path, while AVX-512 /
+# VNNI runners select different low-bit rounding and flip borderline CTC
+# tokens. Hosts without AVX2 have not been supported targets.
 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF \
-  -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_BUILD_BENCHMARK=OFF
+  -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_BUILD_BENCHMARK=OFF \
+  -DNCNN_AVX512=OFF -DNCNN_AVX512VNNI=OFF -DNCNN_AVX512BF16=OFF \
+  -DNCNN_AVX512FP16=OFF -DNCNN_AVXVNNI=OFF -DNCNN_AVXVNNIINT8=OFF \
+  -DNCNN_AVXNECONVERT=OFF
 cmake --build "$BUILD" -j"$JOBS" --target ncnn
 
 # Artifact gate: on ARM the mobile build greps libncnn.a for `activation_ss`,
