@@ -1,0 +1,742 @@
+/// Generic host-driven node-tree renderer for the ordinary app UI, ported
+/// from `jpdict-ui/src/app_ui.rs`.
+namespace jp.ui
+
+pub struct AppNode {
+    pub id: str = ""
+    pub kind: str = ""
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub value: str = ""
+    pub checked: bool = false
+    pub disabled: bool = false
+    pub selected: bool = false
+    pub trailing: str = ""
+    pub style: str = ""
+    pub progress: f32 = 0.0
+    pub compact: bool = false
+    pub min: f32 = 0.0
+    pub max: f32 = 1.0
+    pub step: f32 = 0.0
+    pub children: Vec<AppNode> = []
+}
+
+pub fn app_node(id: str, kind: str) -> AppNode {
+    AppNode { id: id.clone(), kind: kind.clone(), ..AppNode {} }
+}
+
+pub fn AppNode.with_title(n: AppNode, title: str) -> AppNode {
+    AppNode { title: title.clone(), ..n.clone() }
+}
+
+pub fn AppNode.with_subtitle(n: AppNode, subtitle: str) -> AppNode {
+    AppNode { subtitle: subtitle.clone(), ..n.clone() }
+}
+
+pub fn AppNode.with_value(n: AppNode, value: str) -> AppNode {
+    AppNode { value: value.clone(), ..n.clone() }
+}
+
+pub fn AppNode.with_trailing(n: AppNode, trailing: str) -> AppNode {
+    AppNode { trailing: trailing.clone(), ..n.clone() }
+}
+
+pub fn AppNode.with_children(n: AppNode, children: [AppNode]) -> AppNode {
+    let list: Vec<AppNode> = []
+    for c in children { list.push(c.clone()) }
+    AppNode { children: list, ..n.clone() }
+}
+
+pub struct ManualUi {
+    pub query: str = ""
+    pub hint: str = ""
+    pub en_to_jp: bool = false
+    pub loading: bool = false
+}
+
+pub struct AppUiModel {
+    pub screen: str = ""
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub status: str = ""
+    pub toast: Option<str> = .None
+    pub dark: bool = false
+    pub fab: Option<AppNode> = .None
+    pub nodes: Vec<AppNode> = []
+    pub modal: Option<AppNode> = .None
+    pub manual: Option<ManualUi> = .None
+}
+
+pub struct AppUiEnv {
+    pub safe_area: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub keyboard_inset: f32 = 0.0
+}
+
+priv fn au_parse_f32(s: str, fallback: f32) -> f32 {
+    let res: Option<f32> = try {
+        .Some(std.num.parse_f32(s)?)
+    } catch {
+        _ => .None,
+    }
+    match res {
+        .Some(v) => v,
+        .None => fallback,
+    }
+}
+
+priv fn au_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn au_node_key(n: AppNode) -> str {
+    if n.id.len() > 0u64 { n.id.clone() } else { "node".clone() }
+}
+
+priv fn au_label_text(mut v: ui.View<AppAction>, key: str, text: str, style: TypeStyle, color: ui.Color) {
+    let st = v.style(ui.Style { font: type_font(style), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+pub fn app_view(
+    mut v: ui.View<AppAction>,
+    model: AppUiModel,
+    env: AppUiEnv,
+) {
+    let theme = app_theme(model.dark)
+    let accent = app_accent(0u64, model.dark)
+    match model.manual {
+        .Some(manual) => {
+            au_manual_view(mut v, model, env, theme, accent)
+            return
+        }
+        .None => (),
+    }
+    let safe = env.safe_area
+    let top = if safe[0] > 0.0 { safe[0] } else { 0.0 }
+    let bottom = if safe[2] > 0.0 { safe[2] } else { 0.0 }
+    let left_pad = 14.0 + if safe[3] > 0.0 { safe[3] } else { 0.0 }
+    let right_pad = 14.0 + if safe[1] > 0.0 { safe[1] } else { 0.0 }
+    let fab_pad: f32 = match model.fab {
+        .Some(_) => 78.0,
+        .None => 10.0,
+    }
+    let root_st = v.style(ui.Style { bg: .Some(theme.bg) })
+    v.stack("app-root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        let content_pad = ui.Insets {
+            left: left_pad,
+            right: right_pad,
+            top: top + 10.0,
+            bottom: bottom + fab_pad,
+        }
+        v.col("app-content", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            gap: SPACE_MD,
+            style: v.style(ui.Style { pad: content_pad }),
+        }, |mut v| {
+            au_label_text(mut v, "app-title", model.title.clone(), TYPE_APP_TITLE, theme.text)
+            if model.subtitle.len() > 0u64 {
+                au_label_text(mut v, "app-subtitle", model.subtitle.clone(), TYPE_BODY, theme.text_secondary)
+            }
+            if model.status.len() > 0u64 {
+                let sst = v.style(ui.Style {
+                    bg: .Some(theme.control_off),
+                    radius: RADIUS_FIELD,
+                    pad: ui.Insets.all(10.0),
+                    font: type_font(TYPE_SECTION),
+                    color: .Some(theme.text),
+                })
+                v.text("app-status", model.status.clone(), sst)
+            }
+            v.scroll("app-scroll", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                min_h: 0.0,
+                gap: 10.0,
+            }, |mut v| {
+                for i in 0..model.nodes.len() {
+                    au_node_view(mut v, model.nodes[i].clone(), theme, accent)
+                }
+            })
+        })
+
+        match model.fab {
+            .Some(fab) => {
+                v.row("app-fab-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+                    let fkey = au_node_key(fab.clone())
+                    let label = if fab.title.len() > 0u64 { fab.title.clone() } else { fab.value.clone() }
+                    fab_button(
+                        mut v,
+                        fkey,
+                        label,
+                        theme,
+                        accent,
+                        AppAction.Click { id: fab.id.clone() },
+                    )
+                })
+            }
+            .None => (),
+        }
+
+        match model.toast {
+            .Some(t) => {
+                v.row("app-toast", ui.Box { w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+                    toast(mut v, "toast-chip", t.clone(), theme)
+                })
+            }
+            .None => (),
+        }
+
+        match model.modal {
+            .Some(modal) => au_modal_view(mut v, modal, theme, accent),
+            .None => (),
+        }
+    })
+}
+
+priv fn au_node_view(
+    mut v: ui.View<AppAction>,
+    n: AppNode,
+    theme: Theme,
+    accent: ui.Color,
+) {
+    let key = au_node_key(n.clone())
+    if n.kind == "section" || n.kind == "card" {
+        let title: Option<str> = if n.kind == "section" && n.title.len() > 0u64 {
+            .Some(n.title.clone())
+        } else {
+            .None
+        }
+        let st = v.style(ui.Style {
+            bg: .Some(theme.card),
+            radius: RADIUS_CARD,
+            border_w: 1.0,
+            border: .Some(theme.card_border),
+            pad: ui.Insets.all(SPACE_LG),
+        })
+        v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: st }, |mut v| {
+            match title {
+                .Some(t) => {
+                    let ts = v.style(ui.Style { font: type_font(TYPE_CARD_TITLE), color: .Some(theme.text) })
+                    v.text("title", t.clone(), ts)
+                }
+                .None => (),
+            }
+            for i in 0..n.children.len() {
+                au_node_view(mut v, n.children[i].clone(), theme, accent)
+            }
+        })
+        return
+    }
+    if n.kind == "text" {
+        let value = if n.value.len() == 0u64 { n.title.clone() } else { n.value.clone() }
+        let color = if n.style == "error" { error_color() } else { theme.text_secondary }
+        au_label_text(mut v, key, value, component_font(n.style.clone()), color)
+        return
+    }
+    if n.kind == "button" {
+        let display = if n.value.len() == 0u64 { n.title.clone() } else { n.value.clone() }
+        let filled = n.style == "filled"
+        let tonal = n.style == "tonal"
+        let outlined = n.style == "outlined"
+        let fill = if filled { accent }
+            else if tonal { theme.control_off }
+            else if outlined || n.style == "text" { ui.Color.clear() }
+            else { theme.control_off }
+        let label_color = if filled { theme.knob }
+            else if outlined { accent }
+            else { theme.text }
+        let st = v.style(ui.Style {
+            bg: .Some(fill),
+            radius: RADIUS_BUTTON,
+            font: type_font(TYPE_BUTTON),
+            color: .Some(label_color),
+            border_w: if outlined { 1.0 } else { 0.0 },
+            border: if outlined { .Some(accent) } else { .None },
+            opacity: if n.disabled { 0.45 } else { 1.0 },
+            text_align: .Some(.Center),
+        })
+        if n.disabled {
+            v.row(key, ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                style: st,
+                align: .Center,
+                justify: .Center,
+            }, |mut v| {
+                let ts = v.style(ui.Style { font: type_font(TYPE_BUTTON), color: .Some(label_color) })
+                v.text("label", display.clone(), ts)
+            })
+        } else {
+            v.button_box(
+                key,
+                display,
+                .Fill,
+                .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                st,
+                AppAction.Click { id: n.id.clone() },
+            )
+        }
+        return
+    }
+    if n.kind == "row" || n.kind == "switch" || n.kind == "radio" {
+        let is_switch = n.kind == "switch"
+        let is_radio = n.kind == "radio"
+        let st = v.style(ui.Style {
+            opacity: if n.disabled { 0.45 } else { 1.0 },
+        })
+        v.row(key.clone(), ui.Box {
+            w: .Fill,
+            h: .Hug,
+            min_h: CONTROL_ROW_MIN_HEIGHT,
+            gap: 10.0,
+            align: .Center,
+            pad: ui.Insets.all(10.0),
+            style: st,
+        }, |mut v| {
+            v.col("labels", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                au_label_text(mut v, "title", n.title.clone(), TYPE_BODY, theme.text)
+                if n.subtitle.len() > 0u64 {
+                    au_label_text(mut v, "subtitle", n.subtitle.clone(), TYPE_SECTION, theme.text_secondary)
+                }
+            })
+            if is_switch {
+                switch_control(mut v, "switch", n.checked, theme)
+            } else if is_radio {
+                radio_control(mut v, "radio", n.selected, theme)
+            } else if n.trailing == "chevron" {
+                au_label_text(mut v, "chevron", "›", TypeStyle { size: 22.0, weight: 500 }, theme.text_secondary)
+            } else if n.trailing.len() > 0u64 {
+                au_label_text(mut v, "trailing", n.trailing.clone(), TYPE_SECTION, accent)
+            }
+        })
+        if !n.disabled {
+            v.on_click(AppAction.Click { id: n.id.clone() })
+        }
+        return
+    }
+    if n.kind == "slider" {
+        let fallback = n.min
+        let parsed = au_parse_f32(n.value.clone(), fallback)
+        let value = au_clamp(parsed, n.min, n.max)
+        let w = v.width() - 28.0
+        let width = if w > 1.0 { w } else { 1.0 }
+        let sid = n.id.clone()
+        slider(
+            mut v,
+            key,
+            n.title.clone(),
+            n.subtitle.clone(),
+            value,
+            n.min,
+            n.max,
+            n.step,
+            width,
+            theme,
+            accent,
+            |vval: f32| -> AppAction { AppAction.ClickValue { id: sid.clone(), value: vval } },
+        )
+        return
+    }
+    if n.kind == "chip" {
+        let st = v.style(ui.Style {
+            bg: .Some(if n.selected { accent } else { theme.control_off }),
+            radius: RADIUS_CHIP,
+            pad: ui.Insets.all(6.0),
+            font: type_font(TYPE_SECTION),
+            color: .Some(if n.selected { theme.knob } else { theme.text }),
+        })
+        v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }, |mut v| {
+            let ts = v.style(ui.Style {
+                font: type_font(TYPE_SECTION),
+                color: .Some(if n.selected { theme.knob } else { theme.text }),
+            })
+            v.text("label", n.value.clone(), ts)
+        })
+        return
+    }
+    if n.kind == "progress" {
+        let title: Option<str> = if n.title.len() > 0u64 { .Some(n.title.clone()) } else { .None }
+        let w = v.width() - 28.0
+        let width = if w > 1.0 { w } else { 1.0 }
+        progress_bar(mut v, key, title, n.progress, width, theme, accent)
+        return
+    }
+    if n.kind == "spacer" {
+        let size = au_parse_f32(n.value.clone(), 8.0)
+        let h = if size > 0.0 { size } else { 8.0 }
+        v.spacer(key, .Fill, .Fixed { pt: h })
+        return
+    }
+    if n.kind == "divider" {
+        divider(mut v, key, theme)
+        return
+    }
+    if n.kind == "disclosure" {
+        let st = v.style(ui.Style { pad: ui.Insets.all(SPACE_XS) })
+        v.col(key.clone(), ui.Box { w: .Fill, h: .Hug, gap: SPACE_XS, style: st }, |mut v| {
+            let hst = v.style(ui.Style {
+                font: type_font(TYPE_SECTION),
+                color: .Some(accent),
+            })
+            v.text("header", n.title.clone(), hst)
+            if n.checked {
+                for i in 0..n.children.len() {
+                    au_node_view(mut v, n.children[i].clone(), theme, accent)
+                }
+            }
+        })
+        v.on_click(AppAction.Click { id: n.id.clone() })
+        return
+    }
+}
+
+priv fn au_modal_view(
+    mut v: ui.View<AppAction>,
+    n: AppNode,
+    theme: Theme,
+    accent: ui.Color,
+) {
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(modal_scrim()),
+        overlay: true,
+    })
+    let modal_key = "modal-${n.id}"
+    v.stack(modal_key, ui.Box {
+        w: .Fill,
+        h: .Fill,
+        style: scrim_st,
+        align: .Center,
+        justify: .Center,
+    }, |mut v| {
+        let card_st = v.style(ui.Style {
+            bg: .Some(theme.card),
+            radius: RADIUS_MODAL,
+            border_w: 1.0,
+            border: .Some(theme.card_border),
+            pad: ui.Insets.all(16.0),
+        })
+        let card_h: ui.Sizing = if n.compact { .Hug } else { .Fixed { pt: CONTROL_MODAL_HEIGHT } }
+        v.col("modal-card", ui.Box {
+            w: .Fixed { pt: CONTROL_MODAL_WIDTH },
+            h: card_h,
+            gap: 10.0,
+            style: card_st,
+        }, |mut v| {
+            v.row("modal-header", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM, align: .Center }, |mut v| {
+                let tst = v.style(ui.Style {
+                    font: type_font(TYPE_MODAL_TITLE),
+                    color: .Some(theme.text),
+                })
+                v.text_box("modal-title", n.title.clone(), .Fill, .Hug, tst)
+                circle_button(
+                    mut v,
+                    "modal-close-${n.id}",
+                    "×",
+                    34.0,
+                    theme,
+                    AppAction.Click { id: n.id.clone() },
+                )
+            })
+            if n.compact {
+                for i in 0..n.children.len() {
+                    au_node_view(mut v, n.children[i].clone(), theme, accent)
+                }
+            } else {
+                v.scroll("modal-scroll", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    min_h: 0.0,
+                    gap: 10.0,
+                }, |mut v| {
+                    for i in 0..n.children.len() {
+                        au_node_view(mut v, n.children[i].clone(), theme, accent)
+                    }
+                })
+            }
+        })
+    })
+}
+
+priv fn au_manual_view(
+    mut v: ui.View<AppAction>,
+    model: AppUiModel,
+    env: AppUiEnv,
+    theme: Theme,
+    accent: ui.Color,
+) {
+    let manual = match model.manual.clone() {
+        .Some(m) => m,
+        .None => ManualUi {},
+    }
+    let safe = env.safe_area
+    let top = if safe[0] > 0.0 { safe[0] } else { 0.0 }
+    let kb = if env.keyboard_inset > 0.0 { env.keyboard_inset } else { 0.0 }
+    let bottom = if safe[2] > kb { safe[2] } else { kb }
+    let left_pad = 14.0 + if safe[3] > 0.0 { safe[3] } else { 0.0 }
+    let right_pad = 14.0 + if safe[1] > 0.0 { safe[1] } else { 0.0 }
+    let root_st = v.style(ui.Style {
+        bg: .Some(theme.bg),
+        pad: ui.Insets {
+            left: left_pad,
+            right: right_pad,
+            top: top + 8.0,
+            bottom: bottom + 10.0,
+        },
+    })
+    v.col("manual-root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }, |mut v| {
+        v.row("manual-header", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            circle_button(
+                mut v,
+                "manual-back",
+                "←",
+                36.0,
+                theme,
+                AppAction.Click { id: "manual:back".clone() },
+            )
+            let tst = v.style(ui.Style {
+                font: type_font_pt(22.0, 700),
+                color: .Some(theme.text),
+            })
+            v.text_box("manual-title", "Manual lookup", .Fill, .Hug, tst)
+        })
+
+        v.row("manual-query-row", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM, align: .Center }, |mut v| {
+            let fst = v.style(ui.Style {
+                bg: .Some(theme.control_off),
+                radius: RADIUS_FIELD,
+                pad: ui.Insets.all(SPACE_MD),
+            })
+            v.col("manual-query", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: CONTROL_FIELD_HEIGHT },
+                style: fst,
+                justify: .Center,
+            }, |mut v| {
+                let q = if manual.query.len() > 0u64 { manual.query.clone() } else { manual.hint.clone() }
+                let q_color = if manual.query.len() > 0u64 { theme.text } else { theme.text_secondary }
+                let qst = v.style(ui.Style { font: type_font(TYPE_BODY), color: .Some(q_color) })
+                v.text("query", q, qst)
+            })
+            let gst = v.style(ui.Style {
+                bg: .Some(accent),
+                radius: RADIUS_BUTTON,
+                font: type_font(TYPE_BUTTON_STRONG),
+                color: .Some(theme.knob),
+                text_align: .Some(.Center),
+            })
+            v.button_box(
+                "manual-submit",
+                "Go",
+                .Fixed { pt: 58.0 },
+                .Fixed { pt: CONTROL_FIELD_HEIGHT },
+                gst,
+                AppAction.Click { id: "manual:submit".clone() },
+            )
+        })
+
+        v.row("manual-modes", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM }, |mut v| {
+            let jp_selected = !manual.en_to_jp
+            let jp_st = v.style(ui.Style {
+                bg: .Some(if jp_selected { accent } else { theme.control_off }),
+                radius: RADIUS_FIELD,
+                font: type_font_pt(13.0, 600),
+                color: .Some(if jp_selected { theme.knob } else { theme.text }),
+                text_align: .Some(.Center),
+            })
+            v.button_box(
+                "manual-mode-jp",
+                "JP → EN",
+                .Fill,
+                .Fixed { pt: 40.0 },
+                jp_st,
+                AppAction.Click { id: "manual:mode:jp".clone() },
+            )
+            let en_st = v.style(ui.Style {
+                bg: .Some(if manual.en_to_jp { accent } else { theme.control_off }),
+                radius: RADIUS_FIELD,
+                font: type_font_pt(13.0, 600),
+                color: .Some(if manual.en_to_jp { theme.knob } else { theme.text }),
+                text_align: .Some(.Center),
+            })
+            v.button_box(
+                "manual-mode-en",
+                "EN → JP",
+                .Fill,
+                .Fixed { pt: 40.0 },
+                en_st,
+                AppAction.Click { id: "manual:mode:en".clone() },
+            )
+        })
+
+        if model.status.len() > 0u64 {
+            let sst = v.style(ui.Style {
+                bg: .Some(theme.control_off),
+                radius: RADIUS_FIELD,
+                pad: ui.Insets.all(10.0),
+                font: type_font(TYPE_SECTION),
+                color: .Some(theme.text),
+            })
+            v.text("manual-status", model.status.clone(), sst)
+        }
+        if manual.loading {
+            let w = v.width() - 28.0
+            let width = if w > 1.0 { w } else { 1.0 }
+            progress_bar(mut v, "manual-loading", .None, 0.5, width, theme, accent)
+        }
+        v.scroll("manual-results", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            min_h: 0.0,
+            gap: 10.0,
+        }, |mut v| {
+            for i in 0..model.nodes.len() {
+                au_node_view(mut v, model.nodes[i].clone(), theme, accent)
+            }
+        })
+        match model.toast {
+            .Some(t) => {
+                v.row("manual-toast", ui.Box { w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+                    toast(mut v, "toast-chip", t, theme)
+                })
+            }
+            .None => (),
+        }
+    })
+}
+
+priv fn au_sample_model() -> AppUiModel {
+    let sec_children: Vec<AppNode> = [
+        app_node("btn-filled", "button").with_title("Filled").with_value("Go"),
+        app_node("btn-outlined", "button").with_title("Outlined").with_value("Outlined"),
+        app_node("sw", "switch").with_title("Pitch").with_subtitle("Show pitch accent"),
+        app_node("radio", "radio").with_title("Radio"),
+        app_node("row", "row").with_title("Row").with_trailing("chevron"),
+        app_node("slider", "slider").with_title("Delay").with_subtitle("0.3s").with_value("0.5"),
+        app_node("chip", "chip").with_value("EN"),
+        app_node("prog", "progress").with_title("Loading").with_value("0.4"),
+        app_node("disc", "disclosure").with_title("Advanced"),
+        app_node("sp", "spacer"),
+        app_node("div", "divider"),
+    ]
+    let sec = AppNode {
+        children: sec_children,
+        ..app_node("sec", "section").with_title("Section")
+    }
+    let card = AppNode {
+        children: [app_node("text", "text").with_title("hello").with_value("hello")],
+        ..app_node("sec2", "card")
+    }
+    AppUiModel {
+        title: "InstantJPDict".clone(),
+        subtitle: "sub".clone(),
+        status: "ready".clone(),
+        toast: .Some("Copied".clone()),
+        dark: false,
+        fab: .Some(app_node("fab-add", "button").with_title("Add")),
+        nodes: [sec, card],
+        modal: .None,
+        manual: .None,
+        ..AppUiModel {}
+    }
+}
+
+struct AuTestState {
+    clicks: u64 = 0u64,
+    last_id: str = "",
+    values: u64 = 0u64,
+}
+
+priv fn au_test_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
+    app_view(mut v, au_sample_model(), AppUiEnv {})
+}
+
+priv fn au_test_on(mut s: AuTestState, move msg: AppAction, move cmds: ui.Cmds<AppAction>) -> ui.Cmds<AppAction> {
+    match msg {
+        .Click { id } => {
+            s.clicks += 1u64
+            s.last_id = id.clone()
+        }
+        .ClickValue { .. } => s.values += 1u64,
+    }
+    cmds
+}
+
+test "app view renders all node kinds and emits clicks" {
+    let app = AuTestState {}
+    let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_test_draw)
+    let root = ui.key("app-root")
+    assert w.slab.v.decl.find(root) is Option.Some(_)
+    let btn = root.child("app-content").child("app-scroll").child("sec").child("btn-filled")
+    assert w.slab.v.decl.find(btn) is Option.Some(_)
+    let sw = root.child("app-content").child("app-scroll").child("sec").child("sw")
+    assert w.slab.v.decl.find(sw) is Option.Some(_)
+    let prog = root.child("app-content").child("app-scroll").child("sec").child("prog")
+    assert w.slab.v.decl.find(prog) is Option.Some(_)
+    let fab = root.child("app-fab-row").child("fab-add")
+    assert w.slab.v.decl.find(fab) is Option.Some(_)
+    let state = AuTestState {}
+    w.input_with(mut state, .Activate { id: btn }, au_test_draw, au_test_on)
+    w.input_with(mut state, .Activate { id: fab }, au_test_draw, au_test_on)
+    assert state.clicks == 2u64 && state.last_id == "fab-add"
+}
+
+priv fn au_modal_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
+    let model = AppUiModel {
+        modal: .Some(AppNode {
+            children: [app_node("ok", "button").with_title("Remove")],
+            ..app_node("confirm", "text").with_title("Remove dictionary?")
+        }),
+        ..au_sample_model()
+    }
+    app_view(mut v, model, AppUiEnv {})
+}
+
+test "app modal renders scrim and card" {
+    let app = AuTestState {}
+    let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_modal_draw)
+    let modal = ui.key("app-root").child("modal-confirm")
+    assert w.slab.v.decl.find(modal) is Option.Some(_)
+    assert w.slab.v.decl.find(modal.child("modal-card").child("modal-header").child("modal-close-confirm")) is Option.Some(_)
+}
+
+priv fn au_manual_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
+    let model = AppUiModel {
+        title: "Manual".clone(),
+        manual: .Some(ManualUi {
+            query: "食べる".clone(),
+            hint: "Search".clone(),
+            en_to_jp: false,
+            loading: true,
+        }),
+        nodes: [AppNode {
+            children: [app_node("res-text", "text").with_title("result")],
+            ..app_node("res", "card")
+        }],
+        ..AppUiModel {}
+    }
+    app_view(mut v, model, AppUiEnv { safe_area: [24.0, 0.0, 12.0, 0.0], keyboard_inset: 200.0 })
+}
+
+test "manual view lays out and activates controls" {
+    let app = AuTestState {}
+    let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_manual_draw)
+    let root = ui.key("manual-root")
+    assert w.slab.v.decl.find(root) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("manual-query-row").child("manual-query")) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("manual-results").child("res").child("res-text")) is Option.Some(_)
+    let state = AuTestState {}
+    let submit = root.child("manual-query-row").child("manual-submit")
+    let mode_en = root.child("manual-modes").child("manual-mode-en")
+    let back = root.child("manual-header").child("manual-back")
+    w.input_with(mut state, .Activate { id: submit }, au_manual_draw, au_test_on)
+    w.input_with(mut state, .Activate { id: mode_en }, au_manual_draw, au_test_on)
+    w.input_with(mut state, .Activate { id: back }, au_manual_draw, au_test_on)
+    assert state.clicks == 3u64 && state.last_id == "manual:back"
+}

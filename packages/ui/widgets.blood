@@ -154,6 +154,76 @@ pub fn progress_bar<Msg>(
     })
 }
 
+pub fn slider<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    width: f32,
+    theme: Theme,
+    accent: ui.Color,
+    on_change: |f32| -> Msg,
+) {
+    let clamped = if value < min { min } else if value > max { max } else { value }
+    let frac = slider_fraction(clamped, min, max)
+    let fill_w = width * (if frac > 0.02 { frac } else { 0.02 })
+    let w = if width > 1.0 { width } else { 1.0 }
+    v.col(key, ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: SPACE_XS,
+        pad: ui.Insets.all(SPACE_XS),
+    }, |mut v| {
+        let ts = v.style(ui.Style {
+            font: type_font(TYPE_SECTION),
+            color: .Some(theme.text),
+        })
+        v.text("title", title.clone(), ts)
+        if subtitle.len() > 0u64 {
+            let ss = v.style(ui.Style {
+                font: type_font(TYPE_SECTION),
+                color: .Some(accent),
+            })
+            v.text("subtitle", subtitle.clone(), ss)
+        }
+        let track_st = v.style(ui.Style {
+            bg: .Some(theme.control_off),
+            radius: CONTROL_PROGRESS_HEIGHT * 0.5,
+        })
+        let fill_st = v.style(ui.Style {
+            bg: .Some(accent),
+            radius: CONTROL_PROGRESS_HEIGHT * 0.5,
+        })
+        v.row("hit", ui.Box {
+            w: .Fixed { pt: w },
+            h: .Fixed { pt: 32.0 },
+            align: .Center,
+        }, |mut v| {
+            v.row("track", ui.Box {
+                w: .Fixed { pt: w },
+                h: .Fixed { pt: CONTROL_PROGRESS_HEIGHT },
+                style: track_st,
+            }, |mut v| {
+                v.rect("fill", ui.Box {
+                    style: fill_st,
+                    w: .Fixed { pt: fill_w },
+                    h: .Fill,
+                })
+            })
+        })
+    })
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        match ev.kind {
+            .End => .Some(on_change(slider_value_at(ev.ratio_x() * w, w, min, max, step))),
+            _ => .None,
+        }
+    })
+}
+
 pub fn card_section<Msg>(
     mut v: ui.View<Msg>,
     key: str,

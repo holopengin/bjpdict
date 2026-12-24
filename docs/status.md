@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 282 workspace tests (core 184, data 72, ocr 14, ui 11, app 1).
+- Tests now 296 workspace tests (core 184, data 72, ocr 14, ui 25, app 1).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -270,8 +270,14 @@ lookup paths are ported).
 - `packages/ui/neighbors.blood`: horizontal strip and vertical column
   layouts, landscape vertical glyph forms, selected/unselected action routing
   and centring offset math; headless tests.
-- Host ncnn is pinned to the AVX2/FMA dispatch path in `tools/build_ncnn.sh`
-  so recognition fixtures stay byte-exact on wide-vector CI runners.
+- `packages/ui/app_ui.blood`: generic host-driven `AppUiModel` node-tree
+  renderer (`section`/`card`/`text`/`button`/`row`/`switch`/`radio`/
+  `slider`/`chip`/`progress`/`spacer`/`divider`/`disclosure`), FAB/toast/
+  modal layouts and the manual-lookup screen shell, with headless activation
+  tests; `widgets.slider` supplies the draggable track.
+- Host ncnn is built at `-O3` with wide-vector CPU dispatch disabled and CI
+  pins GCC 14 in `tools/build_ncnn.sh`/workflow so recognition fixtures stay
+  byte-exact on the AVX2/FMA path.
 
-Next Stage 3 slices: app node/screen views, font registration and screenshot
-goldens, then Stage 4/5. See `docs/blood-port/`.
+Next Stage 3 slices: font registration and screenshot goldens, then Stage 4/5
+overlay composition and shared controllers. See `docs/blood-port/`.
