@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 306 workspace tests (core 184, data 72, ocr 14, ui 35, app 1).
+- Tests now 307 workspace tests (core 184, data 72, ocr 14, ui 36, app 1).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -275,6 +275,8 @@ lookup paths are ported).
   `slider`/`chip`/`progress`/`spacer`/`divider`/`disclosure`), FAB/toast/
   modal layouts and the manual-lookup screen shell, with headless activation
   tests; `widgets.slider` supplies the draggable track.
+- `packages/ui/fonts.blood`: canonical bundled Noto Sans/Serif JP paths,
+  family names and sans/mono slot pairing for host font registration.
 - Host ncnn is a committed Git LFS prebuilt (`native/ncnn/lib/x86_64-linux/
   libncnn.a`) built from the pinned fork with AVX-512/VNNI dispatch disabled,
   so local and CI execute the identical AVX2/FMA binary and recognition

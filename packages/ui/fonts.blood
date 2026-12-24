@@ -1,0 +1,32 @@
+/// Canonical bundled font metadata ported from `jpdict-ui/src/fonts.rs`.
+namespace jp.ui
+
+pub const SANS_FAMILY: str = "Noto Sans JP"
+pub const SERIF_FAMILY: str = "Noto Serif JP"
+
+pub fn font_asset_path(face: jp.core.FontFace) -> str {
+    "assets/fonts/${face.asset_name()}"
+}
+
+pub fn font_family_name(face: jp.core.FontFace) -> str {
+    match face {
+        .Sans => SANS_FAMILY,
+        .Serif => SERIF_FAMILY,
+    }
+}
+
+/// Both the sans and mono slots resolve to the selected face's family so
+/// fallbacks stay in the chosen face.
+pub fn font_families_for(face: jp.core.FontFace) -> (str, str) {
+    let family = font_family_name(face)
+    (family.clone(), family)
+}
+
+test "font face mapping matches core metadata" {
+    for face in [jp.core.FontFace.Sans, jp.core.FontFace.Serif] {
+        assert font_family_name(face) == face.family_name()
+        assert font_asset_path(face) == "assets/fonts/${face.asset_name()}"
+        let pair = font_families_for(face)
+        assert pair.0 == font_family_name(face) && pair.1 == font_family_name(face)
+    }
+}
