@@ -519,7 +519,7 @@ priv fn oc_decode_rgba(bytes: [u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 test "ocr conformance: detection post-processing" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, OcrNative } {
         let cases = oc_case_ids("detection")?
         assert cases.len() == 3u64
         for pair in cases {
@@ -606,6 +606,107 @@ test "ocr conformance: detection post-processing" {
                         }
                     }
                     .None => (),
+                }
+                li += 1u64
+            }
+            let _ = id
+        }
+    }
+}
+
+priv fn oc_box_close(b: jp.core.BoundingBox, val: std.json.Value, tol: f64) -> bool {
+    match val {
+        .List { items } => {
+            if items.len() != 4u64 { return false }
+            let ex = oc_get_i64(items.get(0u64)).to_f64()
+            let ey = oc_get_i64(items.get(1u64)).to_f64()
+            let ew = oc_get_i64(items.get(2u64)).to_f64()
+            let eh = oc_get_i64(items.get(3u64)).to_f64()
+            std.f64.abs(b.x.to_f64() - ex) <= tol
+                && std.f64.abs(b.y.to_f64() - ey) <= tol
+                && std.f64.abs(b.w.to_f64() - ew) <= tol
+                && std.f64.abs(b.h.to_f64() - eh) <= tol
+        }
+        _ => false,
+    }
+}
+
+@timeout(secs: 180)
+test "ocr conformance: recognition" {
+    provide { std.sys.SystemFs, OcrNative } {
+        let cases = oc_case_ids("recognition")?
+        assert cases.len() == 9u64
+        let Some(models) = OcrModels.load("assets") else { assert false; return }
+        defer OcrModels.close(models)
+        for pair in cases {
+            let id = pair.0
+            let v = pair.1
+            let case = match v.get_view("case") {
+                .Some(c) => c,
+                .None => { assert false; return },
+            }
+            let image_rel = oc_field_str(case, "image")
+            let bytes = std.sys.Fs.read("tests/conformance/${image_rel}")?
+            let .Some(image) = ocr_decode_image(bytes.view_of()) else { assert false; return }
+            let det_thresh = oc_field_f64(case, "det_thresh").to_f32()
+            let det_unclip = oc_field_f64(case, "det_unclip").to_f32()
+            let furigana = oc_field_bool(case, "furigana_filter")
+            let pairs = ocr_detect_lines(models.det, image.clone(), det_thresh, det_unclip, furigana)
+            let got = ocr_recognize_boxes(models, image, pairs.view_of())
+            let expect_val = match case.get_view("expect_lines") {
+                .Some(e) => e,
+                .None => { assert false; return },
+            }
+            let expect = match expect_val {
+                .List { items } => items,
+                _ => { assert false; return },
+            }
+            assert got.len() == expect.len()
+            let tol = oc_tol_box_px(v)
+            let li: u64 = 0u64
+            while li < expect.len() {
+                let exp = expect.get(li)
+                let g = got[li]
+                assert g.idx == oc_field_i64(exp, "i").to_u64()
+                let exp_box = match exp.get_view("box") {
+                    .Some(b) => b,
+                    .None => { assert false; return },
+                }
+                assert oc_box_close(g.bbox, exp_box, tol)
+                match g.line {
+                    .Some(line) => {
+                        let exp_text_val = match exp.get_view("text") {
+                            .Some(t) => t,
+                            .None => { assert false; return },
+                        }
+                        match exp_text_val {
+                            .Str { .. } => {
+                                assert line.is_vertical == oc_field_bool(exp, "vertical")
+                                assert line.text == oc_get_str(exp_text_val)
+                                let exp_chars_val = match exp.get_view("char_boxes") {
+                                    .Some(c) => c,
+                                    .None => { assert false; return },
+                                }
+                                let exp_chars = match exp_chars_val {
+                                    .List { items } => items,
+                                    _ => { assert false; return },
+                                }
+                                assert line.char_boxes.len() == exp_chars.len()
+                                let ci: u64 = 0u64
+                                while ci < exp_chars.len() {
+                                    assert oc_box_close(line.char_boxes[ci], exp_chars.get(ci), tol)
+                                    ci += 1u64
+                                }
+                            }
+                            _ => { assert false; return },
+                        }
+                    }
+                    .None => {
+                        match exp.get_view("text") {
+                            .Some(t) => assert t is .Null,
+                            .None => (),
+                        }
+                    }
                 }
                 li += 1u64
             }

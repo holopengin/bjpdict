@@ -254,8 +254,9 @@ priv fn rg_convex_hull(points: [(f32, f32)]) -> Option<Vec<(f32, f32)>> {
     .Some(out)
 }
 
-/// Minimum-area rectangle fit to boundary points, returning the upright-crop frame.
-pub fn fit_quad(points: [(f32, f32)]) -> Option<RotatedBox> {
+/// Minimum-area rectangle fit returning `(cx, cy, w, h, xa_x, xa_y)`; callers
+/// that need the C library's `atan2f` rounding build the frame themselves.
+pub fn fit_quad_axes(points: [(f32, f32)]) -> Option<(f32, f32, f32, f32, f32, f32)> {
     let eps = 1e-6
     if points.len < 3u64 { return .None }
     let hull_opt = rg_convex_hull(points)
@@ -360,8 +361,15 @@ pub fn fit_quad(points: [(f32, f32)]) -> Option<RotatedBox> {
             hgt = a_len
         }
     }
-    let angle = std.f32.atan2(xa_y, xa_x)
-    .Some(RotatedBox.new(cx, cy, w, hgt, angle, 0.0))
+    .Some((cx, cy, w, hgt, xa_x, xa_y))
+}
+
+/// Minimum-area rectangle fit to boundary points, returning the upright-crop frame.
+pub fn fit_quad(points: [(f32, f32)]) -> Option<RotatedBox> {
+    let axes = fit_quad_axes(points)
+    let Some(a) = axes else { return .None }
+    let angle = std.f32.atan2(a.5, a.4)
+    .Some(RotatedBox.new(a.0, a.1, a.2, a.3, angle, 0.0))
 }
 
 test "bounding box helpers" {

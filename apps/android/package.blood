@@ -6,9 +6,15 @@ Package {
     caps: [.Clock, .Fs, .Stdio]
     test_caps: [.Clock, .Fs, .Stdio]
     deps: [
-        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
     ]
     ffi: Ffi {
         symbols: ["bjpdict_probe"]
+        // Android has no dedicated Ffi section, so common applies to the
+        // android-arm64 target. Host Linux gets OCR libs from jp.ocr.linux.
+        common: Link {
+            lib_dirs: ["native/lib"]
+            libs: ["jpocrnative", "ncnn", "c++", "m"]
+        }
     }
 }

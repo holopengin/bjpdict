@@ -8,3 +8,7 @@ AppDir/
 third_party/
 # local work state
 .scratch/
+# OCR native build archive output (tools/build_ocr_native.sh)
+packages/ocr/native/lib/*/*.a
+apps/android/native/lib/*.a
+/native/build/

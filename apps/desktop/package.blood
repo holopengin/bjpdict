@@ -6,7 +6,7 @@ Package {
     caps: [.Clock, .Fs, .Stdio]
     test_caps: [.Clock, .Fs, .Stdio]
     deps: [
-        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
         Dep { name: "jp.ui" },
         Dep {
             name: "ui"

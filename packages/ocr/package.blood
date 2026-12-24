@@ -4,6 +4,13 @@ Package {
     version: "0.1.0"
     caps: []
     test_caps: [.Fs]
+    ffi: .Some { value: Ffi {
+        symbols: ["bj_atan2f", "bj_ppocr_rec_create", "bj_ppocr_rec_destroy", "bj_ppocr_rec_top_k", "bj_ppocr_rec_infer", "bj_ppocr_rec_infer_topk", "bj_ppocr_det_create", "bj_ppocr_det_destroy", "bj_ppocr_det_infer", "bj_kana_create", "bj_kana_destroy", "bj_kana_logits"]
+        linux: Link {
+            lib_dirs: ["native/lib/host"]
+            libs: ["jpocrnative", "ncnn", "stdc++", "m", "gomp"]
+        }
+    } }
     deps: [
         Dep { name: "jp.core" }
         Dep { name: "image", source: .Blood }

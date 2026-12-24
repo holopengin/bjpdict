@@ -1,0 +1,27 @@
+namespace jp.ocr
+
+priv fn ot_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+test "ocr native loads rec and det models" {
+    provide { OcrNative } {
+        let rec_param = ot_bytes("assets/PP-OCRv6_small_ncnn/rec_dyn.param")
+        let rec_bin = ot_bytes("assets/PP-OCRv6_small_ncnn/rec_dyn.bin")
+        let rec = OcrNative.bj_ppocr_rec_create(rec_param.view_of(), rec_bin.view_of(), 64i32, 1i32)
+        assert rec != 0u64
+        let det_param = ot_bytes("assets/PP-OCRv6_small_ncnn/det.param")
+        let det_bin = ot_bytes("assets/PP-OCRv6_small_ncnn/det.bin")
+        let det = OcrNative.bj_ppocr_det_create(det_param.view_of(), det_bin.view_of())
+        assert det != 0u64
+        assert OcrNative.bj_ppocr_rec_top_k() == 15i32
+        OcrNative.bj_ppocr_rec_destroy(rec)
+        OcrNative.bj_ppocr_det_destroy(det)
+    }
+}

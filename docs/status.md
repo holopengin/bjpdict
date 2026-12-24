@@ -1,6 +1,6 @@
 # Porting status
 
-Updated: 2026-12-24
+Updated: 2026-12-25
 
 ## Stage 0 — Unified repo, toolchain, CI skeleton: done
 
@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 270 workspace tests (core 184, data 72, ocr 12, other skeletons 2).
+- Tests now 272 workspace tests (core 184, data 72, ocr 14, other skeletons 2).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -185,7 +185,7 @@ Stage 1 pure core/data vertical slice is complete (HTTP transport stays behind
 the host downloader by decision; verified file/chunk hashing and all DB-backed
 lookup paths are ported).
 
-## Stage 2 — OCR pipeline to Blood + conformance gate: in progress
+## Stage 2 — OCR pipeline to Blood + conformance gate: complete
 
 - Added pinned `pkg/image` (pure-Blood decoder/resampler) to `jp.ocr` for
   conformance PNG/JPEG fixtures.
@@ -210,10 +210,36 @@ lookup paths are ported).
   collapse with fractional peak interpolation, packed top-K and full-logits
   decode paths, alt-row bookkeeping and vertical-punctuation folding; ported
   CTC regression tests pass.
-- `packages/ocr/conformance_ocr_tests.blood` runs 18 OCR conformance cases;
-  **39 / 48** conformance cases now pass in Blood (remaining: 9 `recognition`
-  cases needing ncnn det/rec inference).
+- `packages/ocr/ocr_image.blood`: RGBA decode through `pkg/image`, exact
+  image-crate Triangle resize, crop, rotate270, bilinear sample/blit, quad
+  warp and luminance helpers.
+- `packages/ocr/native_bridge.blood` + `native/ocr_bridge/ocr_bridge.cpp`:
+  C ABI bridge (`bj_*`, opaque `u64` handles, caller-owned result buffers)
+  over the shared PP-OCRv6 and kana-size ncnn C++ cores plus `bj_atan2f` for
+  glibc/Rust-compatible `atan2f` rounding.
+- `packages/ocr/ppocr.blood`: dynamic-width recognition input, top-K/full
+  logits fallback, native kana correction, vertical punctuation and long-line
+  chunk/stitch recognition.
+- `packages/ocr/ocr_engine.blood`: model/vocab/remap loading, detection
+  letterbox/normalize/infer/fit/filter/merge/sort, crop/warp recognition, kana
+  correction and CAP char boxes.
+- `packages/ocr/char_boxes.blood`: CAP char-box entry point plus
+  trailing-punctuation cell post-pass.
+- `tools/build_ocr_native.sh host|android` builds `libjpocrnative.a` and
+  stages `libncnn.a` for the host (`third_party/ncnn/install` from
+  `tools/build_ncnn.sh`) and Android arm64 (`native/ncnn/lib/arm64-v8a`).
+  Generated archives stay gitignored; CI builds both target archives. Host
+  link inputs live in `jp.ocr`'s `linux` FFI section, Android link inputs in
+  `jp.android`'s `common` FFI section (Blood's only Android section).
+- Recognition parity matches the current Rust baseline exactly on all 9
+  fixtures (330/330 lines: `i`, `box`, `vertical`, `text`, `char_boxes`);
+  the stale checked-in `recognition-*.json` expectations (already failing the
+  current Rust `recognition_cases`) were refreshed and their
+  `tests/conformance/SHA256SUMS` entries updated.
+- `packages/ocr/conformance_ocr_tests.blood` runs 27 OCR conformance cases
+  (18 pure/stand-in + 9 hosted recognition); **48 / 48** conformance cases now
+  pass in Blood. `blood test` workspace: 272 tests passing; Android arm64
+  cdylib links the OCR native archives and keeps 16 KiB LOAD alignment.
 
-Next Stage 2 slices: native PP-OCR C ABI FFI + ncnn linking, port
-`ppocr`/`char_boxes`/`ocr_engine` detect+recognize orchestration, wire the 9
-recognition cases, then UI/hosts. See `docs/blood-port/`.
+Next: Stage 3 UI/shared app controllers and platform hosts. See
+`docs/blood-port/`.

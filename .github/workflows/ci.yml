@@ -21,13 +21,19 @@ jobs:
       - name: Install native build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld
+          sudo apt-get install -y clang lld cmake g++ libgomp1
 
       - name: Set up Blood
         uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
 
       - name: Fetch pinned Blood packages
         run: blood pkg fetch
+
+      - name: Build pinned host ncnn
+        run: tools/build_ncnn.sh --jobs "$(nproc)"
+
+      - name: Build host OCR native bridge
+        run: tools/build_ocr_native.sh host
 
       - name: Check and test Blood workspace
         run: |
@@ -65,6 +71,12 @@ jobs:
 
       - name: Fetch pinned Blood packages
         run: blood pkg fetch
+
+      - name: Build Android OCR native bridge
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: tools/build_ocr_native.sh android
 
       - name: Build Android arm64 cdylib
         env:

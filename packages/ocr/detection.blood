@@ -27,7 +27,7 @@ pub fn fit_components(
     img_top: f32,
     scale_w: f32,
     scale_h: f32,
-) -> (Vec<jp.core.RotatedBox>, Vec<jp.core.RotatedBox>) {
+) -> (Vec<jp.core.RotatedBox>, Vec<jp.core.RotatedBox>) needs { OcrNative } {
     let ow = out_w.to_u64()
     let oh = out_h.to_u64()
     let visited: Vec<u8> = []
@@ -114,8 +114,17 @@ pub fn fit_components(
                             points.push((mx - 0.5 * scale_w, my + 0.5 * scale_h))
                         }
                     }
-                    match jp.core.fit_quad(points.view_of()) {
-                        .Some(pre_quad) => {
+                    let axes_opt = jp.core.fit_quad_axes(points.view_of())
+                    match axes_opt {
+                        .Some(axes) => {
+                            let pre_quad = jp.core.RotatedBox.new(
+                                axes.0,
+                                axes.1,
+                                axes.2,
+                                axes.3,
+                                OcrNative.bj_atan2f(axes.5, axes.4),
+                                0.0,
+                            )
                             let quad: jp.core.RotatedBox = if std.f32.is_finite(expand_cap) {
                                 let pw = pre_quad.w
                                 let ph = pre_quad.h

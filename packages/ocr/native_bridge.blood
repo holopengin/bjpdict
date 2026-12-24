@@ -1,0 +1,18 @@
+/// FFI boundary to the shared C++ PP-OCRv6 / kana-size ncnn cores.
+/// Handles are opaque u64 values; all result buffers are caller-owned.
+namespace jp.ocr
+
+pub extern service OcrNative {
+    fn bj_atan2f(y: f32, x: f32) -> f32 = "bj_atan2f"
+    fn bj_ppocr_rec_create(param: [u8], bin: [u8], target_w: i32, threads: i32) -> u64 = "bj_ppocr_rec_create"
+    fn bj_ppocr_rec_destroy(handle: u64) = "bj_ppocr_rec_destroy"
+    fn bj_ppocr_rec_top_k() -> i32 = "bj_ppocr_rec_top_k"
+    fn bj_ppocr_rec_infer(handle: u64, data: [f32], w: i32, h: i32, mut out: [f32]) -> i64 = "bj_ppocr_rec_infer"
+    fn bj_ppocr_rec_infer_topk(handle: u64, data: [f32], w: i32, h: i32, mut out: [f32]) -> i64 = "bj_ppocr_rec_infer_topk"
+    fn bj_ppocr_det_create(param: [u8], bin: [u8]) -> u64 = "bj_ppocr_det_create"
+    fn bj_ppocr_det_destroy(handle: u64) = "bj_ppocr_det_destroy"
+    fn bj_ppocr_det_infer(handle: u64, data: [f32], w: i32, h: i32, mut out: [f32]) -> i64 = "bj_ppocr_det_infer"
+    fn bj_kana_create(param: [u8], bin: [u8]) -> u64 = "bj_kana_create"
+    fn bj_kana_destroy(handle: u64) = "bj_kana_destroy"
+    fn bj_kana_logits(handle: u64, win: [i32], bases: [i32], n: i32, mut out: [f32]) -> i64 = "bj_kana_logits"
+}

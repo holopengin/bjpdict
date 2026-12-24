@@ -1,0 +1,416 @@
+/// OCR engine orchestration ported from `jpdict-core/src/ocr_engine.rs` and
+/// `page_ocr.rs`: model loading, PP-OCRv6 detection + recognition, kana
+/// correction and CAP char-box placement.
+namespace jp.ocr
+
+pub struct OcrModels {
+    pub rec: u64
+    pub det: u64
+    pub kana: u64
+    pub vocab: Vec<str>
+    pub remap: Vec<i32>
+}
+
+pub struct DetectedLine {
+    pub idx: u64
+    pub bbox: jp.core.BoundingBox
+    pub quad: Option<jp.core.RotatedBox>
+    pub line: Option<jp.core.LineResult>
+}
+
+priv fn oe_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+priv fn oe_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let res: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+    res
+}
+
+pub fn ocr_load_vocab(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let Some(text) = oe_read_text(path) else { return .None }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(text)?)
+    } catch {
+        _ => .None,
+    }
+    let Some(v) = parsed else { return .None }
+    let out: Vec<str> = []
+    match v {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                match items.get(i).as_str() {
+                    .Some(s) => out.push(s.clone()),
+                    .None => (),
+                }
+                i += 1u64
+            }
+        }
+        _ => return .None,
+    }
+    .Some(out)
+}
+
+priv fn oe_parse_i32(s: str) -> Option<i32> {
+    let res: Option<i64> = try {
+        .Some(std.text.parse_i64(s)?)
+    } catch {
+        _ => .None,
+    }
+    match res {
+        .Some(v) => .Some(v.to_i32()),
+        .None => .None,
+    }
+}
+
+pub fn ocr_load_remap(path: str) -> Option<Vec<i32>> needs { std.sys.Fs } {
+    let Some(text) = oe_read_text(path) else { return .None }
+    let out: Vec<i32> = []
+    for raw in text.split("\n") {
+        let line = std.text.trim(raw)
+        if line.len > 0u64 {
+            match oe_parse_i32(line) {
+                .Some(v) => out.push(v),
+                .None => (),
+            }
+        }
+    }
+    if out.len() == 0u64 { .None } else { .Some(out) }
+}
+
+pub fn OcrModels.load(base_dir: str) -> Option<OcrModels> needs { std.sys.Fs, OcrNative } {
+    let ncnn = "${base_dir}/PP-OCRv6_small_ncnn"
+    let Some(vocab) = ocr_load_vocab("${ncnn}/vocab.json") else { return .None }
+    let Some(remap) = ocr_load_remap("${ncnn}/rec_remap.txt") else { return .None }
+    let rec_param = oe_bytes("${ncnn}/rec_dyn.param")
+    let rec_bin = oe_bytes("${ncnn}/rec_dyn.bin")
+    let rec = OcrNative.bj_ppocr_rec_create(
+        rec_param.view_of(),
+        rec_bin.view_of(),
+        64i32,
+        1i32,
+    )
+    if rec == 0u64 { return .None }
+    let det_param = oe_bytes("${ncnn}/det.param")
+    let det_bin = oe_bytes("${ncnn}/det.bin")
+    let det = OcrNative.bj_ppocr_det_create(det_param.view_of(), det_bin.view_of())
+    if det == 0u64 {
+        OcrNative.bj_ppocr_rec_destroy(rec)
+        return .None
+    }
+    let kana_param = oe_bytes("${base_dir}/kana_size/nb_all.param")
+    let kana_bin = oe_bytes("${base_dir}/kana_size/nb_all.bin")
+    let kana = OcrNative.bj_kana_create(kana_param.view_of(), kana_bin.view_of())
+    .Some(OcrModels { rec, det, kana, vocab, remap })
+}
+
+pub fn OcrModels.close(m: OcrModels) needs { OcrNative } {
+    if m.rec != 0u64 { OcrNative.bj_ppocr_rec_destroy(m.rec) }
+    if m.det != 0u64 { OcrNative.bj_ppocr_det_destroy(m.det) }
+    if m.kana != 0u64 { OcrNative.bj_kana_destroy(m.kana) }
+}
+
+pub fn ocr_detect_lines(
+    det: u64,
+    image: RgbaImage,
+    det_thresh: f32,
+    det_unclip: f32,
+    furigana: bool,
+) -> Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> needs { OcrNative } {
+    if det == 0u64 || image.w == 0u32 || image.h == 0u32 { return [] }
+    let orig_w = image.w.to_f32()
+    let orig_h = image.h.to_f32()
+    let model_size: u32 = 896u32
+    let long_side: u32 = 960u32
+    let target_long = if long_side < model_size { long_side } else { model_size }
+    let longest = std.f32.max(orig_w, orig_h)
+    let scale = target_long.to_f32() / longest
+    let resize_w_raw = std.f32.round(orig_w * scale).to_u32()
+    let resize_h_raw = std.f32.round(orig_h * scale).to_u32()
+    let resize_w = if resize_w_raw < 32u32 { 32u32 } else { resize_w_raw }
+    let resize_h = if resize_h_raw < 32u32 { 32u32 } else { resize_h_raw }
+    let img_left = (model_size - resize_w).to_f32() / 2.0
+    let img_top = (model_size - resize_h).to_f32() / 2.0
+    let resized = resize_triangle(image, resize_w, resize_h)
+    let ms64 = model_size.to_u64()
+    let ln = ms64 * ms64 * 4u64
+    let letterbox_pixels: Vec<u8> = []
+    let z: u64 = 0u64
+    while z < ln {
+        letterbox_pixels.push(128u8)
+        letterbox_pixels.push(128u8)
+        letterbox_pixels.push(128u8)
+        letterbox_pixels.push(255u8)
+        z += 4u64
+    }
+    let letterbox = RgbaImage { w: model_size, h: model_size, pixels: letterbox_pixels }
+    blit_filtered(mut letterbox, resized, img_left, img_top)
+    let w = model_size.to_u64()
+    let h = w
+    let hw = h * w
+    let data: Vec<f32> = []
+    let dz: u64 = 0u64
+    while dz < 3u64 * hw { data.push(0.0f32); dz += 1u64 }
+    let mean_r = 0.485f32
+    let mean_g = 0.456f32
+    let mean_b = 0.406f32
+    let std_r = 0.229f32
+    let std_g = 0.224f32
+    let std_b = 0.225f32
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            let p = (y * w + x) * 4u64
+            let r = (letterbox.pixels[p].to_f32() / 255.0 - mean_r) / std_r
+            let g = (letterbox.pixels[p + 1u64].to_f32() / 255.0 - mean_g) / std_g
+            let b = (letterbox.pixels[p + 2u64].to_f32() / 255.0 - mean_b) / std_b
+            let idx = y * w + x
+            data[idx] = r
+            data[hw + idx] = g
+            data[2u64 * hw + idx] = b
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let raw: Vec<f32> = []
+    let rz: u64 = 0u64
+    while rz < hw { raw.push(0.0f32); rz += 1u64 }
+    let got = OcrNative.bj_ppocr_det_infer(
+        det,
+        data.view_of(),
+        model_size.to_i32(),
+        model_size.to_i32(),
+        mut raw.view_of_mut(),
+    )
+    if got <= 0i64 { return [] }
+    let got_len = got.to_u64()
+    let prob_map: Vec<f32> = []
+    let pm_i: u64 = 0u64
+    while pm_i < got_len { prob_map.push(raw[pm_i]); pm_i += 1u64 }
+    let (prob_final, out_w, out_h): (Vec<f32>, u32, u32) = if got_len == h * w {
+        (prob_map, model_size, model_size)
+    } else {
+        // Upsample a smaller square output nearest-neighbour like mobile.
+        let side = std.f64.sqrt(got_len.to_f64()).to_u32()
+        if side > 0u32 && side.to_u64() * side.to_u64() == got_len && side <= model_size {
+            let up: Vec<f32> = []
+            let uz: u64 = 0u64
+            while uz < hw { up.push(0.0f32); uz += 1u64 }
+            let step = side.to_f32() / model_size.to_f32()
+            let uy: u64 = 0u64
+            while uy < h {
+                let ux: u64 = 0u64
+                while ux < w {
+                    let sxr = (ux.to_f32() * step).to_u32()
+                    let syr = (uy.to_f32() * step).to_u32()
+                    let sx = (if sxr < side - 1u32 { sxr } else { side - 1u32 }).to_u64()
+                    let sy = (if syr < side - 1u32 { syr } else { side - 1u32 }).to_u64()
+                    up[uy * w + ux] = prob_map[sy * side.to_u64() + sx]
+                    ux += 1u64
+                }
+                uy += 1u64
+            }
+            (up, model_size, model_size)
+        } else {
+            (prob_map, side, side)
+        }
+    }
+    let scale_w = orig_w / resize_w.to_f32()
+    let scale_h = orig_h / resize_h.to_f32()
+    let fitted = fit_components(
+        prob_final.view_of(),
+        out_w,
+        out_h,
+        det_thresh,
+        det_unclip,
+        std.f32.INFINITY,
+        img_left,
+        img_top,
+        scale_w,
+        scale_h,
+    )
+    let kept = filter_fitted_quads(
+        fitted.0.view_of(),
+        fitted.1.view_of(),
+        image.w.to_i32(),
+        image.h.to_i32(),
+        furigana,
+    )
+    let pairs: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+    for quad in kept {
+        let a = quad.aabb()
+        let bx = jp.core.round_to_i32(a.0)
+        let by = jp.core.round_to_i32(a.1)
+        let bw = jp.core.round_to_i32(a.2)
+        let bh = jp.core.round_to_i32(a.3)
+        pairs.push((jp.core.BoundingBox.new(bx, by, bw, bh, 0.8), quad))
+    }
+    let merged = merge_straight_boxes(pairs.view_of())
+    sort_detected_boxes(merged.view_of())
+}
+
+pub fn ocr_recognize_boxes(
+    models: OcrModels,
+    image: RgbaImage,
+    pairs: [(jp.core.BoundingBox, jp.core.RotatedBox)],
+) -> Vec<DetectedLine> needs { OcrNative } {
+    let out: Vec<DetectedLine> = []
+    let n = pairs.len
+    let i: u64 = 0u64
+    while i < n {
+        let bbox = pairs[i].0
+        let quad = pairs[i].1
+        let crop = RgbaImage { w: 0u32, h: 0u32, pixels: [] }
+        let crop_x: u32 = 0u32
+        let crop_y: u32 = 0u32
+        let crop_w: u32 = 0u32
+        let crop_h: u32 = 0u32
+        let is_vertical = false
+        let job_rot: Option<jp.core.RotatedBox> = .None
+        if quad.is_rotated() {
+            match warp_quad_crop(image, quad) {
+                .Some(c) => {
+                    crop = c
+                    crop_x = 0u32
+                    crop_y = 0u32
+                    crop_w = std.f32.max(std.f32.round(quad.w), 4.0).to_u32()
+                    crop_h = std.f32.max(std.f32.round(quad.h), 4.0).to_u32()
+                    is_vertical = quad.is_vertical()
+                    job_rot = .Some(quad)
+                }
+                .None => {
+                    i += 1u64
+                    continue
+                }
+            }
+        } else {
+            let xmax = bbox.x
+            let ymax = bbox.y
+            let wx = if xmax > 0i32 { xmax } else { 0i32 }
+            let wy = if ymax > 0i32 { ymax } else { 0i32 }
+            let ww = if bbox.w > 0i32 { bbox.w } else { 0i32 }
+            let wh = if bbox.h > 0i32 { bbox.h } else { 0i32 }
+            crop = crop_imm(image, wx.to_u32(), wy.to_u32(), ww.to_u32(), wh.to_u32())
+            crop_x = ww.to_u32()
+            crop_y = wh.to_u32()
+            crop_x = wx.to_u32()
+            crop_y = wy.to_u32()
+            crop_w = ww.to_u32()
+            crop_h = wh.to_u32()
+            is_vertical = jp.core.is_vertical_box(bbox)
+            job_rot = .None
+        }
+        if crop.w >= 4u32 && crop.h >= 4u32 {
+            match recognize_crop_squish(
+                models.rec,
+                crop.clone(),
+                models.vocab.view_of(),
+                models.remap.view_of(),
+                0.5f32,
+            ) {
+                .Some(res) => {
+                    let result = res
+                    if is_vertical {
+                        result = apply_vertical_punctuation_result(mut result)
+                    }
+                    let text0 = apply_kana_correction(result.text.clone(), models.kana)
+                    if text0.len > 0u64 {
+                        let text = text0
+                        let alternatives = result.alternatives.clone()
+                        let raw_alternatives = result.raw_alternatives.clone()
+                        let char_cols = result.char_cols.clone()
+                        let seq_len_total = result.seq_len_total
+                        let lum_opt: Option<Vec<f32>> = if crop.w >= 8u32 && crop.h >= 8u32 {
+                            .Some(luminance_from_rgba(crop.clone()))
+                        } else {
+                            .None
+                        }
+                        let char_boxes: Vec<jp.core.BoundingBox> = []
+                        match job_rot {
+                            .Some(r) => {
+                                let lw = std.f32.max(std.f32.round(r.w), 4.0).to_u32()
+                                let lh = std.f32.max(std.f32.round(r.h), 4.0).to_u32()
+                                let local = compute_char_boxes_cap(
+                                    text.clone(),
+                                    char_cols.view_of(),
+                                    seq_len_total,
+                                    0i32,
+                                    0i32,
+                                    lw,
+                                    lh,
+                                    is_vertical,
+                                    lum_opt,
+                                    raw_alternatives.view_of(),
+                                )
+                                for b in local {
+                                    char_boxes.push(r.map_local_rect(
+                                        b.x.to_f32(),
+                                        b.y.to_f32(),
+                                        b.w.to_f32(),
+                                        b.h.to_f32(),
+                                    ))
+                                }
+                            }
+                            .None => {
+                                let local = compute_char_boxes_cap(
+                                    text.clone(),
+                                    char_cols.view_of(),
+                                    seq_len_total,
+                                    crop_x.to_i32(),
+                                    crop_y.to_i32(),
+                                    crop_w,
+                                    crop_h,
+                                    is_vertical,
+                                    lum_opt,
+                                    raw_alternatives.view_of(),
+                                )
+                                for b in local { char_boxes.push(b) }
+                            }
+                        }
+                        let line = jp.core.LineResult {}
+                        line.text = text
+                        line.char_boxes = char_boxes
+                        line.alternatives = alternatives
+                        line.raw_alternatives = raw_alternatives
+                        line.is_vertical = is_vertical
+                        line.char_cols = char_cols
+                        line.crop_x = crop_x.to_i32()
+                        line.crop_y = crop_y.to_i32()
+                        line.crop_w = crop_w.to_i32()
+                        line.crop_h = crop_h.to_i32()
+                        line.seq_len_total = seq_len_total.to_i32()
+                        let chunk: jp.core.BoundingBox = jp.core.BoundingBox.new(
+                            crop_x.to_i32(),
+                            crop_y.to_i32(),
+                            crop_w.to_i32(),
+                            crop_h.to_i32(),
+                            1.0,
+                        )
+                        line.chunk_boxes = [chunk]
+                        out.push(DetectedLine {
+                            idx: i,
+                            bbox,
+                            quad: job_rot,
+                            line: .Some(line),
+                        })
+                    }
+                }
+                .None => (),
+            }
+        }
+        i += 1u64
+    }
+    out
+}

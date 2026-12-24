@@ -1,0 +1,359 @@
+/// Host-independent RGBA8 image operations used by the OCR pipeline, matching
+/// image crate 0.25's Triangle resize, crop, rotate270, bilinear sample/blit
+/// and quad warp.
+namespace jp.ocr
+
+pub struct RgbaImage {
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+}
+
+pub fn ocr_decode_image(bytes: [u8]) -> Option<RgbaImage> {
+    let out: Vec<u8> = []
+    let res: Option<image.Header> = try {
+        .Some(image.decode_into(bytes, image.Caps.default(), mut out)?)
+    } catch {
+        _ => .None,
+    }
+    match res {
+        .Some(h) => .Some(RgbaImage { w: h.w, h: h.h, pixels: out }),
+        .None => .None,
+    }
+}
+
+pub fn RgbaImage.to_rgb(r: RgbaImage) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = r.w.to_u64() * r.h.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        out.push(r.pixels[i * 4u64])
+        out.push(r.pixels[i * 4u64 + 1u64])
+        out.push(r.pixels[i * 4u64 + 2u64])
+        i += 1u64
+    }
+    out
+}
+
+priv fn oi_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn oi_clamp_u8(v: f32) -> u8 {
+    let c = std.f32.clamp(v, 0.0, 255.0)
+    std.f32.round(c).to_u8()
+}
+
+priv fn oi_triangle(x: f32) -> f32 {
+    let a = std.f32.abs(x)
+    if a < 1.0 { 1.0 - a } else { 0.0 }
+}
+
+pub fn resize_triangle(src: RgbaImage, nwidth: u32, nheight: u32) -> RgbaImage {
+    let sw = src.w
+    let sh = src.h
+    if sw == 0u32 || sh == 0u32 {
+        let empty: Vec<u8> = []
+        let k: u64 = 0u64
+        while k < nwidth.to_u64() * nheight.to_u64() * 4u64 { empty.push(0u8); k += 1u64 }
+        return RgbaImage { w: nwidth, h: nheight, pixels: empty }
+    }
+    if nwidth == sw && nheight == sh { return src.clone() }
+    // vertical_sample into f32 intermediate, same geometry as image crate.
+    let ratio_y = sh.to_f32() / nheight.to_f32()
+    let sratio_y = if ratio_y < 1.0 { 1.0 } else { ratio_y }
+    let support_y = 1.0f32 * sratio_y
+    let mid: Vec<f32> = []
+    let mid_cap = sw.to_u64() * nheight.to_u64() * 4u64
+    let z: u64 = 0u64
+    while z < mid_cap { mid.push(0.0f32); z += 1u64 }
+    let outy: u32 = 0u32
+    while outy < nheight {
+        let inputy = (outy.to_f32() + 0.5) * ratio_y
+        let left = oi_clamp_i64(
+            std.f32.floor(inputy - support_y).to_i64(),
+            0i64,
+            sh.to_i64() - 1i64,
+        )
+        let right = oi_clamp_i64(
+            std.f32.ceil(inputy + support_y).to_i64(),
+            left + 1i64,
+            sh.to_i64(),
+        )
+        let inputy_adj = inputy - 0.5
+        let ws: Vec<f32> = []
+        let sum: f32 = 0.0
+        let ii = left
+        while ii < right {
+            let w = oi_triangle((ii.to_f32() - inputy_adj) / sratio_y)
+            ws.push(w)
+            sum += w
+            ii += 1i64
+        }
+        let wi: u64 = 0u64
+        while wi < ws.len() { ws[wi] = ws[wi] / sum; wi += 1u64 }
+        let x: u32 = 0u32
+        while x < sw {
+            let t0: f32 = 0.0
+            let t1: f32 = 0.0
+            let t2: f32 = 0.0
+            let t3: f32 = 0.0
+            let k: u64 = 0u64
+            while k < ws.len() {
+                let sy = (left + k.to_i64()).to_u64()
+                let p = (sy * sw.to_u64() + x.to_u64()) * 4u64
+                let w = ws[k]
+                t0 += src.pixels[p].to_f32() * w
+                t1 += src.pixels[p + 1u64].to_f32() * w
+                t2 += src.pixels[p + 2u64].to_f32() * w
+                t3 += src.pixels[p + 3u64].to_f32() * w
+                k += 1u64
+            }
+            let base = (outy.to_u64() * sw.to_u64() + x.to_u64()) * 4u64
+            mid[base] = t0
+            mid[base + 1u64] = t1
+            mid[base + 2u64] = t2
+            mid[base + 3u64] = t3
+            x += 1u32
+        }
+        outy += 1u32
+    }
+    // horizontal_sample from f32 intermediate to RGBA8.
+    let ratio_x = sw.to_f32() / nwidth.to_f32()
+    let sratio_x = if ratio_x < 1.0 { 1.0 } else { ratio_x }
+    let support_x = 1.0f32 * sratio_x
+    let out: Vec<u8> = []
+    let ocap = nwidth.to_u64() * nheight.to_u64() * 4u64
+    let z2: u64 = 0u64
+    while z2 < ocap { out.push(0u8); z2 += 1u64 }
+    let outx: u32 = 0u32
+    while outx < nwidth {
+        let inputx = (outx.to_f32() + 0.5) * ratio_x
+        let left = oi_clamp_i64(
+            std.f32.floor(inputx - support_x).to_i64(),
+            0i64,
+            sw.to_i64() - 1i64,
+        )
+        let right = oi_clamp_i64(
+            std.f32.ceil(inputx + support_x).to_i64(),
+            left + 1i64,
+            sw.to_i64(),
+        )
+        let inputx_adj = inputx - 0.5
+        let ws: Vec<f32> = []
+        let sum: f32 = 0.0
+        let ii = left
+        while ii < right {
+            let w = oi_triangle((ii.to_f32() - inputx_adj) / sratio_x)
+            ws.push(w)
+            sum += w
+            ii += 1i64
+        }
+        let wi: u64 = 0u64
+        while wi < ws.len() { ws[wi] = ws[wi] / sum; wi += 1u64 }
+        let y: u32 = 0u32
+        while y < nheight {
+            let t0: f32 = 0.0
+            let t1: f32 = 0.0
+            let t2: f32 = 0.0
+            let t3: f32 = 0.0
+            let k: u64 = 0u64
+            while k < ws.len() {
+                let sx = (left + k.to_i64()).to_u64()
+                let p = (y.to_u64() * sw.to_u64() + sx) * 4u64
+                let w = ws[k]
+                t0 += mid[p] * w
+                t1 += mid[p + 1u64] * w
+                t2 += mid[p + 2u64] * w
+                t3 += mid[p + 3u64] * w
+                k += 1u64
+            }
+            let dst = (y.to_u64() * nwidth.to_u64() + outx.to_u64()) * 4u64
+            out[dst] = oi_clamp_u8(t0)
+            out[dst + 1u64] = oi_clamp_u8(t1)
+            out[dst + 2u64] = oi_clamp_u8(t2)
+            out[dst + 3u64] = oi_clamp_u8(t3)
+            y += 1u32
+        }
+        outx += 1u32
+    }
+    RgbaImage { w: nwidth, h: nheight, pixels: out }
+}
+
+pub fn crop_imm(src: RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
+    let out: Vec<u8> = []
+    let yy: u32 = 0u32
+    while yy < h {
+        let sy = y + yy
+        let xx: u32 = 0u32
+        while xx < w {
+            let sx = x + xx
+            if sx < src.w && sy < src.h {
+                let p = (sy.to_u64() * src.w.to_u64() + sx.to_u64()) * 4u64
+                out.push(src.pixels[p])
+                out.push(src.pixels[p + 1u64])
+                out.push(src.pixels[p + 2u64])
+                out.push(src.pixels[p + 3u64])
+            } else {
+                out.push(0u8); out.push(0u8); out.push(0u8); out.push(0u8)
+            }
+            xx += 1u32
+        }
+        yy += 1u32
+    }
+    RgbaImage { w, h, pixels: out }
+}
+
+pub fn rotate270(src: RgbaImage) -> RgbaImage {
+    let nw = src.h
+    let nh = src.w
+    let out: Vec<u8> = []
+    let z: u64 = 0u64
+    while z < nw.to_u64() * nh.to_u64() * 4u64 { out.push(0u8); z += 1u64 }
+    let y: u32 = 0u32
+    while y < src.h {
+        let x: u32 = 0u32
+        while x < src.w {
+            // rotate270 clockwise (90° CCW): src(x,y) -> dst(y, w-1-x)
+            let dx = y
+            let dy = src.w - 1u32 - x
+            let sp = (y.to_u64() * src.w.to_u64() + x.to_u64()) * 4u64
+            let dp = (dy.to_u64() * nw.to_u64() + dx.to_u64()) * 4u64
+            out[dp] = src.pixels[sp]
+            out[dp + 1u64] = src.pixels[sp + 1u64]
+            out[dp + 2u64] = src.pixels[sp + 2u64]
+            out[dp + 3u64] = src.pixels[sp + 3u64]
+            x += 1u32
+        }
+        y += 1u32
+    }
+    RgbaImage { w: nw, h: nh, pixels: out }
+}
+
+pub fn sample_bilinear(src: RgbaImage, sx: f32, sy: f32) -> Option<[u8; 4]> {
+    let sw = src.w
+    let sh = src.h
+    if sw == 0u32 || sh == 0u32 { return .None }
+    let sw_f = sw.to_f32()
+    let sh_f = sh.to_f32()
+    if sx < -0.5 || sy < -0.5 || sx > sw_f - 0.5 || sy > sh_f - 0.5 { return .None }
+    let x0f = std.f32.clamp(std.f32.floor(sx), 0.0, sw_f - 1.0)
+    let y0f = std.f32.clamp(std.f32.floor(sy), 0.0, sh_f - 1.0)
+    let x1f = std.f32.min(x0f + 1.0, sw_f - 1.0)
+    let y1f = std.f32.min(y0f + 1.0, sh_f - 1.0)
+    let fx = std.f32.clamp(sx - x0f, 0.0, 1.0)
+    let fy = std.f32.clamp(sy - y0f, 0.0, 1.0)
+    let x0 = x0f.to_u32()
+    let y0 = y0f.to_u32()
+    let x1 = x1f.to_u32()
+    let y1 = y1f.to_u32()
+    let p00 = (y0.to_u64() * sw.to_u64() + x0.to_u64()) * 4u64
+    let p10 = (y0.to_u64() * sw.to_u64() + x1.to_u64()) * 4u64
+    let p01 = (y1.to_u64() * sw.to_u64() + x0.to_u64()) * 4u64
+    let p11 = (y1.to_u64() * sw.to_u64() + x1.to_u64()) * 4u64
+    let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let v00 = src.pixels[p00 + c].to_f32()
+        let v10 = src.pixels[p10 + c].to_f32()
+        let v01 = src.pixels[p01 + c].to_f32()
+        let v11 = src.pixels[p11 + c].to_f32()
+        let top = v00 * (1.0 - fx) + v10 * fx
+        let bot = v01 * (1.0 - fx) + v11 * fx
+        let v = top * (1.0 - fy) + bot * fy
+        out[c] = std.f32.clamp(std.f32.round(v), 0.0, 255.0).to_u8()
+        c += 1u64
+    }
+    .Some(out)
+}
+
+pub fn blit_filtered(mut dst: RgbaImage, src: RgbaImage, left: f32, top: f32) {
+    let dw = dst.w
+    let dh = dst.h
+    let sw = src.w
+    let sh = src.h
+    if sw == 0u32 || sh == 0u32 { return }
+    let x_start = std.f32.max(std.f32.floor(left), 0.0).to_u32()
+    let y_start = std.f32.max(std.f32.floor(top), 0.0).to_u32()
+    let x_end_raw = std.f32.ceil(left + sw.to_f32()).to_u32()
+    let y_end_raw = std.f32.ceil(top + sh.to_f32()).to_u32()
+    let x_end = if x_end_raw < dw { x_end_raw } else { dw }
+    let y_end = if y_end_raw < dh { y_end_raw } else { dh }
+    let y = y_start
+    while y < y_end {
+        let x = x_start
+        while x < x_end {
+            let sx = (x.to_f32() + 0.5) - left - 0.5
+            let sy = (y.to_f32() + 0.5) - top - 0.5
+            match sample_bilinear(src, sx, sy) {
+                .Some(px) => {
+                    let dp = (y.to_u64() * dw.to_u64() + x.to_u64()) * 4u64
+                    dst.pixels[dp] = px[0]
+                    dst.pixels[dp + 1u64] = px[1]
+                    dst.pixels[dp + 2u64] = px[2]
+                    dst.pixels[dp + 3u64] = px[3]
+                }
+                .None => (),
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+}
+
+pub fn warp_quad_crop(src: RgbaImage, quad: jp.core.RotatedBox) -> Option<RgbaImage> {
+    let wf = std.f32.max(std.f32.round(quad.w), 4.0)
+    let hf = std.f32.max(std.f32.round(quad.h), 4.0)
+    let w = wf.to_u32()
+    let h = hf.to_u32()
+    let xa = quad.x_axis()
+    let ya = quad.y_axis()
+    let origin = quad.origin()
+    let ox = origin.0
+    let oy = origin.1
+    let out: Vec<u8> = []
+    let z: u64 = 0u64
+    while z < w.to_u64() * h.to_u64() * 4u64 { out.push(0u8); z += 1u64 }
+    let y: u32 = 0u32
+    while y < h {
+        let x: u32 = 0u32
+        while x < w {
+            let dx = x.to_f32() + 0.5
+            let dy = y.to_f32() + 0.5
+            let lx = dx / w.to_f32() * quad.w
+            let ly = dy / h.to_f32() * quad.h
+            let sx = ox + lx * xa.0 + ly * ya.0
+            let sy = oy + lx * xa.1 + ly * ya.1
+            match sample_bilinear(src, sx, sy) {
+                .Some(px) => {
+                    let dp = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+                    out[dp] = px[0]
+                    out[dp + 1u64] = px[1]
+                    out[dp + 2u64] = px[2]
+                    out[dp + 3u64] = px[3]
+                }
+                .None => (),
+            }
+            x += 1u32
+        }
+        y += 1u32
+    }
+    .Some(RgbaImage { w, h, pixels: out })
+}
+
+/// RGBA8 -> luminance (channel mean in f32), matching char_placement's
+/// image-crate RGB channel mean ignoring alpha.
+pub fn luminance_from_rgba(img: RgbaImage) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = img.w.to_u64() * img.h.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let p = i * 4u64
+        let r = img.pixels[p].to_f32()
+        let g = img.pixels[p + 1u64].to_f32()
+        let b = img.pixels[p + 2u64].to_f32()
+        out.push((r + g + b) / 3.0)
+        i += 1u64
+    }
+    out
+}

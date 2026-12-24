@@ -1,0 +1,181 @@
+/// CAP char-box entry points and trailing-punctuation cell post-pass ported
+/// from `jpdict-core/src/char_boxes.rs` (default CAP/uniform/snap path).
+namespace jp.ocr
+
+pub fn is_vertical_closing_punct(ch: u32) -> bool {
+    cp_has_scalar("。.．、,，)）〕》」』】〙〗〟’”］", ch)
+}
+
+pub fn is_vertical_opening_punct(ch: u32) -> bool {
+    cp_has_scalar("(（〔《「『【〘〖〝‘“［", ch)
+}
+
+pub fn is_closing_cell_mark(ch: u32) -> bool {
+    cp_has_scalar("。．、，）〕〉》」』】〙〗〟’”］", ch)
+}
+
+priv fn cb_median(values: [f64]) -> Option<f64> {
+    if values.len == 0u64 { return .None }
+    let v: Vec<f64> = []
+    for x in values { v.push(x) }
+    let n = v.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = v[i]
+        let j = i
+        while j > 0u64 {
+            let prev = v[j - 1u64]
+            if prev > key {
+                v[j] = prev
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        v[j] = key
+        i += 1u64
+    }
+    let mid = n / 2u64
+    if n % 2u64 == 0u64 {
+        .Some(0.5 * (v[mid - 1u64] + v[mid]))
+    } else {
+        .Some(v[mid])
+    }
+}
+
+pub fn place_trailing_punct_cell(
+    text: str,
+    boxes_in: Vec<[f64; 4]>,
+    is_vertical: bool,
+    crop_w: u32,
+    crop_h: u32,
+) -> Vec<[f64; 4]> {
+    let boxes: Vec<[f64; 4]> = []
+    for b in boxes_in { boxes.push(b) }
+    let chars: Vec<u32> = []
+    for ch: u32 in text.chars() { chars.push(ch) }
+    let n = if boxes.len() < chars.len() { boxes.len() } else { chars.len() }
+    if n < 2u64 { return boxes }
+    let last = chars[n - 1u64]
+    if jp.core.is_half_width(last) || !is_closing_cell_mark(last) { return boxes }
+    let widths: Vec<f64> = []
+    let i: u64 = 0u64
+    while i < n {
+        let ch = chars[i]
+        if !jp.core.is_half_width(ch) && !is_closing_cell_mark(ch) && !is_vertical_opening_punct(ch) {
+            let b = boxes[i]
+            let a = if is_vertical { b[1] } else { b[0] }
+            let c = if is_vertical { b[3] } else { b[2] }
+            if c > a { widths.push(c - a) }
+        }
+        i += 1u64
+    }
+    let em_opt = cb_median(widths.view_of())
+    let em = match em_opt {
+        .Some(v) => v,
+        .None => {
+            let units: f64 = 0.0
+            let k: u64 = 0u64
+            while k < n {
+                if jp.core.is_half_width(chars[k]) { units += 0.5 } else { units += 1.0 }
+                k += 1u64
+            }
+            let units_safe = if units > 0.5 { units } else { 0.5 }
+            if is_vertical { crop_h.to_f64() / units_safe } else { crop_w.to_f64() / units_safe }
+        }
+    }
+    if !(em > 0.0) { return boxes }
+    let prev_ch = chars[n - 2u64]
+    let prev_units = if jp.core.is_half_width(prev_ch) { 0.5 } else { 1.0 }
+    let last_units = if jp.core.is_half_width(last) { 0.5 } else { 1.0 }
+    let prev_start = if is_vertical { boxes[n - 2u64][1] } else { boxes[n - 2u64][0] }
+    let prev_end = if is_vertical { boxes[n - 2u64][3] } else { boxes[n - 2u64][2] }
+    let prev_centre = 0.5 * (prev_start + prev_end)
+    let cell_start = std.f64.max(prev_centre + 0.5 * prev_units * em, prev_end)
+    let cell_end = cell_start + last_units * em
+    if !(cell_end > cell_start) { return boxes }
+    if is_vertical {
+        boxes[n - 2u64][3] = cell_start
+        boxes[n - 1u64][1] = cell_start
+        boxes[n - 1u64][3] = cell_end
+    } else {
+        boxes[n - 2u64][2] = cell_start
+        boxes[n - 1u64][0] = cell_start
+        boxes[n - 1u64][2] = cell_end
+    }
+    boxes
+}
+
+pub fn compute_char_boxes_cap(
+    text: str,
+    char_cols: [f32],
+    seq_len_total: u64,
+    crop_x: i32,
+    crop_y: i32,
+    crop_w: u32,
+    crop_h: u32,
+    is_vertical: bool,
+    lum: Option<Vec<f32>>,
+    steps: [Vec<(u32, f32)>],
+) -> Vec<jp.core.BoundingBox> {
+    if char_cols.len == 0u64 || seq_len_total == 0u64 { return [] }
+    let steps64: Vec<Vec<(u32, f64)>> = []
+    for row in steps {
+        let r: Vec<(u32, f64)> = []
+        for pair in row { r.push((pair.0, pair.1.to_f64())) }
+        steps64.push(r)
+    }
+    let boxes = match lum {
+        .Some(l) => place(
+            text,
+            char_cols,
+            seq_len_total,
+            crop_w,
+            crop_h,
+            is_vertical,
+            .Some(l.view_of()),
+            .Some(steps64.view_of()),
+        ),
+        .None => place(
+            text,
+            char_cols,
+            seq_len_total,
+            crop_w,
+            crop_h,
+            is_vertical,
+            .None,
+            .Some(steps64.view_of()),
+        ),
+    }
+    let boxes2 = place_trailing_punct_cell(text, boxes, is_vertical, crop_w, crop_h)
+    let out: Vec<jp.core.BoundingBox> = []
+    for b in boxes2 {
+        if !is_vertical {
+            let left = jp.core.round_to_i32(crop_x.to_f32() + b[0].to_f32())
+            let right = jp.core.round_to_i32(crop_x.to_f32() + b[2].to_f32())
+            let w = right - left
+            out.push(jp.core.BoundingBox.new(
+                left,
+                crop_y,
+                if w > 1i32 { w } else { 1i32 },
+                crop_h.to_i32(),
+                1.0,
+            ))
+        } else {
+            let yt = b[1].to_f32()
+            let ch_f = b[3].to_f32() - yt
+            let ch = if ch_f > 1.0 { ch_f } else { 1.0 }
+            let top = jp.core.round_to_i32(crop_y.to_f32() + yt)
+            let bottom = jp.core.round_to_i32(crop_y.to_f32() + yt + ch)
+            let h = bottom - top
+            out.push(jp.core.BoundingBox.new(
+                crop_x,
+                top,
+                crop_w.to_i32(),
+                if h > 1i32 { h } else { 1i32 },
+                1.0,
+            ))
+        }
+    }
+    out
+}

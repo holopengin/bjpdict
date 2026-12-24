@@ -44,6 +44,24 @@ Adjust store paths if the Nix profile changes (`clang -E -v` prints the header
 search paths). Standard Linux/CI systems with clang and `/usr/include` do not
 need this wrapper.
 
+## Native OCR / ncnn build
+
+The OCR FFI links prebuilt C++ archives produced per target:
+
+```sh
+tools/build_ncnn.sh --jobs "$(nproc)"   # host ncnn -> third_party/ncnn/install
+tools/build_ocr_native.sh host           # -> packages/ocr/native/lib/host/
+tools/build_ocr_native.sh android        # -> apps/android/native/lib/
+```
+
+`tools/build_ncnn.sh` clones the pinned `holopengin/ncnn` fork when needed.
+The host archives need a C++ stdlib (`libstdc++`, `libgomp`) at runtime. On
+NixOS the loader cannot find those from the default search path, so native
+Blood test binaries need the Nix GCC lib directory in `LD_LIBRARY_PATH`; since
+cacheable pure tests run with a scrubbed environment, also set
+`BLOOD_TEST_VM=1` when running the full workspace suite locally (host/tool
+tests still run natively).
+
 ## Native GUI dependencies
 
 For a real Linux window or PNG render, install Clang 19+, a Vulkan driver,
