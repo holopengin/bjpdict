@@ -1,0 +1,359 @@
+/// Platform-neutral overlay controller state and action dispatch ported from
+/// the host glue in `InstantJPDictPC/src/viewer.rs`: it maps shared
+/// `OverlayAction` messages onto the core `OverlaySession` state machine,
+/// camera transforms and pure effect lists; hosts execute I/O effects.
+namespace jp.app
+
+pub struct OverlayController {
+    pub session: jp.core.OverlaySession
+    pub camera: jp.core.CameraState = jp.core.CameraState {}
+    pub window_width: f32 = 411.0
+    pub window_height: f32 = 914.0
+    pub show_diff_button: bool = false
+    pub diff_active: bool = false
+    pub is_zooming: bool = false
+    pub zoom_idle_frames: u64 = 0u64
+    pub manual_text: str = ""
+}
+
+pub struct ControllerOutcome {
+    pub effects: Vec<jp.core.Effect> = []
+    pub close_overlay: bool = false
+    pub copy_menu: Vec<jp.core.CopyTarget> = []
+    pub manual_reset: bool = false
+}
+
+pub fn overlay_controller_new(
+    img_w: u32,
+    img_h: u32,
+    window_w: f32,
+    window_h: f32,
+) -> OverlayController {
+    let scale = overlay_controller_ui_scale(window_w)
+    OverlayController {
+        session: jp.core.OverlaySession.new(img_w, img_h, window_w / scale, window_h / scale),
+        camera: jp.core.CameraState {},
+        window_width: window_w,
+        window_height: window_h,
+        show_diff_button: false,
+        diff_active: false,
+        is_zooming: false,
+        zoom_idle_frames: 0u64,
+        manual_text: "",
+    }
+}
+
+pub fn overlay_controller_ui_scale(window_w: f32) -> f32 {
+    let s = window_w / 1280.0
+    if s < 0.5 { 0.5 } else if s > 4.0 { 4.0 } else { s }
+}
+
+fn oc_logical_width(c: OverlayController) -> f32 {
+    c.window_width / overlay_controller_ui_scale(c.window_width)
+}
+
+fn oc_logical_height(c: OverlayController) -> f32 {
+    c.window_height / overlay_controller_ui_scale(c.window_width)
+}
+
+pub fn overlay_controller_set_window(
+    c: OverlayController,
+    width: f32,
+    height: f32,
+) -> OverlayController {
+    let changed = std.f32.abs(c.window_width - width) > 0.5
+        || std.f32.abs(c.window_height - height) > 0.5
+    if changed {
+        let next = OverlayController {
+            window_width: width,
+            window_height: height,
+            ..c.clone()
+        }
+        next.session.set_window(
+            width / overlay_controller_ui_scale(width),
+            height / overlay_controller_ui_scale(width),
+        )
+        next
+    } else {
+        c.clone()
+    }
+}
+
+pub fn overlay_controller_set_lines(
+    c: OverlayController,
+    lines: [jp.core.LineResult],
+    line_boxes: [jp.core.BoundingBox],
+) -> OverlayController {
+    let next = OverlayController { ..c.clone() }
+    next.session.set_lines(lines, line_boxes)
+    let total_chars: u64 = 0u64
+    for l in next.session.lines {
+        for ch: u32 in l.text.chars() {
+            let _ = ch
+            total_chars += 1u64
+        }
+    }
+    next.session.status = if next.session.lines.len() == 0u64 {
+        "No text found".clone()
+    } else {
+        "${next.session.lines.len()} ln | ${total_chars} chr"
+    }
+    next.session.ensure_cursor_position()
+    next
+}
+
+pub fn overlay_controller_refresh_gravity(
+    c: OverlayController,
+    line_idx: u64,
+    char_idx: u64,
+) -> OverlayController {
+    let next = OverlayController { ..c.clone() }
+    if line_idx < next.session.lines.len() {
+        let line = next.session.lines[line_idx]
+        if char_idx < line.char_boxes.len() {
+            let b = line.char_boxes[char_idx]
+            next.session.update_gravity(b, next.camera)
+        }
+    }
+    next
+}
+
+pub fn overlay_controller_zoom_by(
+    c: OverlayController,
+    factor: f32,
+    x: f32,
+    y: f32,
+) -> OverlayController {
+    let old = if c.camera.scale > 0.01 { c.camera.scale } else { 0.01 }
+    let raw = old * factor
+    let new = if raw < 0.5 { 0.5 } else if raw > 5.0 { 5.0 } else { raw }
+    let actual = new / old
+    let fit = c.session.image_fit()
+    let dx = x - fit.1
+    let dy = y - fit.2
+    OverlayController {
+        camera: jp.core.CameraState {
+            scale: new,
+            tx: dx - (dx - c.camera.tx) * actual,
+            ty: dy - (dy - c.camera.ty) * actual,
+        },
+        is_zooming: true,
+        zoom_idle_frames: 0u64,
+        ..c.clone()
+    }
+}
+
+pub fn overlay_controller_ensure_cursor_visible(
+    c: OverlayController,
+    line_idx: u64,
+    char_idx: u64,
+) -> OverlayController {
+    if line_idx >= c.session.lines.len() { return c.clone() }
+    let line = c.session.lines[line_idx]
+    if char_idx >= line.char_boxes.len() { return c.clone() }
+    let char_box = line.char_boxes[char_idx]
+    let c = overlay_controller_refresh_gravity(c, line_idx, char_idx)
+    if c.camera.scale <= 1.01 { return c.clone() }
+    let cam = c.camera
+    let s0 = c.session.screen_from_image(char_box.x.to_f32(), char_box.y.to_f32(), cam)
+    let s1 = c.session.screen_from_image(
+        char_box.right().to_f32(),
+        char_box.bottom().to_f32(),
+        cam,
+    )
+    let sw_raw = s1.0 - s0.0
+    let sh_raw = s1.1 - s0.1
+    let sw = if sw_raw > 1.0 { sw_raw } else { 1.0 }
+    let sh = if sh_raw > 1.0 { sh_raw } else { 1.0 }
+    let logical_w = oc_logical_width(c)
+    let logical_h = oc_logical_height(c)
+    let margin = 30.0
+    let panel_margin = 10.0
+    let panel_w = 300.0
+    let panel_open = !(c.session.panel is .Closed)
+    let panel_right = c.session.active_gravity() is .End
+    let vis_left = if panel_open && !panel_right { panel_w + panel_margin } else { margin }
+    let vis_right = if panel_open && panel_right { logical_w - panel_w - panel_margin } else { logical_w - margin }
+    let tx = c.camera.tx
+    let ty = c.camera.ty
+    if s0.0 + sw > vis_right { tx -= (s0.0 + sw) - vis_right }
+    if s0.0 < vis_left { tx += vis_left - s0.0 }
+    if s0.1 + sh > logical_h - margin { ty -= (s0.1 + sh) - (logical_h - margin) }
+    if s0.1 < margin { ty += margin - s0.1 }
+    OverlayController {
+        camera: jp.core.CameraState { scale: cam.scale, tx, ty },
+        ..c.clone()
+    }
+}
+
+fn oc_effects_close(effects: [jp.core.Effect]) -> bool {
+    for e in effects {
+        if e is .CloseOverlay { return true }
+    }
+    false
+}
+
+fn oc_resolve_bookmark_term(session: jp.core.OverlaySession, term_or_key: str) -> str {
+    match session.current_lookup {
+        .Some(lookup) => {
+            for entry in lookup.entries {
+                let matches = entry.term == term_or_key
+                match entry.bookmark {
+                    .Some(b) => {
+                        if b.kanji == term_or_key { matches = true }
+                        if "${b.kanji}｜${b.reading}｜${b.dictionary_name}" == term_or_key {
+                            matches = true
+                        }
+                    }
+                    .None => (),
+                }
+                if matches { return entry.term.clone() }
+            }
+            term_or_key.clone()
+        }
+        .None => term_or_key.clone(),
+    }
+}
+
+/// Dispatch one shared overlay UI action through the core session, camera and
+/// effect seams. Effects are returned for the host to execute (DB lookup,
+/// clipboard, preview crop, bookmark persistence, toast).
+pub fn overlay_controller_apply(
+    c: OverlayController,
+    action: jp.ui.OverlayAction,
+) -> (OverlayController, ControllerOutcome) {
+    let effects: Vec<jp.core.Effect> = []
+    let copy_menu: Vec<jp.core.CopyTarget> = []
+    let manual_reset = false
+    let close_overlay = false
+    let result = c.clone()
+    match action {
+        .Lookup { line, char } => {
+            manual_reset = true
+            result = overlay_controller_refresh_gravity(result, line, char)
+            for e in result.session.tap_glyph(line, char) { effects.push(e.clone()) }
+        }
+        .Alternatives { line, char } => {
+            manual_reset = true
+            result = overlay_controller_refresh_gravity(result, line, char)
+            for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
+        }
+        .Candidate { ch, .. } => {
+            manual_reset = true
+            let trimmed = std.text.trim(ch.clone())
+            if trimmed.len() > 0u64 {
+                let ch_code = std.text.scalar_at(trimmed, 0u64)
+                for e in result.session.select_alternative(ch_code) { effects.push(e.clone()) }
+            }
+        }
+        .Manual { line, char, text } => {
+            manual_reset = true
+            let trimmed = std.text.trim(text.clone())
+            if trimmed.len() > 0u64 {
+                let ch_code = std.text.scalar_at(trimmed, 0u64)
+                for e in result.session.update_character(line, char, ch_code) { effects.push(e.clone()) }
+                result = overlay_controller_refresh_gravity(result, line, char)
+            }
+        }
+        .ClosePanel => {
+            manual_reset = true
+            for e in result.session.close_panel() { effects.push(e.clone()) }
+        }
+        .TapAway => {
+            manual_reset = true
+            for e in result.session.close_layer() { effects.push(e.clone()) }
+        }
+        .ToggleDiff => {
+            if result.show_diff_button {
+                result.diff_active = !result.diff_active
+            }
+        }
+        .Copy { text, label } => {
+            let label_text = match label {
+                .Some(l) => l.clone(),
+                .None => "".clone(),
+            }
+            effects.push(jp.core.Effect.Clipboard { value: text.clone(), label: label_text })
+            effects.push(jp.core.Effect.Toast { text: jp.core.copied_confirmation(text.clone()) })
+        }
+        .ToggleBookmark { term } => {
+            let resolved = oc_resolve_bookmark_term(result.session, term)
+            for e in result.session.toggle_bookmark_effects(resolved) { effects.push(e.clone()) }
+        }
+        .LongPressCopy { line, char } => {
+            for t in result.session.neighbour_copy_menu(line, char) { copy_menu.push(t.clone()) }
+        }
+        .Pan { dx, dy } => {
+            result.camera = jp.core.CameraState {
+                scale: result.camera.scale,
+                tx: result.camera.tx + dx,
+                ty: result.camera.ty + dy,
+            }
+            result.is_zooming = true
+            result.zoom_idle_frames = 0u64
+        }
+        .Zoom { factor, x, y } => {
+            result = overlay_controller_zoom_by(result, factor, x, y)
+        }
+    }
+    if oc_effects_close(effects.view_of()) { close_overlay = true }
+    (
+        result,
+        ControllerOutcome { effects, close_overlay, copy_menu, manual_reset },
+    )
+}
+
+test "overlay controller maps lookup, diff, copy and camera actions" {
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let c = OverlayController { show_diff_button: true, ..c.clone() }
+    let lr = jp.core.LineResult {}
+    lr.text = "あ".clone()
+    lr.char_boxes = [jp.core.BoundingBox.new(10, 20, 30, 40, 1.0)]
+    let c = overlay_controller_set_lines(c, [lr], [])
+    assert c.session.status == "1 ln | 1 chr"
+    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.ToggleDiff)
+    assert c.diff_active
+    let (c, out2) = overlay_controller_apply(c, jp.ui.OverlayAction.ToggleDiff)
+    assert !c.diff_active
+    let (c, out3) = overlay_controller_apply(c, jp.ui.OverlayAction.Pan { dx: 5.0, dy: -3.0 })
+    assert c.camera.tx == 5.0 && c.camera.ty == -3.0 && c.is_zooming
+    assert out3.effects.len() == 0u64
+    let (c, out4) = overlay_controller_apply(c, jp.ui.OverlayAction.Copy {
+        text: "食べる".clone(),
+        label: .Some("Word".clone()),
+    })
+    assert out4.effects.len() == 2u64
+    assert match out4.effects[0u64] { .Clipboard { value, .. } => value == "食べる", _ => false }
+    assert match out4.effects[1u64] { .Toast { text } => text == "食べる copied", _ => false }
+    let (c2, zoom_out) = overlay_controller_apply(c, jp.ui.OverlayAction.Zoom {
+        factor: 2.0,
+        x: 100.0,
+        y: 100.0,
+    })
+    assert c2.camera.scale == 2.0 && c2.is_zooming
+    assert zoom_out.effects.len() == 0u64
+    let _ = out
+    let _ = out2
+}
+
+test "overlay controller lookup action opens session panel and returns effects" {
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あ".clone()
+    lr.char_boxes = [jp.core.BoundingBox.new(10, 20, 30, 40, 1.0)]
+    for ch: u32 in "あ".chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        lr.alternatives.push(pair)
+    }
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.Lookup { line: 0u64, char: 0u64 })
+    // A non-blank glyph starts the lookup prepare path; either a request or a
+    // cached outcome is returned and the panel becomes Lookup.
+    assert c.session.panel is .Lookup
+    assert out.effects.len() > 0u64
+    assert out.manual_reset
+    let (c2, out2) = overlay_controller_apply(c, jp.ui.OverlayAction.TapAway)
+    assert c2.session.panel is .Closed
+    assert out2.manual_reset
+}

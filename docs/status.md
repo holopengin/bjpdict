@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 307 workspace tests (core 184, data 72, ocr 14, ui 36, app 1).
+- Tests now 309 workspace tests (core 184, data 72, ocr 14, ui 36, app 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -284,8 +284,8 @@ lookup paths are ported).
   links it directly; `tools/build_ncnn.sh` remains the reproducible rebuild
   path and `NCNN_INSTALL` overrides it.
 
-Next Stage 3 slices: font registration and screenshot goldens. See
-`docs/blood-port/`.
+Next Stage 3 slices: screenshot goldens (font metadata/registration helpers
+now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 
 ## Stage 4 — Overlay session + overlay UI in Blood: in progress
 
@@ -303,3 +303,12 @@ Next Stage 3 slices: font registration and screenshot goldens. See
   value transitions port `DragTracker` for host-owned drag state.
 - Still to port in Stage 4: wiring pan/pinch/wheel/zoom into the overlay view,
   long-press copy, rotated glyph rendering and visual goldens.
+
+## Stage 5 — Shared app controllers/screens: started
+
+- `packages/app/overlay_controller.blood`: `OverlayController` wraps the core
+  `OverlaySession`, host camera and diff state; `overlay_controller_apply`
+  dispatches `OverlayAction`s (lookup/alternatives/manual/candidate, close/
+  tap-away, diff, copy, bookmark, long-press menu, pan/zoom) into session
+  effects and captures, with `zoom_by`, `ensure_cursor_visible`, window/
+  line updates, gravity refresh and headless controller tests.
