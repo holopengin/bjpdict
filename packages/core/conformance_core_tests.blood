@@ -1,0 +1,537 @@
+/// Cross-platform core conformance cases from `tests/conformance/cases`.
+namespace jp.core
+
+priv fn cc_get_i64(v: std.json.Value) -> i64 {
+    v.as_i64() ?? 0i64
+}
+
+priv fn cc_get_f64(v: std.json.Value) -> f64 {
+    v.as_f64() ?? 0.0
+}
+
+priv fn cc_get_str(v: std.json.Value) -> str {
+    v.as_str() ?? ""
+}
+
+priv fn cc_get_bool(v: std.json.Value) -> bool {
+    v.as_bool() ?? false
+}
+
+priv fn cc_field_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => cc_get_bool(x),
+        .None => false,
+    }
+}
+
+priv fn cc_field_i64(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => cc_get_i64(x),
+        .None => 0i64,
+    }
+}
+
+priv fn cc_field_f64(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) {
+        .Some(x) => cc_get_f64(x),
+        .None => 0.0,
+    }
+}
+
+priv fn cc_field_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => cc_get_str(x),
+        .None => "",
+    }
+}
+
+priv fn cc_is_kind(v: std.json.Value, kind: str) -> bool {
+    match v.get_view("kind") {
+        .Some(k) => cc_get_str(k) == kind,
+        .None => false,
+    }
+}
+
+priv fn cc_case_ids(kind: str) -> Vec<(str, std.json.Value)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let out: Vec<(str, std.json.Value)> = []
+    let entries = std.sys.Fs.list("tests/conformance/cases")?
+    for entry in entries {
+        if !entry.name.ends_with(".json") { continue }
+        let path = "tests/conformance/cases/${entry.name}"
+        let text = std.sys.Fs.read_text(path)?
+        let v = std.json.Value.parse(text)?
+        if cc_is_kind(v, kind) {
+            let id = cc_field_str(v, "id")
+            assert "${id}.json" == entry.name
+            out.push((id, v.clone()))
+        }
+    }
+    out
+}
+
+priv fn cc_chars(v: std.json.Value) -> Vec<u32> {
+    let out: Vec<u32> = []
+    match v {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let s = cc_get_str(items.get(i))
+                if s.len > 0u64 { out.push(std.text.scalar_at(s, 0u64)) }
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+priv fn cc_pack_lm(mass: u32, entries: std.json.Value) -> Vec<u8> {
+    let recs: Vec<(u64, [u32; 4], u16)> = []
+    match entries {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let item = items.get(i)
+                match item {
+                    .List { items: pair } => {
+                        if pair.len() >= 2u64 {
+                            let ngram = cc_get_str(pair.get(0u64))
+                            let count = cc_get_i64(pair.get(1u64)).to_u16()
+                            let units: [u32; 4] = [0u32, 0u32, 0u32, 0u32]
+                            let k: u64 = 0u64
+                            for c: u32 in ngram.chars() {
+                                if k < 4u64 { units[k] = c }
+                                k += 1u64
+                            }
+                            let key = units[0].to_u64() << 48u64
+                                | units[1].to_u64() << 32u64
+                                | units[2].to_u64() << 16u64
+                                | units[3].to_u64()
+                            recs.push((key, units, count))
+                        }
+                    }
+                    _ => (),
+                }
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    recs.sort_by(|a: (u64, [u32; 4], u16), b: (u64, [u32; 4], u16)| -> std.Ordering {
+        a.0.cmp(b.0)
+    })
+    let out: Vec<u8> = []
+    out.push_u32_le(0x314D4C43u32)
+    out.push_u32_le(recs.len().to_u32())
+    out.push_u32_le(4u32)
+    out.push_u32_le(mass)
+    for r in recs {
+        let units = r.1
+        let k: u64 = 0u64
+        while k < 4u64 {
+            out.push_u16_le(units[k].to_u16())
+            k += 1u64
+        }
+        out.push_u16_le(r.2)
+    }
+    out
+}
+
+priv fn cc_lm_of(case: std.json.Value) -> Option<CharLm> {
+    match case.get_view("lm") {
+        .Some(lm) => match lm {
+            .Null => .None,
+            .Object { .. } => {
+                let mass = cc_field_i64(lm, "mass").to_u32()
+                match lm.get_view("entries") {
+                    .Some(entries) => CharLm.from_bytes(cc_pack_lm(mass, entries)),
+                    .None => .None,
+                }
+            }
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn cc_rect(v: std.json.Value) -> BoundingBox {
+    let vals: [i32; 4] = [0i32, 0i32, 0i32, 0i32]
+    match v {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < 4u64 && i < items.len() {
+                vals[i] = cc_get_i64(items.get(i)).to_i32()
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    BoundingBox.new(vals[0], vals[1], vals[2] - vals[0], vals[3] - vals[1], 1.0)
+}
+
+test "conformance: geometry angle conventions" {
+    provide { std.sys.SystemFs } {
+        let cases = cc_case_ids("geometry")?
+        assert cases.len() >= 1u64
+        for c in cases {
+            let id = c.0
+            let v = c.1
+            let tol: f32 = 1.0
+            let frames = match v.get_view("case") {
+                .Some(cs) => match cs.get_view("frames") {
+                    .Some(f) => f,
+                    .None => return,
+                },
+                .None => return,
+            }
+            match frames {
+                .List { items } => {
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        let f = items.get(i)
+                        let angle = cc_field_f64(f, "angle_deg").to_f32() * std.f32.PI / 180.0
+                        let frame = RotatedBox.new(
+                            cc_field_f64(f, "cx").to_f32(),
+                            cc_field_f64(f, "cy").to_f32(),
+                            cc_field_f64(f, "w").to_f32(),
+                            cc_field_f64(f, "h").to_f32(),
+                            angle,
+                            1.0,
+                        )
+                        let exp = match f.get_view("expect") { .Some(e) => e, .None => return }
+                        assert frame.is_vertical() == cc_field_bool(exp, "vertical")
+                        assert frame.is_axis_aligned() == cc_field_bool(exp, "axis_aligned")
+                        match exp.get_view("norm_angle_deg") {
+                            .Some(n) => {
+                                let got = frame.tilt_deg()
+                                let want = cc_get_f64(n).to_f32()
+                                assert std.f32.abs(got - want) <= tol
+                            }
+                            .None => (),
+                        }
+                        i += 1u64
+                    }
+                }
+                _ => (),
+            }
+            let _ = id
+        }
+    }
+}
+
+test "conformance: normalize variant fold cases" {
+    provide { std.sys.SystemFs } {
+        let cases = cc_case_ids("normalize")?
+        assert cases.len() >= 1u64
+        for c in cases {
+            let v = c.1
+            let cs = match v.get_view("case") {
+                .Some(cs) => cs,
+                .None => return,
+            }
+            let arr = match cs.get_view("cases") { .Some(a) => a, .None => return }
+            match arr {
+                .List { items } => {
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        let item = items.get(i)
+                        let input = cc_field_str(item, "input")
+                        let expect = cc_field_str(item, "expect")
+                        assert normalize(input) == expect
+                        i += 1u64
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+}
+
+test "conformance: deinflection cases" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("assets/deinflect.json")?
+        let Some(rules) = Deinflector.from_json_str(text) else { assert false; return }
+        let cases = cc_case_ids("deinflection")?
+        assert cases.len() >= 5u64
+        for c in cases {
+            let v = c.1
+            let cs = match v.get_view("case") { .Some(c) => c, .None => return }
+            let surface = cc_field_str(cs, "surface")
+            let expect_term = cc_field_str(cs, "expect_term")
+            let want_reasons: Vec<str> = []
+            match cs.get_view("expect_reasons") {
+                .Some(x) => match x {
+                    .List { items } => {
+                        let k: u64 = 0u64
+                        while k < items.len() {
+                            want_reasons.push(cc_get_str(items.get(k)))
+                            k += 1u64
+                        }
+                    }
+                    _ => (),
+                },
+                .None => (),
+            }
+            let got = rules.deinflect(surface)
+            let found: bool = false
+            for r in got {
+                if r.term == expect_term {
+                    found = true
+                    assert r.reasons.len() == want_reasons.len()
+                    let k: u64 = 0u64
+                    while k < r.reasons.len() {
+                        assert r.reasons[k] == want_reasons[k]
+                        k += 1u64
+                    }
+                }
+            }
+            assert found
+            match cs.get_view("expect_absent") {
+                .Some(abs) => {
+                    let stems: Vec<str> = []
+                    match abs {
+                        .List { items } => {
+                            let i: u64 = 0u64
+                            while i < items.len() {
+                                stems.push(cc_get_str(items.get(i)))
+                                i += 1u64
+                            }
+                        }
+                        _ => (),
+                    }
+                    for r in rules.deinflect(surface) {
+                        for stem in stems {
+                            assert r.term != stem
+                        }
+                    }
+                }
+                .None => (),
+            }
+        }
+    }
+}
+
+test "conformance: furigana ruby geometry cases" {
+    provide { std.sys.SystemFs } {
+        let cases = cc_case_ids("furigana")?
+        assert cases.len() >= 1u64
+        for c in cases {
+            let v = c.1
+            let cs = match v.get_view("case") { .Some(x) => x, .None => return }
+            let img_w = cc_field_i64(cs, "img").to_i32()
+            let img_h = img_w
+            match cs.get_view("img") {
+                .Some(img) => match img {
+                    .List { items } => {
+                        let _ = img_w
+                        if items.len() >= 2u64 {
+                            // evaluated below with the real values
+                        }
+                    }
+                    _ => (),
+                },
+                .None => (),
+            }
+            let w: i32 = match cs.get_view("img") {
+                .Some(img) => match img {
+                    .List { items } => cc_get_i64(items.get(0u64)).to_i32(),
+                    _ => 0i32,
+                },
+                .None => 0i32,
+            }
+            let h: i32 = match cs.get_view("img") {
+                .Some(img) => match img {
+                    .List { items } => cc_get_i64(items.get(1u64)).to_i32(),
+                    _ => 0i32,
+                },
+                .None => 0i32,
+            }
+            let pairs = match cs.get_view("pairs") { .Some(p) => p, .None => return }
+            match pairs {
+                .List { items } => {
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        let p = items.get(i)
+                        let s_raw = cc_rect(match p.get_view("small_raw") { .Some(x) => x, .None => return })
+                        let b_raw = cc_rect(match p.get_view("big_raw") { .Some(x) => x, .None => return })
+                        let s_un = cc_rect(match p.get_view("small_un") { .Some(x) => x, .None => return })
+                        let b_un = cc_rect(match p.get_view("big_un") { .Some(x) => x, .None => return })
+                        let orient = cc_field_str(p, "orientation")
+                        let got = if orient == "horizontal" {
+                            is_ruby_horizontal(s_raw, b_raw, s_un, b_un, w, h)
+                        } else {
+                            is_ruby_vertical(s_raw, b_raw, s_un, b_un, h)
+                        }
+                        assert got == cc_field_bool(p, "expect_ruby")
+                        i += 1u64
+                    }
+                }
+                _ => (),
+            }
+            let _ = (img_w, img_h)
+        }
+    }
+}
+
+test "conformance: gap candidate ordering cases" {
+    provide { std.sys.SystemFs } {
+        let cases = cc_case_ids("gap")?
+        assert cases.len() >= 1u64
+        for c in cases {
+            let v = c.1
+            let cs = match v.get_view("case") { .Some(x) => x, .None => return }
+            let text = cc_field_str(cs, "text")
+            let gap_index = cc_field_i64(cs, "gap_index").to_u64()
+            let chars: Vec<u32> = []
+            for ch: u32 in text.chars() { chars.push(ch) }
+            assert gap_index < chars.len() && chars[gap_index] == GAP_CHAR
+            let context = context_before(text, gap_index)
+            match cs.get_view("expect_context") {
+                .Some(exp) => {
+                    let want = cc_chars(exp)
+                    assert context == want
+                }
+                .None => (),
+            }
+            let alts: Vec<Vec<(u32, f32)>> = []
+            match cs.get_view("alternatives") {
+                .Some(a) => match a {
+                    .List { items } => {
+                        let i: u64 = 0u64
+                        while i < items.len() {
+                            let step = items.get(i)
+                            let pairs: Vec<(u32, f32)> = []
+                            match step {
+                                .List { items: pair_list } => {
+                                    let j: u64 = 0u64
+                                    while j < pair_list.len() {
+                                        let pair = pair_list.get(j)
+                                        match pair {
+                                            .List { items: cells } => {
+                                                if cells.len() >= 2u64 {
+                                                    let chs = cc_get_str(cells.get(0u64))
+                                                    let cp = std.text.scalar_at(chs, 0u64)
+                                                    let score = cc_get_f64(cells.get(1u64)).to_f32()
+                                                    pairs.push((cp, score))
+                                                }
+                                            }
+                                            _ => (),
+                                        }
+                                        j += 1u64
+                                    }
+                                }
+                                _ => (),
+                            }
+                            alts.push(pairs)
+                            i += 1u64
+                        }
+                    }
+                    _ => (),
+                },
+                .None => (),
+            }
+            let lm = cc_lm_of(cs)
+            let limit = if cs.get_view("limit") is .Some(_) {
+                cc_field_i64(cs, "limit").to_u64()
+            } else {
+                GAP_CANDIDATE_MAX
+            }
+            let got = generate(alts, limit, lm, context)
+            let expect = match cs.get_view("expect") { .Some(e) => cc_chars(e), .None => [] }
+            assert got == expect
+            match cs.get_view("expect_fallback_first") {
+                .Some(first) => {
+                    let want = cc_get_str(first)
+                    let want_cp = std.text.scalar_at(want, 0u64)
+                    let fb = fallback(limit, lm, context)
+                    assert fb.len() > 0u64
+                    assert fb[0] == want_cp
+                }
+                .None => (),
+            }
+        }
+    }
+}
+
+test "conformance: ruby style modes" {
+    provide { std.sys.SystemFs } {
+        let cases = cc_case_ids("ruby_style")?
+        assert cases.len() >= 1u64
+        for c in cases {
+            let v = c.1
+            let cs = match v.get_view("case") { .Some(x) => x, .None => return }
+            let modes = match cs.get_view("modes") { .Some(x) => x, .None => return }
+            match modes {
+                .List { items } => {
+                    let i: u64 = 0u64
+                    while i < items.len() {
+                        let m = items.get(i)
+                        let mode = cc_field_str(m, "mode")
+                        let style = ruby_style(mode == "body")
+                        let base = cc_field_str(m, "base")
+                        if base == "white" {
+                            assert style.base == [1.0, 1.0, 1.0]
+                        } else {
+                            assert style.base == [0.0, 1.0, 1.0]
+                        }
+                        assert style.bold == cc_field_bool(m, "bold")
+                        i += 1u64
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+}
+
+test "conformance: character LM counts and ranking" {
+    provide { std.sys.SystemFs } {
+        let cases = cc_case_ids("char_lm")?
+        assert cases.len() >= 1u64
+        for c in cases {
+            let v = c.1
+            let cs = match v.get_view("case") { .Some(x) => x, .None => return }
+            let mass = cc_field_i64(cs, "mass").to_u32()
+            let entries = match cs.get_view("entries") { .Some(x) => x, .None => return }
+            let Some(lm) = CharLm.from_bytes(cc_pack_lm(mass, entries)) else {
+                assert false
+                return
+            }
+            match cs.get_view("counts") {
+                .Some(counts) => match counts {
+                    .List { items } => {
+                        let i: u64 = 0u64
+                        while i < items.len() {
+                            let q = items.get(i)
+                            let ngram = match q.get_view("ngram") { .Some(x) => cc_chars(x), .None => [] }
+                            let count = lm.count(ngram)
+                            let want = cc_field_i64(q, "expect").to_u32()
+                            assert count == want
+                            i += 1u64
+                        }
+                    }
+                    _ => (),
+                },
+                .None => (),
+            }
+            match cs.get_view("ranks") {
+                .Some(ranks) => match ranks {
+                    .List { items } => {
+                        let i: u64 = 0u64
+                        while i < items.len() {
+                            let q = items.get(i)
+                            let ctx = match q.get_view("context") { .Some(x) => cc_chars(x), .None => [] }
+                            let pool = match q.get_view("pool") { .Some(x) => cc_chars(x), .None => [] }
+                            let want = match q.get_view("expect") { .Some(x) => cc_chars(x), .None => [] }
+                            let got = lm.rank(ctx, pool)
+                            assert got == want
+                            i += 1u64
+                        }
+                    }
+                    _ => (),
+                },
+                .None => (),
+            }
+        }
+    }
+}

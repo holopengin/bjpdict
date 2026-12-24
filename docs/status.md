@@ -117,7 +117,12 @@ fixture tests using `std.sys.SystemFs`):
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
 - `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
   normalization, asset/family names, path face detection and JSON strings.
-- Tests now 193 workspace tests (core 122, data 68, other package skeletons 3).
+- `packages/core/conformance_core_tests.blood` runs the committed
+  `tests/conformance/cases` geometry, normalize, deinflection, furigana, gap,
+  ruby_style and char_lm fixtures against the Blood ports.
+- `packages/data/conformance_data_tests.blood` runs the three dictionary
+  conformance cases (Jitendex fixture, NBSP tag names, redirect metadata pair).
+- Tests now 201 workspace tests (core 129, data 69, other package skeletons 3).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 

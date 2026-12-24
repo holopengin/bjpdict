@@ -1,0 +1,206 @@
+/// Dictionary conformance cases from `tests/conformance/cases/dictionary-*.json`.
+namespace jp.data
+
+priv fn cd_get_str(v: std.json.Value) -> str {
+    v.as_str() ?? ""
+}
+
+priv fn cd_field_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => cd_get_str(x),
+        .None => "",
+    }
+}
+
+priv fn cd_is_kind(v: std.json.Value, kind: str) -> bool {
+    match v.get_view("kind") {
+        .Some(k) => cd_get_str(k) == kind,
+        .None => false,
+    }
+}
+
+priv fn cd_fixture_defs(term: str, reading: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Fs.read_text("tests/data/jitendex/entries.json")?
+    let root: std.json.Value = std.json.Value.parse(text)?
+    match root.get_view("entries") {
+        .Some(entries) => match entries {
+            .List { items } => {
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let e = items.get(i)
+                    if cd_field_str(e, "term") == term && cd_field_str(e, "reading") == reading {
+                        match e.get_view("definitions") {
+                            .Some(defs) => return std.json.encode(defs),
+                            .None => (),
+                        }
+                    }
+                    i += 1u64
+                }
+            }
+            _ => (),
+        },
+        .None => (),
+    }
+    "null"
+}
+
+priv fn cd_children(node: jp.core.DefinitionNode) -> Vec<jp.core.DefinitionNode> {
+    let out: Vec<jp.core.DefinitionNode> = []
+    match node {
+        .Group { nodes, .. } => {
+            for n in nodes { out.push(n.clone()) }
+        }
+        .ListBlock { items, .. } => {
+            for item in items {
+                for n in item { out.push(n.clone()) }
+            }
+        }
+        .Example(ex) => {
+            for n in ex.content { out.push(n.clone()) }
+            for part in ex.parts {
+                for n in part { out.push(n.clone()) }
+            }
+        }
+        .Table { rows } => {
+            for row in rows {
+                for cell in row {
+                    for n in cell { out.push(n.clone()) }
+                }
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+priv fn cd_flatten(nodes: [jp.core.DefinitionNode]) -> Vec<jp.core.DefinitionNode> {
+    let out: Vec<jp.core.DefinitionNode> = []
+    for n in nodes { out.push(n.clone()) }
+    let i: u64 = 0u64
+    while i < out.len() {
+        let kids = cd_children(out[i].clone())
+        for kid in move kids { out.push(kid) }
+        i += 1u64
+    }
+    out
+}
+
+priv fn cd_str_list(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                out.push(cd_get_str(items.get(i)))
+                i += 1u64
+            }
+        }
+        _ => (),
+    }
+    out
+}
+
+test "conformance: dictionary formatting cases" {
+    provide { std.sys.SystemFs } {
+        let entries = std.sys.Fs.list("tests/conformance/cases")?
+        let cases: Vec<(str, std.json.Value)> = []
+        for entry in entries {
+            if !entry.name.ends_with(".json") { continue }
+            let text = std.sys.Fs.read_text("tests/conformance/cases/${entry.name}")?
+            let v: std.json.Value = std.json.Value.parse(text)?
+            if cd_is_kind(v, "dictionary") {
+                let id = cd_field_str(v, "id")
+                assert "${id}.json" == entry.name
+                cases.push((id, v.clone()))
+            }
+        }
+        assert cases.len() == 3u64
+
+        for pair in cases {
+            let id = pair.0
+            let v = pair.1
+            let cs = match v.get_view("case") { .Some(x) => x, .None => return }
+            let term = cd_field_str(cs, "term")
+            let reading = cd_field_str(cs, "reading")
+            let rules = cd_field_str(cs, "rules")
+            let defs_json = match cs.get_view("definitions") {
+                .Some(inline) => std.json.encode(inline),
+                .None => cd_fixture_defs(term, reading)?,
+            }
+            let entry = jp.core.DictionaryEntry.new(
+                term.clone(), reading.clone(), defs_json, rules.clone(), 0i32, 1i64,
+            )
+            entry.id = 1i64
+            let matches: [jp.core.TermMatch; 1] = [jp.core.TermMatch {
+                term: term.clone(),
+                entries: [entry],
+                chain: .None,
+            }]
+            let names: std.Map<i64, str> = std.Map.new<i64, str>()
+            names.insert(1i64, "Jitendex")
+            let out = jp.core.format_dictionary_results(matches, names)
+            assert out.len() == 1u64
+            let exp = match cs.get_view("expect") { .Some(x) => x, .None => return }
+            let groups = out[0].reading_groups
+            let readings: Vec<str> = []
+            for g in groups { readings.push(g.reading.clone()) }
+            let want_readings = cd_str_list(match exp.get_view("readings") { .Some(x) => x, .None => return })
+            assert readings == want_readings
+            let headwords: Vec<str> = []
+            for g in groups {
+                for h in g.headwords { headwords.push(h.kanji.clone()) }
+            }
+            let want_hw = cd_str_list(match exp.get_view("headwords") { .Some(x) => x, .None => return })
+            assert headwords == want_hw
+            let total_groups: u64 = 0u64
+            for g in groups { total_groups += g.sense_groups.len() }
+            let min_groups = match exp.get_view("min_sense_groups") {
+                .Some(x) => x.as_i64() ?? 0i64,
+                .None => 0i64,
+            }
+            assert total_groups.to_i64() >= min_groups
+
+            let texts: Vec<str> = []
+            let got_tags: Vec<str> = []
+            for g in groups {
+                for sg in g.sense_groups {
+                    for tag in sg.tags { got_tags.push(tag.clone()) }
+                    for sense in sg.senses {
+                        for n in move cd_flatten(sense.nodes.view_of()) {
+                            match n {
+                                .Text(t) => texts.push(t),
+                                _ => (),
+                            }
+                        }
+                    }
+                }
+            }
+            let blob = std.text.join(texts, "\n")
+            for key in ["example_ja", "example_en"] {
+                match exp.get_view(key) {
+                    .Some(x) => {
+                        let want = cd_get_str(x)
+                        assert blob.contains(want)
+                    }
+                    .None => (),
+                }
+            }
+            match exp.get_view("tags") {
+                .Some(tags) => {
+                    let want_tags = cd_str_list(tags)
+                    assert got_tags == want_tags
+                }
+                .None => (),
+            }
+            match exp.get_view("forbid_text") {
+                .Some(f) => {
+                    for needle in cd_str_list(f) {
+                        assert !blob.contains(needle)
+                    }
+                }
+                .None => (),
+            }
+            let _ = id
+        }
+    }
+}
