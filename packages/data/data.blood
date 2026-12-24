@@ -1,0 +1,10 @@
+namespace jp.data
+
+/// Placeholder seam; Stage 1 adds the bsqlite schema, import and lookup port.
+pub fn ready() -> bool {
+    jp.core.app_name() == "bjpdict"
+}
+
+test "data skeleton" {
+    assert ready()
+}

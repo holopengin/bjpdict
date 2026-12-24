@@ -1,0 +1,18 @@
+/// Linux desktop entry package (Stage 7 completes the native/KWin host).
+Package {
+    name: "jp.desktop"
+    version: "0.1.0"
+    entry: "jp.desktop.main"
+    caps: []
+    deps: [
+        Dep { name: "jp.app" },
+        Dep { name: "jp.ui" },
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}

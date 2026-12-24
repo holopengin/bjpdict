@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-check-test:
+    name: Linux check, tests, assets and licences
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Set up Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
+
+      - name: Check and test Blood workspace
+        run: |
+          blood check
+          blood test
+
+      - name: Verify asset provenance and checksums
+        run: python3 tools/verify_assets.py
+
+      - name: Verify licence index
+        run: python3 tools/gen_license_index.py --check
+
+      - name: Build desktop hello-world
+        run: blood build jp.desktop.main -o bjpdict-desktop
+
+  android-spike:
+    name: Android arm64 cdylib spike
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;36.0.0 ndk;28.2.13676358 cmake;3.22.1'
+
+      - name: Set up Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
+
+      - name: Build Android arm64 cdylib
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: |
+          blood build jp.android.main --emit cdylib --target android-arm64 -o libbjpdict.so
+          test -f libbjpdict.so
+          nm -D --defined-only libbjpdict.so | grep -q ' bjpdict_probe$'
+
+      - name: Verify 16 KB LOAD alignment
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          out = subprocess.check_output(["readelf", "-lW", "libbjpdict.so"], text=True)
+          aligns = []
+          for line in out.splitlines():
+              parts = line.split()
+              if len(parts) >= 7 and parts[0] == "LOAD":
+                  aligns.append(int(parts[-1], 16))
+          assert aligns and min(aligns) >= 0x4000, aligns
+          print("LOAD alignments:", [hex(a) for a in aligns])
+          PY

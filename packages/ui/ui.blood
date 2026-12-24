@@ -1,0 +1,42 @@
+namespace jp.ui
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Add
+    Reset
+}
+
+@derive(Copy)
+pub struct State {
+    count: u64 = 0
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.text("count", "${jp.core.app_name()}: ${s.count}", ui.StyleId.none())
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            v.button("add", "Add one", .Add)
+            v.button("reset", "Reset", .Reset)
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Add => s.count += 1
+        .Reset => s.count = 0
+    }
+    move cmds
+}
+
+test "clicking add counts up" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 320.0, 160.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let add = ui.key("root").child("buttons").child("add")
+    w.input_with(mut s, .Activate { id: add }, draw, on)
+    assert s.count == 1
+}

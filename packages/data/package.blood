@@ -1,0 +1,9 @@
+/// Dictionary storage, catalog, Yomitan import, bookmarks and settings.
+Package {
+    name: "jp.data"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "jp.core" }
+    ]
+}

@@ -1,0 +1,10 @@
+namespace jp.core
+
+/// Workspace identity shared by hosts and tests while the core port is in progress.
+pub fn app_name() -> str {
+    "bjpdict"
+}
+
+test "app name" {
+    assert app_name() == "bjpdict"
+}

@@ -1,0 +1,12 @@
+/// Shared application controllers, commands and platform-neutral event handling.
+Package {
+    name: "jp.app"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "jp.core" },
+        Dep { name: "jp.ocr" },
+        Dep { name: "jp.data" },
+        Dep { name: "jp.ui" },
+    ]
+}

@@ -1,0 +1,4 @@
+# Native third-party components (C/C++ libraries, runtimes, codecs) for bjpdict.
+# Same six-column schema as components.tsv; generated into assets/licenses/INDEX.txt.
+ncnn	BSD-3-Clause	holopengin-ncnn@44d6b005	licenses/texts/bsd-3-clause-ncnn.txt	licenses/notices/ncnn.txt	LICENSE.txt at the pinned fork commit (raw.githubusercontent.com)
+LLVM OpenMP runtime (libomp.so)	Apache-2.0 WITH LLVM-exception	NDK-28.2.13676358	licenses/texts/apache-2.0-with-llvm-exception.txt	licenses/notices/llvm-openmp.txt	LLVM LICENSE.TXT upstream; libomp.so packaged from the pinned NDK clang runtime

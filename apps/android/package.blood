@@ -1,0 +1,13 @@
+/// Android entry package (Stage 6 adds ui.android BloodView and host glue).
+Package {
+    name: "jp.android"
+    version: "0.1.0"
+    entry: "jp.android.main"
+    caps: []
+    deps: [
+        Dep { name: "jp.app" },
+    ]
+    ffi: Ffi {
+        symbols: ["bjpdict_probe"]
+    }
+}

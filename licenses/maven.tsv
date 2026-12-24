@@ -1,0 +1,2 @@
+# Maven/Gradle runtime dependency -> licence notice rows for the Android shell.
+# Same six-column schema as components.tsv; populated when the Gradle host is added.

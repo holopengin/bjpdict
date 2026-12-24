@@ -1,0 +1,6 @@
+/// bjpdict: unified Blood workspace for the Android and Linux desktop apps.
+/// Pinned to the Blood 0.0.22 release tag; see docs/adr/0001-decisions.md.
+Workspace {
+    members: ["packages/*", "apps/*"]
+    toolchain: "0.0.22"
+}

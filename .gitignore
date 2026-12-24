@@ -1,0 +1,10 @@
+# Blood build output / caches
+.blood/
+*.o
+*.a.out
+dist/
+AppDir/
+# Vendored ncnn build (produced by tools/build_ncnn.sh)
+third_party/
+# local work state
+.scratch/

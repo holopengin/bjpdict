@@ -1,0 +1,8 @@
+namespace jp.desktop
+
+pub fn main() -> u8 {
+    let state = jp.ui.State {}
+    provide { ui.WindowHost } {
+        ui.run("bjpdict", 360.0, 180.0, state, jp.ui.draw, jp.ui.on)
+    }
+}

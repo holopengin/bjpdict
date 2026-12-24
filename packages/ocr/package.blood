@@ -1,0 +1,9 @@
+/// OCR/kana orchestration in Blood over the C++ PP-OCRv6 and kana-size kernels.
+Package {
+    name: "jp.ocr"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "jp.core" }
+    ]
+}

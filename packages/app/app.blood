@@ -1,0 +1,10 @@
+namespace jp.app
+
+/// Stage 5 replaces this with the shared screen/controller graph.
+pub fn boot_label() -> str {
+    "bjpdict"
+}
+
+test "app skeleton" {
+    assert boot_label() == jp.core.app_name()
+}
