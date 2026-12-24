@@ -1,0 +1,1171 @@
+/// CTC-Anchored Placement (CAP) ported from `jpdict-core/src/char_placement.rs`
+/// (shipped default Options only).
+namespace jp.ocr
+
+pub const BLANK: u32 = 0x3000u32
+pub const PUNCT_CLOSING: str = "、。，．,.)）〕》」』】〙〗〟’”］"
+pub const PUNCT_OPENING: str = "(（〔《「『【〘〖〝‘“［"
+pub const PUNCT_MISC: str = "：；！？…‥︙︰・ー～「」『』（）[]{}〈〉《》【】"
+pub const SMALL_KANA: str = "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ"
+pub const OPTICAL_MARKS: str = "゛゜ゝゞヽヾ々〆〇"
+
+const OPT_INK_MAX_PULL_EM: f64 = 0.45
+const OPT_WINDOW_EM: f64 = 0.6
+const OPT_WINDOW_STRIDE: f64 = 0.4
+const OPT_ANCHOR_TOL_EM: f64 = 0.4
+const OPT_ANCHOR_TOL_STRIDE: f64 = 1.2
+const OPT_BIMODAL_VALLEY_EM: f64 = 0.20
+const OPT_BIMODAL_MIN_FRAC: f64 = 0.12
+const OPT_PUNCT_FALLBACK_WINDOW_EM: f64 = 0.5
+const OPT_PUNCT_FALLBACK_MAX_EM: f64 = 0.6
+const OPT_HUBER_EM: f64 = 0.35
+const OPT_PROFILE_SMOOTH: i64 = 2i64
+const OPT_MIN_MASS_FRAC: f64 = 0.12
+const OPT_MAX_SPREAD_EM: f64 = 0.80
+const OPT_CONF_FLOOR: f64 = 1.0
+const OPT_REFINE_PASSES: i64 = 1i64
+const OPT_TRANSLATE_MAX_EM: f64 = 0.04
+const OPT_TRANSLATE_PASSES: i64 = 2i64
+const OPT_EXTENT_PAD_PX: f64 = 1.0
+const OPT_EXTENT_FLOOR: f64 = 0.5
+const OPT_EXTENT_WINDOW_EM: f64 = 0.15
+const OPT_EXTENT_GROW_FRAC: f64 = 0.3
+const OPT_SPLIT_FLOOR_FRAC: f64 = 1.0
+const OPT_MIN_HALF_PX: f64 = 2.0
+
+@derive(Copy, Eq)
+enum Optical {
+    Center
+    Small
+    Punct
+}
+
+priv fn cp_has_scalar(s: str, ch: u32) -> bool {
+    for c: u32 in s.chars() {
+        if c == ch { return true }
+    }
+    false
+}
+
+priv fn optical_class(ch: u32) -> Optical {
+    if cp_has_scalar(SMALL_KANA, ch) { return .Small }
+    if cp_has_scalar(PUNCT_CLOSING, ch) || cp_has_scalar(PUNCT_OPENING, ch)
+        || cp_has_scalar(PUNCT_MISC, ch) || cp_has_scalar(OPTICAL_MARKS, ch)
+        || std.text.is_whitespace(std.text.Char(ch)) {
+        return .Punct
+    }
+    .Center
+}
+
+priv fn advance_units(ch: u32) -> f64 {
+    if jp.core.is_half_width(ch) { 0.5 } else { 1.0 }
+}
+
+priv fn clampv(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn round_half_even(v: f64) -> f64 {
+    let floor = std.f64.floor(v)
+    let diff = v - floor
+    if diff > 0.5 {
+        floor + 1.0
+    } else if diff < 0.5 || floor.to_i64() % 2i64 == 0i64 {
+        floor
+    } else {
+        floor + 1.0
+    }
+}
+
+priv fn clamp_round(v: f64, lo: u64, hi: u64) -> u64 {
+    let r = round_half_even(v)
+    if r < lo.to_f64() { lo } else if r > hi.to_f64() { hi } else { r.to_u64() }
+}
+
+priv fn searchsorted_left(a: [f64], v: f64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = a.len
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        if a[mid] < v { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn cp_sort_f64(xs: [f64]) -> Vec<f64> {
+    let v: Vec<f64> = []
+    for x in xs { v.push(x) }
+    let n = v.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key = v[i]
+        let j = i
+        while j > 0u64 {
+            let prev = v[j - 1u64]
+            let less = prev > key || (prev.is_nan() && !key.is_nan())
+            if less {
+                v[j] = prev
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        v[j] = key
+        i += 1u64
+    }
+    v
+}
+
+priv fn median(xs: [f64]) -> f64 {
+    if xs.len == 0u64 { return 0.0 }
+    let sorted: Vec<f64> = []
+    for v in xs { sorted.push(v) }
+    let s = cp_sort_f64(sorted.view_of())
+    let n = s.len()
+    if n % 2u64 == 1u64 { s[n / 2u64] } else { 0.5 * (s[n / 2u64 - 1u64] + s[n / 2u64]) }
+}
+
+priv fn weighted_median(xs: [f64], ws: [f64]) -> f64 {
+    if xs.len == 0u64 { return 0.0 }
+    let order: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < xs.len { order.push(i); i += 1u64 }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        if xs[a] < xs[b] { .Less } else if xs[a] > xs[b] { .Greater } else { .Equal }
+    })
+    let xs_s: Vec<f64> = []
+    let ws_s: Vec<f64> = []
+    for idx in order { xs_s.push(xs[idx]); ws_s.push(ws[idx]) }
+    let cums: Vec<f64> = []
+    let acc: f64 = 0.0
+    for w in ws_s { acc += w; cums.push(acc) }
+    if acc <= 0.0 { return median(xs) }
+    let pos = searchsorted_left(cums.view_of(), acc / 2.0)
+    let idx = if pos < xs_s.len() { pos } else { xs_s.len() - 1u64 }
+    xs_s[idx]
+}
+
+pub fn luminance_from_rgb_samples(rgb: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = rgb.len / 3u64
+    let i: u64 = 0u64
+    while i < n {
+        let r = rgb[i * 3u64].to_f32()
+        let g = rgb[i * 3u64 + 1u64].to_f32()
+        let b = rgb[i * 3u64 + 2u64].to_f32()
+        out.push((r + g + b) / 3.0)
+        i += 1u64
+    }
+    out
+}
+
+pub fn luminance_from_rgb(pixels: [u8], w: u32, h: u32) -> Vec<f32> {
+    let n = w.to_u64() * h.to_u64()
+    let all = luminance_from_rgb_samples(pixels)
+    let out: Vec<f32> = []
+    let i: u64 = 0u64
+    while i < n {
+        if i < all.len() { out.push(all[i]) } else { out.push(0.0) }
+        i += 1u64
+    }
+    out
+}
+
+pub fn ink_border_lum(lum: [f32], w: u64, h: u64) -> Vec<f32> {
+    let border: Vec<f32> = []
+    if h > 0u64 && w > 0u64 {
+        let j: u64 = 0u64
+        while j < w {
+            border.push(lum[j])
+            border.push(lum[(h - 1u64) * w + j])
+            j += 7u64
+        }
+        let i: u64 = 0u64
+        while i < h {
+            border.push(lum[i * w])
+            border.push(lum[i * w + w - 1u64])
+            i += 7u64
+        }
+    }
+    border
+}
+
+pub fn ink_polarity(border_lum: [f32]) -> bool {
+    let sorted: Vec<f64> = []
+    for v in border_lum { sorted.push(v.to_f64()) }
+    let s = cp_sort_f64(sorted.view_of())
+    median(s.view_of()) > 128.0
+}
+
+priv fn ink_mask(lum: [f32], w: u64, h: u64) -> (Vec<bool>, bool) {
+    let border = ink_border_lum(lum, w, h)
+    let bg_light = ink_polarity(border.view_of())
+    let mask: Vec<bool> = []
+    for v in lum {
+        if bg_light { mask.push(v < 110.0) } else { mask.push(v > 145.0) }
+    }
+    (mask, bg_light)
+}
+
+priv fn dominant_cross_band_from_counts(cross: [f64], min_frac: f64) -> (f64, f64) {
+    let n = cross.len
+    if n == 0u64 { return (0.0, 1.0) }
+    let max: f64 = 0.0
+    for v in cross { if v > max { max = v } }
+    if max <= 0.0 { return (0.0, 1.0) }
+    let thr = std.f64.max(0.15 * max, 1.0)
+    let runs: Vec<(u64, u64)> = []
+    let start: i64 = -1i64
+    let i: u64 = 0u64
+    while i < n {
+        let v = cross[i]
+        if v >= thr && start < 0i64 {
+            start = i.to_i64()
+        } else if v < thr && start >= 0i64 {
+            runs.push((start.to_u64(), i - 1u64))
+            start = -1i64
+        }
+        i += 1u64
+    }
+    if start >= 0i64 { runs.push((start.to_u64(), n - 1u64)) }
+    if runs.len() == 0u64 { return (0.0, 1.0) }
+    let total: f64 = cp_sum_f64(cross)
+    let cum: Vec<f64> = []
+    let acc: f64 = 0.0
+    for v in cross { acc += v; cum.push(acc) }
+    let median_pos = searchsorted_left(cum.view_of(), total / 2.0)
+    let ci: u64 = 0u64
+    let found_ci = false
+    let r: u64 = 0u64
+    while r < runs.len() {
+        if runs[r].0 <= median_pos && median_pos <= runs[r].1 {
+            ci = r
+            found_ci = true
+            break
+        }
+        r += 1u64
+    }
+    if !found_ci { ci = 0u64 }
+    let lo_i: u64 = ci
+    let hi_i: u64 = ci
+    let need = min_frac * n.to_f64()
+    while (runs[hi_i].1 - runs[lo_i].0 + 1u64).to_f64() < need {
+        let has_left = lo_i > 0u64
+        let has_right = hi_i + 1u64 < runs.len()
+        if !has_left && !has_right { break }
+        let gap_l: f64 = if has_left {
+            (runs[lo_i].0.to_i64() - runs[lo_i - 1u64].1.to_i64()).to_f64()
+        } else {
+            1e9
+        }
+        let gap_r: f64 = if has_right {
+            (runs[hi_i + 1u64].0.to_i64() - runs[hi_i].1.to_i64()).to_f64()
+        } else {
+            1e9
+        }
+        if gap_l <= gap_r && has_left {
+            lo_i -= 1u64
+        } else if has_right {
+            hi_i += 1u64
+        } else {
+            break
+        }
+    }
+    let lo = runs[lo_i].0
+    let hi = runs[hi_i].1
+    (std.f64.max(lo.to_f64() / n.to_f64(), 0.0), std.f64.min((hi + 1u64).to_f64() / n.to_f64(), 1.0))
+}
+
+priv fn cp_sum_f64(values: [f64]) -> f64 {
+    let total: f64 = 0.0
+    for v in values { total += v }
+    total
+}
+
+priv fn dominant_cross_band(
+    mask: [bool],
+    w: u64,
+    h: u64,
+    vertical: bool,
+    min_frac: f64,
+) -> (f64, f64) {
+    if vertical {
+        let c: Vec<f64> = []
+        let x: u64 = 0u64
+        while x < w {
+            let m: f64 = 0.0
+            let y: u64 = 0u64
+            while y < h {
+                if mask[y * w + x] { m += 1.0 }
+                y += 1u64
+            }
+            c.push(m)
+            x += 1u64
+        }
+        return dominant_cross_band_from_counts(c.view_of(), min_frac)
+    }
+    let c: Vec<f64> = []
+    let y: u64 = 0u64
+    while y < h {
+        let m: f64 = 0.0
+        let x: u64 = 0u64
+        while x < w {
+            if mask[y * w + x] { m += 1.0 }
+            x += 1u64
+        }
+        c.push(m)
+        y += 1u64
+    }
+    dominant_cross_band_from_counts(c.view_of(), min_frac)
+}
+
+pub fn cross_band(cross: [f64], min_frac: f64) -> (u64, u64) {
+    let n = cross.len
+    if n == 0u64 { return (0u64, 0u64) }
+    let (lo_f, hi_f) = dominant_cross_band_from_counts(cross, min_frac)
+    let lo = (n.to_f64() * lo_f).to_u64()
+    let hi = (n.to_f64() * hi_f).to_u64()
+    (lo, if hi > lo + 1u64 { hi } else { lo + 1u64 })
+}
+
+priv fn smooth_profile(prof: Vec<f32>, smooth: i64) -> Vec<f32> {
+    if smooth <= 0i64 { return prof.clone() }
+    let len = prof.len()
+    let m = (2i64 * smooth + 1i64).to_u64()
+    let half = smooth.to_u64()
+    let k = 1.0f32 / m.to_f32()
+    let out: Vec<f32> = []
+    let i: u64 = 0u64
+    while i < len {
+        let acc: f32 = 0.0
+        let j: u64 = 0u64
+        while j < m {
+            let src = i.to_i64() + j.to_i64() - half.to_i64()
+            if src >= 0i64 && src.to_u64() < len {
+                acc += prof[src.to_u64()] * k
+            }
+            j += 1u64
+        }
+        out.push(acc)
+        i += 1u64
+    }
+    out
+}
+
+priv fn ink_profile(
+    mask: [bool],
+    w: u64,
+    h: u64,
+    vertical: bool,
+    band: (f64, f64),
+    smooth: i64,
+) -> Vec<f32> {
+    let lo_f = band.0
+    let hi_f = band.1
+    let lim = if vertical { w } else { h }
+    let a = (lim.to_f64() * lo_f).to_u64()
+    let b = (lim.to_f64() * hi_f).to_u64()
+    if b <= a { b = a + 1u64 }
+    let len = if vertical { h } else { w }
+    let prof: Vec<f32> = []
+    let z: u64 = 0u64
+    while z < len { prof.push(0.0); z += 1u64 }
+    if a >= lim { return prof }
+    if b > lim { b = lim }
+    if vertical {
+        let y: u64 = 0u64
+        while y < h {
+            let m: f32 = 0.0
+            let x = a
+            while x < b {
+                if mask[y * w + x] { m += 1.0 }
+                x += 1u64
+            }
+            prof[y] = m
+            y += 1u64
+        }
+    } else {
+        let x: u64 = 0u64
+        while x < w {
+            let m: f32 = 0.0
+            let y = a
+            while y < b {
+                if mask[y * w + x] { m += 1.0 }
+                y += 1u64
+            }
+            prof[x] = m
+            x += 1u64
+        }
+    }
+    smooth_profile(prof, smooth)
+}
+
+priv fn cp_sum_f32_as_f64(values: [f32]) -> f64 {
+    let total: f64 = 0.0
+    for v in values { total += v.to_f64() }
+    total
+}
+
+priv fn mid_quartile(prof: [f32], lo: f64, hi: f64) -> (f64, f64, f64) {
+    let n = prof.len
+    let a = clampv(lo, 0.0, n.to_f64()).to_i64()
+    if a < 0i64 { return (0.0, 0.5 * (lo + hi), 0.0) }
+    let a_u = a.to_u64()
+    let b_raw = clampv(hi, 0.0, n.to_f64())
+    // floor/ceil via raw f64: a floor, b ceil
+    let a_f = std.f64.floor(clampv(lo, 0.0, n.to_f64()))
+    let b_f = std.f64.ceil(b_raw)
+    let a_u2 = a_f.to_u64()
+    let b_u = b_f.to_u64()
+    if b_u <= a_u2 { return (0.0, 0.5 * (lo + hi), 0.0) }
+    let seg = prof[a_u2..b_u]
+    let mass = cp_sum_f32_as_f64(seg)
+    if mass <= 0.0 { return (0.0, 0.5 * (lo + hi), 0.0) }
+    let cum: Vec<f64> = []
+    let acc: f64 = 0.0
+    for v in seg { acc += v.to_f64(); cum.push(acc) }
+    let q1 = searchsorted_left(cum.view_of(), mass * 0.25) + a_u2
+    let q3 = searchsorted_left(cum.view_of(), mass * 0.75) + a_u2
+    (mass, 0.5 * (q1.to_f64() + q3.to_f64()), (q3 - q1).to_f64())
+}
+
+priv fn ink_run(
+    prof: [f32],
+    centre: f64,
+    lo_lim: f64,
+    hi_lim: f64,
+) -> (f64, f64) {
+    let n = prof.len
+    let a_f = std.f64.floor(clampv(lo_lim, 0.0, n.to_f64()))
+    let b_f = std.f64.ceil(clampv(hi_lim, 0.0, n.to_f64()))
+    let a = a_f.to_u64()
+    let b = b_f.to_u64()
+    if b <= a { return (centre, centre) }
+    let seg = prof[a..b]
+    let mass = cp_sum_f32_as_f64(seg)
+    if mass <= 0.0 { return (centre, centre) }
+    let cum: Vec<f64> = []
+    let acc: f64 = 0.0
+    for v in seg { acc += v.to_f64(); cum.push(acc) }
+    let lo = (searchsorted_left(cum.view_of(), mass * 0.05) + a).to_f64()
+    let hi = (searchsorted_left(cum.view_of(), mass * 0.95) + a).to_f64()
+    let lo2 = if hi < lo { hi } else { lo }
+    (lo2, hi)
+}
+
+priv fn emptiest_point(prof: [f32], lo: f64, hi: f64, floor: f64) -> f64 {
+    let n = prof.len
+    let a = std.f64.ceil(clampv(lo, 0.0, n.to_f64())).to_u64()
+    let b = std.f64.floor(clampv(hi, 0.0, n.to_f64())).to_u64() + 1u64
+    if b <= a { return 0.5 * (lo + hi) }
+    let end = if b < n { b } else { n }
+    if end <= a { return 0.5 * (lo + hi) }
+    let seg = prof[a..end]
+    let maxv: f32 = 0.0
+    for v in seg { if v > maxv { maxv = v } }
+    let thr = std.f64.max(floor, 0.10 * maxv.to_f64())
+    let best_len: u64 = 0u64
+    let best_end: u64 = 0u64
+    let cur: u64 = 0u64
+    let k: u64 = 0u64
+    while k < seg.len {
+        if seg[k].to_f64() <= thr {
+            cur += 1u64
+            if cur > best_len {
+                best_len = cur
+                best_end = k
+            }
+        } else {
+            cur = 0u64
+        }
+        k += 1u64
+    }
+    if best_len >= 1u64 {
+        return a.to_f64() + best_end.to_f64() - (best_len - 1u64).to_f64() / 2.0
+    }
+    let size = seg.len.to_f64()
+    let best_i: u64 = 0u64
+    let best_cost: f64 = std.f64.INFINITY
+    let kk: u64 = 0u64
+    while kk < seg.len {
+        let cost = seg[kk].to_f64() + 1e-3 * std.f64.abs(kk.to_f64() - size / 2.0)
+        if cost < best_cost {
+            best_cost = cost
+            best_i = kk
+        }
+        kk += 1u64
+    }
+    a.to_f64() + best_i.to_f64()
+}
+
+priv fn window_is_bimodal(prof: [f32], lo: f64, hi: f64, em: f64) -> bool {
+    let n = prof.len
+    let a = std.f64.ceil(clampv(lo, 0.0, n.to_f64())).to_u64()
+    let b = std.f64.floor(clampv(hi, 0.0, n.to_f64())).to_u64() + 1u64
+    if b <= a { return false }
+    let end = if b < n { b } else { n }
+    if end <= a { return false }
+    let seg = prof[a..end]
+    let total = cp_sum_f32_as_f64(seg)
+    if total <= 0.0 { return false }
+    let maxv: f32 = 0.0
+    for v in seg { if v > maxv { maxv = v } }
+    let thr = std.f64.max(OPT_EXTENT_FLOOR, 0.15 * maxv.to_f64())
+    let valley_len = (OPT_BIMODAL_VALLEY_EM * em).to_u64()
+    if valley_len < 2u64 { valley_len = 2u64 }
+    let run: u64 = 0u64
+    let best: u64 = 0u64
+    let start: u64 = 0u64
+    let best_start: u64 = 0u64
+    let k: u64 = 0u64
+    while k < seg.len {
+        if seg[k].to_f64() <= thr {
+            if run == 0u64 { start = k }
+            run += 1u64
+            if run > best {
+                best = run
+                best_start = start
+            }
+        } else {
+            run = 0u64
+        }
+        k += 1u64
+    }
+    if best < valley_len { return false }
+    let left_seg = seg[0u64..best_start]
+    let right_seg = seg[best_start + best..seg.len]
+    let left = cp_sum_f32_as_f64(left_seg)
+    let right = cp_sum_f32_as_f64(right_seg)
+    std.f64.min(left, right) / total >= OPT_BIMODAL_MIN_FRAC
+}
+
+priv struct CtcChar {
+    run_start: i64
+    run_end: i64
+    conf: f64
+    margin: f64
+}
+
+priv fn runs_from_steps(text: [u32], steps: [Vec<(u32, f64)>]) -> Vec<CtcChar> {
+    let runs: Vec<(i64, i64)> = []
+    let prev: Option<u32> = .None
+    let t: u64 = 0u64
+    for alts in steps {
+        if alts.len() > 0u64 {
+            let top = alts[0u64].0
+            if top == BLANK {
+                prev = .None
+            } else {
+                let same = match prev {
+                    .Some(p) => p == top,
+                    .None => false,
+                }
+                if same {
+                    if runs.len() > 0u64 { runs[runs.len() - 1u64].1 = t.to_i64() }
+                } else {
+                    runs.push((t.to_i64(), t.to_i64()))
+                    prev = .Some(top)
+                }
+            }
+        }
+        t += 1u64
+    }
+    let out: Vec<CtcChar> = []
+    if runs.len() == 0u64 || runs.len() != text.len { return out }
+    for pair in runs {
+        let s = pair.0
+        let e = pair.1
+        let conf: f64 = 0.0
+        let conf_n: f64 = 0.0
+        let margin: f64 = 0.0
+        let margin_n: f64 = 0.0
+        let tt = s
+        while tt <= e {
+            let idx = tt.to_u64()
+            if idx < steps.len {
+                let alts = steps[idx]
+                if alts.len() > 0u64 {
+                    conf += alts[0u64].1
+                    conf_n += 1.0
+                    let second: f64 = if alts.len() > 1u64 { alts[1u64].1 } else { 0.0 }
+                    margin += alts[0u64].1 - second
+                    margin_n += 1.0
+                }
+            }
+            tt += 1i64
+        }
+        out.push(CtcChar {
+            run_start: s,
+            run_end: e,
+            conf: if conf_n > 0.0 { conf / conf_n } else { 0.0 },
+            margin: if margin_n > 0.0 { margin / margin_n } else { 0.0 },
+        })
+    }
+    out
+}
+
+priv fn robust_template_fit(
+    centers: [f64],
+    units: [f64],
+    classes: [Optical],
+    confs: [f64],
+    cross: f64,
+) -> (f64, f64, f64) {
+    let n = centers.len
+    let idx: Vec<u64> = []
+    let z: u64 = 0u64
+    while z < n {
+        if classes[z] == .Center { idx.push(z) }
+        z += 1u64
+    }
+    if idx.len() < 2u64 {
+        idx.clear()
+        let k: u64 = 0u64
+        while k < n { idx.push(k); k += 1u64 }
+    }
+    if idx.len() < 2u64 {
+        let first = if n > 0u64 { centers[0u64] } else { 0.0 }
+        return (cross, first, 0.0)
+    }
+    let pitches: Vec<f64> = []
+    let weights: Vec<f64> = []
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let gap = centers[i + 1u64] - centers[i]
+        let units_pair = 0.5 * (units[i] + units[i + 1u64])
+        if gap > 0.0 && units_pair > 0.0 {
+            pitches.push(gap / units_pair)
+            weights.push(std.f64.max(0.5 * (confs[i] + confs[i + 1u64]) / 8.0, 0.2))
+        }
+        i += 1u64
+    }
+    let pitch = if pitches.len() == 0u64 {
+        0.0
+    } else {
+        weighted_median(pitches.view_of(), weights.view_of())
+    }
+    if pitch <= 0.0 {
+        let span = centers[n - 1u64] - centers[0u64]
+        let total_units = if n > 1u64 {
+            let tu = 0.5 * (units[0u64] + units[n - 1u64])
+            let k: u64 = 1u64
+            while k < n { tu += units[k]; k += 1u64 }
+            tu
+        } else {
+            1.0
+        }
+        pitch = if span > 0.0 { span / total_units } else { cross }
+    }
+    let row_head: Vec<f64> = []
+    let acc: f64 = 0.0
+    let k: u64 = 0u64
+    while k < n {
+        row_head.push(acc + 0.5 * units[k])
+        acc += units[k]
+        k += 1u64
+    }
+    let m_count = idx.len().to_f64()
+    let rows0: Vec<f64> = []
+    let rows1: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for ii in idx {
+        rows0.push(row_head[ii])
+        rows1.push(1.0)
+        ys.push(centers[ii])
+    }
+    let sum0: f64 = 0.0
+    let sum1: f64 = 0.0
+    for v in rows0 { sum0 += v * v }
+    for _v in rows1 { sum1 += 1.0 }
+    let scale0 = std.f64.sqrt(sum0 / m_count)
+    let scale1 = std.f64.sqrt(sum1 / m_count)
+    if scale0 <= 0.0 { scale0 = 1.0 }
+    if scale1 <= 0.0 { scale1 = 1.0 }
+    let a0: Vec<f64> = []
+    let a1: Vec<f64> = []
+    let q: u64 = 0u64
+    while q < rows0.len() {
+        a0.push(rows0[q] / scale0)
+        a1.push(rows1[q] / scale1)
+        q += 1u64
+    }
+    let em = pitch
+    let x0 = ys[0u64]
+    let w: Vec<f64> = []
+    let it: u64 = 0u64
+    while it < 3u64 {
+        w.clear()
+        if it == 0u64 {
+            for ii in idx.clone() { w.push(clampv(confs[ii] / 4.0, 0.15, 1.0)) }
+        } else {
+            let s = OPT_HUBER_EM * pitch
+            let kk: u64 = 0u64
+            while kk < ys.len() {
+                let r = ys[kk] - (a0[kk] * (em * scale0) + a1[kk] * x0)
+                w.push(clampv(s / std.f64.max(std.f64.abs(r), 1e-6), 0.05, 1.0))
+                kk += 1u64
+            }
+        }
+        let ata00: f64 = 0.0
+        let ata01: f64 = 0.0
+        let ata10: f64 = 0.0
+        let ata11: f64 = 0.0
+        let atb0: f64 = 0.0
+        let atb1: f64 = 0.0
+        let kk: u64 = 0u64
+        while kk < a0.len() {
+            let wk = w[kk]
+            let aa0 = a0[kk]
+            let aa1 = a1[kk]
+            atb0 += wk * aa0 * ys[kk]
+            atb1 += wk * aa1 * ys[kk]
+            ata00 += wk * aa0 * aa0
+            ata01 += wk * aa0 * aa1
+            ata10 += wk * aa1 * aa0
+            ata11 += wk * aa1 * aa1
+            kk += 1u64
+        }
+        let det = ata00 * ata11 - ata01 * ata10
+        if !std.f64.is_finite(det) || det == 0.0 {
+            return (pitch, ys[0u64], 0.0)
+        }
+        let sol0 = (ata11 * atb0 - ata01 * atb1) / det
+        let sol1 = (ata00 * atb1 - ata10 * atb0) / det
+        em = sol0 / scale0
+        x0 = sol1
+        if !std.f64.is_finite(em) || em <= 0.0 {
+            return (pitch, ys[0u64], 0.0)
+        }
+        it += 1u64
+    }
+    em = clampv(em, 0.6 * pitch, 1.7 * pitch)
+    em = clampv(em, 0.15 * cross, 3.0 * cross)
+    let ls: f64 = 0.0
+    let distinct: Vec<f64> = []
+    for ii in idx.clone() {
+        let present = false
+        for d in distinct { if d == units[ii] { present = true; break } }
+        if !present { distinct.push(units[ii]) }
+    }
+    if distinct.len() > 1u64 && idx.len() >= 4u64 {
+        let pred: Vec<f64> = []
+        let kk: u64 = 0u64
+        while kk < a0.len() {
+            pred.push(a0[kk] * (em * scale0) + a1[kk] * x0)
+            kk += 1u64
+        }
+        let resid: Vec<f64> = []
+        let k2: u64 = 0u64
+        while k2 < ys.len() { resid.push(ys[k2] - pred[k2]); k2 += 1u64 }
+        let xs: Vec<f64> = []
+        for ii in idx.clone() { xs.push(ii.to_f64()) }
+        let mean_x = cp_sum_f64(xs.view_of()) / xs.len().to_f64()
+        let xc: Vec<f64> = []
+        for x in xs { xc.push(x - mean_x) }
+        let wx2: f64 = 0.0
+        let p1: u64 = 0u64
+        while p1 < w.len() { wx2 += w[p1] * xc[p1] * xc[p1]; p1 += 1u64 }
+        let num: f64 = 0.0
+        let p2: u64 = 0u64
+        while p2 < w.len() { num += w[p2] * resid[p2] * xc[p2]; p2 += 1u64 }
+        let slope = num / std.f64.max(wx2, 1e-9)
+        let ratio = 0.35 * pitch / (0.1 * pitch)
+        let ridge = ratio * ratio
+        slope = slope * wx2 / (wx2 + ridge)
+        if std.f64.abs(slope) > 0.02 * pitch {
+            ls = slope
+        }
+    }
+    (em, x0, ls)
+}
+
+priv fn cp_slacks(centers: [f64], need: [f64], n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        out.push((centers[i + 1u64] - centers[i]) - need[i] - need[i + 1u64])
+        i += 1u64
+    }
+    out
+}
+
+priv fn cp_would_split_cut(
+    centers: [f64],
+    desired: [f64],
+    ink_half: [f64],
+    i: u64,
+    n: u64,
+) -> bool {
+    let j: u64 = i
+    while j <= i + 1u64 {
+        if j < n {
+            let h = if j > 0u64 {
+                std.f64.min(desired[j], 0.49 * (centers[j] - centers[j - 1u64]))
+            } else {
+                desired[j]
+            }
+            if j + 1u64 < n {
+                h = std.f64.min(h, 0.49 * (centers[j + 1u64] - centers[j]))
+            }
+            if ink_half[j] > h { return true }
+        }
+        j += 1u64
+    }
+    false
+}
+
+priv fn translate_apart(
+    centers_in: [f64],
+    need: [f64],
+    ink_half: [f64],
+    desired: [f64],
+    em: f64,
+) -> Vec<f64> {
+    let n = centers_in.len
+    let centers: Vec<f64> = []
+    for c in centers_in { centers.push(c) }
+    if n < 2u64 { return centers }
+    let cap = OPT_TRANSLATE_MAX_EM * em
+    let pass: i64 = 0i64
+    while pass < OPT_TRANSLATE_PASSES {
+        let slack = cp_slacks(centers.view_of(), need, n)
+        let moved = false
+        let i: u64 = 0u64
+        while i + 1u64 < n {
+            let d = centers[i + 1u64] - centers[i]
+            let deficit = need[i] + need[i + 1u64] - d
+            if deficit > 0.0 {
+                let room_l = if i > 0u64 {
+                    std.f64.min(std.f64.max(slack[i - 1u64], 0.0), cap)
+                } else {
+                    0.0
+                }
+                let room_r = if i + 2u64 < n {
+                    std.f64.min(std.f64.max(slack[i + 1u64], 0.0), cap)
+                } else {
+                    0.0
+                }
+                let mv = std.f64.min(deficit, room_l + room_r)
+                if mv > 0.0 {
+                    let total = room_l + room_r
+                    let dl = mv * (room_l / total)
+                    centers[i] = centers[i] - dl
+                    centers[i + 1u64] = centers[i + 1u64] + (mv - dl)
+                    slack = cp_slacks(centers.view_of(), need, n)
+                    moved = true
+                }
+            }
+            i += 1u64
+        }
+        if !moved { break }
+        pass += 1i64
+    }
+    centers
+}
+
+pub fn place(
+    text: str,
+    char_cols: [f32],
+    seq_len_total: u64,
+    crop_w: u32,
+    crop_h: u32,
+    vertical: bool,
+    lum: Option<[f32]>,
+    steps: Option<[Vec<(u32, f64)>]>,
+) -> Vec<[f64; 4]> {
+    let prof_opt: Option<Vec<f32>> = .None
+    match lum {
+        .Some(p) => {
+            if crop_w >= 8u32 && crop_h >= 8u32 {
+                let w = crop_w.to_u64()
+                let h = crop_h.to_u64()
+                if p.len == w * h {
+                    let (mask, _bg) = ink_mask(p, w, h)
+                    let band = dominant_cross_band(mask.view_of(), w, h, vertical, 0.35)
+                    prof_opt = .Some(ink_profile(mask.view_of(), w, h, vertical, band, OPT_PROFILE_SMOOTH))
+                }
+            }
+        }
+        .None => (),
+    }
+    place_core(text, char_cols, seq_len_total, crop_w, crop_h, vertical, prof_opt, steps)
+}
+
+priv fn place_core(
+    text: str,
+    char_cols: [f32],
+    seq_len_total: u64,
+    crop_w: u32,
+    crop_h: u32,
+    vertical: bool,
+    prof_opt: Option<Vec<f32>>,
+    steps_opt: Option<[Vec<(u32, f64)>]>,
+) -> Vec<[f64; 4]> {
+    let text_chars: Vec<u32> = []
+    for ch: u32 in text.chars() { text_chars.push(ch) }
+    let n = text_chars.len()
+    if n == 0u64 || seq_len_total == 0u64 { return [] }
+    let l = if vertical { crop_h.to_f64() } else { crop_w.to_f64() }
+    let cross = if vertical { crop_w.to_f64() } else { crop_h.to_f64() }
+    let px_per_t = l / seq_len_total.to_f64()
+
+    let ctcs: Vec<CtcChar> = []
+    match steps_opt {
+        .Some(steps) => {
+            if steps.len() > 0u64 {
+                let runs = runs_from_steps(text_chars.view_of(), steps)
+                for r in move runs { ctcs.push(r) }
+            }
+        }
+        .None => (),
+    }
+    if ctcs.len() != n {
+        ctcs.clear()
+        let i: u64 = 0u64
+        while i < n {
+            let t: i64 = if i < char_cols.len {
+                round_half_even(char_cols[i].to_f64()).to_i64()
+            } else {
+                0i64
+            }
+            ctcs.push(CtcChar { run_start: t, run_end: t, conf: 1.0, margin: 1.0 })
+            i += 1u64
+        }
+    }
+    let ctc_centers: Vec<f64> = []
+    for c in ctcs {
+        ctc_centers.push((c.run_start + c.run_end).to_f64() / 2.0 * px_per_t + 0.5 * px_per_t)
+    }
+    let units: Vec<f64> = []
+    let classes: Vec<Optical> = []
+    for ch in text_chars {
+        units.push(advance_units(ch))
+        classes.push(optical_class(ch))
+    }
+    let confs: Vec<f64> = []
+    for c in ctcs { confs.push(c.conf) }
+    let fit = robust_template_fit(ctc_centers.view_of(), units.view_of(), classes.view_of(), confs.view_of(), cross)
+    let em = fit.0
+    let x0 = fit.1
+    let ls = fit.2
+    let prefixes: Vec<f64> = []
+    let z: u64 = 0u64
+    while z < n { prefixes.push(0.0); z += 1u64 }
+    let pi: u64 = 1u64
+    while pi < n {
+        prefixes[pi] = prefixes[pi - 1u64] + units[pi - 1u64]
+        pi += 1u64
+    }
+    let origins: Vec<f64> = []
+    let i0: u64 = 0u64
+    while i0 < n {
+        origins.push(x0 + em * prefixes[i0] + ls * i0.to_f64())
+        i0 += 1u64
+    }
+    let tmpl: Vec<f64> = []
+    let i1: u64 = 0u64
+    while i1 < n {
+        tmpl.push(origins[i1] + 0.5 * units[i1] * em)
+        i1 += 1u64
+    }
+    let stride = px_per_t
+    let tol = std.f64.max(OPT_ANCHOR_TOL_EM * em, OPT_ANCHOR_TOL_STRIDE * stride)
+    let anchors: Vec<f64> = []
+    let i2: u64 = 0u64
+    while i2 < n {
+        if std.f64.abs(ctc_centers[i2] - tmpl[i2]) <= tol {
+            anchors.push(tmpl[i2])
+        } else {
+            anchors.push(ctc_centers[i2])
+        }
+        i2 += 1u64
+    }
+
+    let prof: Vec<f32> = match prof_opt { .Some(v) => v, .None => [] }
+    let has_prof = prof.len() > 0u64
+    let centers: Vec<f64> = []
+    for a in anchors { centers.push(a) }
+    if has_prof {
+        let masses: Vec<f64> = []
+        let mi: u64 = 0u64
+        while mi < n {
+            let lo0 = if mi == 0u64 { 0.0 } else { 0.5 * (centers[mi - 1u64] + centers[mi]) }
+            let hi0 = if mi == n - 1u64 { l } else { 0.5 * (centers[mi] + centers[mi + 1u64]) }
+            let lo = std.f64.max(lo0, origins[mi] - OPT_WINDOW_EM * em)
+            let hi = std.f64.min(hi0, origins[mi] + units[mi] * em + OPT_WINDOW_EM * em)
+            let lo2 = if hi <= lo { origins[mi] } else { lo }
+            let hi2 = if hi <= lo { origins[mi] + units[mi] * em } else { hi }
+            masses.push(mid_quartile(prof.view_of(), lo2, hi2).0)
+            mi += 1u64
+        }
+        let positives: Vec<f64> = []
+        for m in masses { if m > 0.0 { positives.push(m) } }
+        let mm = median(positives.view_of())
+        let med_mass = if mm > 0.0 { mm } else { 1.0 }
+        let win_center = std.f64.max(OPT_WINDOW_EM * em, OPT_WINDOW_STRIDE * stride)
+        let pass: i64 = 0i64
+        while pass <= OPT_REFINE_PASSES {
+            let ii: u64 = 0u64
+            while ii < n {
+                let lo0 = if ii == 0u64 { 0.0 } else { 0.5 * (centers[ii - 1u64] + centers[ii]) }
+                let hi0 = if ii == n - 1u64 { l } else { 0.5 * (centers[ii] + centers[ii + 1u64]) }
+                let lo = std.f64.max(lo0, anchors[ii] - win_center)
+                let hi = std.f64.min(hi0, anchors[ii] + win_center)
+                if hi > lo {
+                    let mq = mid_quartile(prof.view_of(), lo, hi)
+                    let mass = mq.0
+                    let ink_c = mq.1
+                    let spread = mq.2
+                    if mass >= std.f64.max(6.0, OPT_MIN_MASS_FRAC * med_mass) {
+                        let smeared = spread > OPT_MAX_SPREAD_EM * em
+                        let retry = false
+                        let skip = false
+                        if smeared {
+                            if classes[ii] != .Center {
+                                retry = true
+                            } else {
+                                skip = true
+                            }
+                        } else if classes[ii] == .Center && window_is_bimodal(prof.view_of(), lo, hi, em) {
+                            retry = true
+                        }
+                        if skip {
+                            ii += 1u64
+                            continue
+                        }
+                        if retry {
+                            let win_fb = std.f64.max(OPT_PUNCT_FALLBACK_WINDOW_EM * em, OPT_WINDOW_STRIDE * stride)
+                            let lo2 = std.f64.max(lo0, ctc_centers[ii] - win_fb)
+                            let hi2 = std.f64.min(hi0, ctc_centers[ii] + win_fb)
+                            if hi2 > lo2 {
+                                let mq2 = mid_quartile(prof.view_of(), lo2, hi2)
+                                if mq2.0 >= std.f64.max(6.0, OPT_MIN_MASS_FRAC * med_mass)
+                                    && mq2.2 <= OPT_MAX_SPREAD_EM * em
+                                    && std.f64.abs(mq2.1 - anchors[ii]) <= OPT_PUNCT_FALLBACK_MAX_EM * em {
+                                    mass = mq2.0
+                                    ink_c = mq2.1
+                                    spread = mq2.2
+                                }
+                            }
+                        }
+                        let _ = (mass, spread)
+                        let pull = clampv(
+                            ink_c - centers[ii],
+                            -OPT_INK_MAX_PULL_EM * em,
+                            OPT_INK_MAX_PULL_EM * em,
+                        )
+                        let wgt = if ctcs[ii].margin < OPT_CONF_FLOOR { 0.5 } else { 1.0 }
+                        centers[ii] = centers[ii] + wgt * pull
+                    }
+                }
+                ii += 1u64
+            }
+            pass += 1i64
+        }
+    }
+
+    let desired: Vec<f64> = []
+    for u in units { desired.push(0.5 * u * em) }
+    let need: Vec<f64> = desired.clone()
+    let ink_half: Vec<f64> = desired.clone()
+    let boundaries: Vec<f64> = []
+    if has_prof {
+        let fi: u64 = 0u64
+        while fi < n {
+            let ci = clamp_round(centers[fi], 0u64, prof.len() - 1u64)
+            if prof[ci].to_f64() > OPT_EXTENT_FLOOR {
+                let pad = 0.5 * units[fi] * em + OPT_EXTENT_WINDOW_EM * em
+                let lo_lim = centers[fi] - pad
+                let hi_lim = centers[fi] + pad
+                if fi > 0u64 {
+                    lo_lim = std.f64.max(lo_lim, 0.5 * (centers[fi] + centers[fi - 1u64]))
+                }
+                if fi + 1u64 < n {
+                    hi_lim = std.f64.min(hi_lim, 0.5 * (centers[fi] + centers[fi + 1u64]))
+                }
+                let span = ink_run(prof.view_of(), centers[fi], lo_lim, hi_lim)
+                ink_half[fi] = std.f64.max(centers[fi] - span.0, span.1 - centers[fi])
+                let half_need = ink_half[fi] + OPT_EXTENT_PAD_PX
+                need[fi] = clampv(
+                    half_need,
+                    desired[fi],
+                    desired[fi] * (1.0 + OPT_EXTENT_GROW_FRAC),
+                )
+            }
+            fi += 1u64
+        }
+        centers = translate_apart(centers.view_of(), need.view_of(), ink_half.view_of(), desired.view_of(), em)
+        let h_old: Vec<f64> = desired.clone()
+        let hi: u64 = 0u64
+        while hi < n {
+            if hi > 0u64 {
+                let d = centers[hi] - centers[hi - 1u64]
+                if d > 0.0 { h_old[hi] = std.f64.min(h_old[hi], 0.49 * d) }
+            }
+            if hi + 1u64 < n {
+                let d = centers[hi + 1u64] - centers[hi]
+                if d > 0.0 { h_old[hi] = std.f64.min(h_old[hi], 0.49 * d) }
+            }
+            hi += 1u64
+        }
+        let req: Vec<f64> = []
+        let rq: u64 = 0u64
+        while rq < n {
+            req.push(std.f64.max(need[rq], h_old[rq]))
+            rq += 1u64
+        }
+        let bi: u64 = 0u64
+        while bi + 1u64 < n {
+            let d = centers[bi + 1u64] - centers[bi]
+            let mid = 0.5 * (centers[bi] + centers[bi + 1u64])
+            if d <= 0.0 {
+                boundaries.push(mid)
+            } else {
+                let lo = centers[bi] + req[bi]
+                let hi = centers[bi + 1u64] - req[bi + 1u64]
+                if hi >= lo {
+                    boundaries.push(emptiest_point(prof.view_of(), lo, hi, OPT_EXTENT_FLOOR))
+                } else {
+                    let lo2 = centers[bi] + std.f64.max(OPT_SPLIT_FLOOR_FRAC * h_old[bi], OPT_MIN_HALF_PX)
+                    let hi2 = centers[bi + 1u64] - std.f64.max(OPT_SPLIT_FLOOR_FRAC * h_old[bi + 1u64], OPT_MIN_HALF_PX)
+                    if hi2 > lo2 {
+                        boundaries.push(emptiest_point(prof.view_of(), lo2, hi2, OPT_EXTENT_FLOOR))
+                    } else {
+                        boundaries.push(mid)
+                    }
+                }
+            }
+            bi += 1u64
+        }
+    }
+
+    let boxes: Vec<[f64; 4]> = []
+    let bi2: u64 = 0u64
+    while bi2 < n {
+        let half = need[bi2]
+        if has_prof {
+            if bi2 > 0u64 {
+                let b = if bi2 - 1u64 < boundaries.len() { boundaries[bi2 - 1u64] } else { 0.5 * (centers[bi2 - 1u64] + centers[bi2]) }
+                half = std.f64.min(half, centers[bi2] - b)
+            }
+            if bi2 + 1u64 < n {
+                let b = if bi2 < boundaries.len() { boundaries[bi2] } else { 0.5 * (centers[bi2] + centers[bi2 + 1u64]) }
+                half = std.f64.min(half, b - centers[bi2])
+            }
+        }
+        half = std.f64.max(half, 1.0)
+        let a = clampv(centers[bi2] - half, 0.0, l)
+        let b = clampv(centers[bi2] + half, 0.0, l)
+        if b - a < 1.0 {
+            b = std.f64.min(a + 1.0, l)
+            a = std.f64.max(b - 1.0, 0.0)
+        }
+        if vertical {
+            boxes.push([0.0, a, cross, b])
+        } else {
+            boxes.push([a, 0.0, b, cross])
+        }
+        bi2 += 1u64
+    }
+    boxes
+}

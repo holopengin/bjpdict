@@ -150,7 +150,7 @@ fixture tests using `std.sys.SystemFs`):
 - Local Stage 1 baseline (Blood 0.0.22 native build): bundled Kanjium pitch
   ZIP (124,134 entries) imported in 12.7 s; synthetic import/term/gloss probe
   and all currently ported conformance kinds pass.
-- Tests now 259 workspace tests (core 184, data 72, other package skeletons 3).
+- Tests now 264 workspace tests (core 184, data 72, ocr 6, other skeletons 2).
 
 Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
 
@@ -181,12 +181,34 @@ Data module in `packages/data` (`jp.data`; row models live in `jp.core`):
   English-gloss search.
 - `pkg/bsqlite` and `pkg/zip` dependencies resolved through pinned Blood lock.
 
-Stage 1 pure core/data vertical slice is now complete (Stage 1/2 seam: HTTP
-transport stays behind the host downloader by decision; verified file/chunk
-hashing and all DB-backed lookup paths are ported). Next: Stage 2 OCR FFI
-native core and conformance runners, then UI/hosts.
+Stage 1 pure core/data vertical slice is complete (HTTP transport stays behind
+the host downloader by decision; verified file/chunk hashing and all DB-backed
+lookup paths are ported).
 
-## Stage 2+ — not started
+## Stage 2 — OCR pipeline to Blood + conformance gate: in progress
 
-OCR FFI + full conformance suite; shared UI; overlay session/UI; controllers;
-Android host; desktop host; parity/cutover. See `docs/blood-port/`.
+- Added pinned `pkg/image` (pure-Blood decoder/resampler) to `jp.ocr` for
+  conformance PNG/JPEG fixtures.
+- `packages/ocr/reading_order.blood`: `sort_detected_boxes` (rotated-frame
+  orientation) and mobile `sort_order`; `reading_order-01` passes.
+- `packages/ocr/blank_gaps.blood`: `GapDetector` orientation thresholds,
+  char-box/char_cols/raw-alternatives geometry precedence, median/interpolation,
+  gap plans and right-to-left placeholder materialisation with overrides shift;
+  all 5 `gap_detection` cases pass.
+- `packages/ocr/kana_size.blood`: 40-byte context window encoder, small/big
+  pair tables, epsilon flip/decline policy (logits-injected path) and declined
+  summary; all 3 `kana` cases pass.
+- `packages/ocr/char_placement.blood`: CAP template fit, Voronoi ink
+  refinement, bimodal/punct retries, translate-apart, shared boundaries and
+  final boxes; all 6 `char_placement` cases pass.
+- `packages/ocr/detection.blood`: component flood-fill/quad fit/unclip,
+  furigana/min-size/enclosing-blob filters, straight-box merge and rotation
+  sort; all 3 `detection` cases pass (stand-in prob map, pure-Blood image
+  decode).
+- `packages/ocr/conformance_ocr_tests.blood` runs 18 OCR conformance cases;
+  **39 / 48** conformance cases now pass in Blood (remaining: 9 `recognition`
+  cases needing ncnn det/rec inference).
+
+Next Stage 2 slices: native PP-OCR C ABI FFI + ncnn linking, port
+`ctc_decode`/`ppocr`/`char_boxes`/`ocr_engine` detect+recognize orchestration,
+wire the 9 recognition cases, then UI/hosts. See `docs/blood-port/`.

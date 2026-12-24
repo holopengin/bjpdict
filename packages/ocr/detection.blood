@@ -1,0 +1,256 @@
+/// Detection post-processing stages ported from `jpdict-core/src/ocr_engine.rs`
+/// and `merge_boxes.rs` (component walk, quad fit/unclip, furigana/blob/min-size
+/// filters, straight-box merge).
+namespace jp.ocr
+
+pub const DET_X_OVERLAP_THRESHOLD: f32 = 0.40
+
+pub fn rect_of(q: jp.core.RotatedBox) -> jp.core.BoundingBox {
+    let (x, y, w, h) = q.aabb()
+    jp.core.BoundingBox.new(
+        jp.core.round_to_i32(x),
+        jp.core.round_to_i32(y),
+        jp.core.round_to_i32(w),
+        jp.core.round_to_i32(h),
+        q.confidence,
+    )
+}
+
+pub fn fit_components(
+    prob_map: [f32],
+    out_w: u32,
+    out_h: u32,
+    det_thresh: f32,
+    det_unclip: f32,
+    expand_cap: f32,
+    img_left: f32,
+    img_top: f32,
+    scale_w: f32,
+    scale_h: f32,
+) -> (Vec<jp.core.RotatedBox>, Vec<jp.core.RotatedBox>) {
+    let ow = out_w.to_u64()
+    let oh = out_h.to_u64()
+    let visited: Vec<u8> = []
+    let total = ow * oh
+    let vz: u64 = 0u64
+    while vz < total { visited.push(0u8); vz += 1u64 }
+    let queue: Vec<u32> = []
+    let points: Vec<(f32, f32)> = []
+    let pre_quads: Vec<jp.core.RotatedBox> = []
+    let quads: Vec<jp.core.RotatedBox> = []
+    let y: u64 = 0u64
+    while y < oh {
+        let x: u64 = 0u64
+        while x < ow {
+            let idx = y * ow + x
+            let p = if idx < prob_map.len { prob_map[idx] } else { 0.0 }
+            if visited[idx] == 0u8 && p > det_thresh {
+                queue.clear()
+                queue.push(idx.to_u32())
+                visited[idx] = 1u8
+                let head: u64 = 0u64
+                while head < queue.len() {
+                    let cur = queue[head].to_u64()
+                    head += 1u64
+                    let cx = cur % ow
+                    let cy = cur / ow
+                    let dy: i32 = -1i32
+                    while dy <= 1i32 {
+                        let dx: i32 = -1i32
+                        while dx <= 1i32 {
+                            if dx != 0i32 || dy != 0i32 {
+                                let nx = cx.to_i64() + dx.to_i64()
+                                let ny = cy.to_i64() + dy.to_i64()
+                                if nx >= 0i64 && ny >= 0i64 && nx < out_w.to_i64() && ny < out_h.to_i64() {
+                                    let n_idx = ny.to_u64() * ow + nx.to_u64()
+                                    let np = if n_idx < prob_map.len { prob_map[n_idx] } else { 0.0 }
+                                    if visited[n_idx] == 0u8 && np > det_thresh {
+                                        visited[n_idx] = 1u8
+                                        queue.push(n_idx.to_u32())
+                                    }
+                                }
+                            }
+                            dx += 1i32
+                        }
+                        dy += 1i32
+                    }
+                }
+                if queue.len() >= 3u64 {
+                    points.clear()
+                    for item in queue {
+                        let cur = item.to_u64()
+                        let cx = cur % ow
+                        let cy = cur / ow
+                        let boundary = false
+                        let dy2: i32 = -1i32
+                        let stop = false
+                        while dy2 <= 1i32 && !stop {
+                            let dx2: i32 = -1i32
+                            while dx2 <= 1i32 && !stop {
+                                if dx2 != 0i32 || dy2 != 0i32 {
+                                    let nx = cx.to_i64() + dx2.to_i64()
+                                    let ny = cy.to_i64() + dy2.to_i64()
+                                    let outside = nx < 0i64 || ny < 0i64 || nx >= out_w.to_i64() || ny >= out_h.to_i64()
+                                    if !outside {
+                                        let n_idx = ny.to_u64() * ow + nx.to_u64()
+                                        let np = if n_idx < prob_map.len { prob_map[n_idx] } else { 0.0 }
+                                        if np <= det_thresh { outside = true }
+                                    }
+                                    if outside {
+                                        boundary = true
+                                        stop = true
+                                    }
+                                }
+                                dx2 += 1i32
+                            }
+                            dy2 += 1i32
+                        }
+                        if boundary {
+                            let mx = (cx.to_f32() - img_left) * scale_w
+                            let my = (cy.to_f32() - img_top) * scale_h
+                            points.push((mx - 0.5 * scale_w, my - 0.5 * scale_h))
+                            points.push((mx + 0.5 * scale_w, my - 0.5 * scale_h))
+                            points.push((mx + 0.5 * scale_w, my + 0.5 * scale_h))
+                            points.push((mx - 0.5 * scale_w, my + 0.5 * scale_h))
+                        }
+                    }
+                    match jp.core.fit_quad(points.view_of()) {
+                        .Some(pre_quad) => {
+                            let quad: jp.core.RotatedBox = if std.f32.is_finite(expand_cap) {
+                                let pw = pre_quad.w
+                                let ph = pre_quad.h
+                                let expand_raw = if pw > 1e-6 && ph > 1e-6 {
+                                    pw.to_f64() * ph.to_f64() * det_unclip.to_f64() / (2.0 * (pw.to_f64() + ph.to_f64()))
+                                } else {
+                                    0.0
+                                }
+                                let expand = std.f64.min(expand_raw, expand_cap.to_f64()).to_f32()
+                                pre_quad.inset(-expand, -expand)
+                            } else {
+                                pre_quad.unclip(det_unclip)
+                            }
+                            if quad.w >= 4.0 && quad.h >= 4.0 {
+                                pre_quads.push(pre_quad)
+                                quads.push(quad)
+                            }
+                        }
+                        .None => (),
+                    }
+                }
+            }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    (pre_quads, quads)
+}
+
+pub fn filter_fitted_quads(
+    pre_quads: [jp.core.RotatedBox],
+    quads: [jp.core.RotatedBox],
+    orig_w: i32,
+    orig_h: i32,
+    furigana: bool,
+) -> Vec<jp.core.RotatedBox> {
+    let pre_rects: Vec<jp.core.BoundingBox> = []
+    for q in pre_quads { pre_rects.push(rect_of(q)) }
+    let uncl_rects: Vec<jp.core.BoundingBox> = []
+    for q in quads { uncl_rects.push(rect_of(q)) }
+    let keep: Vec<bool> = if furigana {
+        jp.core.filter_furigana(pre_rects.view_of(), uncl_rects.view_of(), orig_w, orig_h)
+    } else {
+        let k: Vec<bool> = []
+        let z: u64 = 0u64
+        while z < quads.len { k.push(true); z += 1u64 }
+        k
+    }
+    let min_sized: Vec<jp.core.RotatedBox> = []
+    let i: u64 = 0u64
+    while i < quads.len {
+        let kept = true
+        if i < keep.len() { kept = keep[i] }
+        if kept {
+            let q = quads[i]
+            if q.w >= 10.0 && q.h >= 10.0 {
+                min_sized.push(q)
+            }
+        }
+        i += 1u64
+    }
+    let kept = jp.core.filter_enclosing_blobs(min_sized.view_of())
+    let out: Vec<jp.core.RotatedBox> = []
+    for q in kept {
+        if q.is_vertical() {
+            out.push(q.inset(q.w * 0.05, 0.0))
+        } else {
+            out.push(q)
+        }
+    }
+    out
+}
+
+priv fn det_union_boxes(a: jp.core.BoundingBox, b: jp.core.BoundingBox) -> jp.core.BoundingBox {
+    let x1 = if a.x < b.x { a.x } else { b.x }
+    let y1 = if a.y < b.y { a.y } else { b.y }
+    let ax2 = a.x + a.w
+    let bx2 = b.x + b.w
+    let ay2 = a.y + a.h
+    let by2 = b.y + b.h
+    let x2 = if ax2 > bx2 { ax2 } else { bx2 }
+    let y2 = if ay2 > by2 { ay2 } else { by2 }
+    let conf = if a.confidence > b.confidence { a.confidence } else { b.confidence }
+    jp.core.BoundingBox.new(x1, y1, x2 - x1, y2 - y1, conf)
+}
+
+pub fn merge_straight_boxes(
+    pairs: [(jp.core.BoundingBox, jp.core.RotatedBox)],
+) -> Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> {
+    let n = pairs.len
+    if n < 2u64 {
+        let out: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+        for p in pairs { out.push(p) }
+        return out
+    }
+    let straight: Vec<bool> = []
+    for p in pairs { straight.push(!p.1.is_rotated()) }
+    let order: Vec<u64> = []
+    let oz: u64 = 0u64
+    while oz < n { order.push(oz); oz += 1u64 }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering {
+        let aa = pairs[a].0.w.to_i64() * pairs[a].0.h.to_i64()
+        let ab = pairs[b].0.w.to_i64() * pairs[b].0.h.to_i64()
+        if aa > ab { .Less } else if aa < ab { .Greater } else { a.cmp(b) }
+    })
+    let handled: Vec<bool> = []
+    let hz: u64 = 0u64
+    while hz < n { handled.push(false); hz += 1u64 }
+    let out: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
+    for idx in order {
+        if !handled[idx] {
+            handled[idx] = true
+            if !straight[idx] {
+                out.push(pairs[idx].clone())
+            } else {
+                let cur = pairs[idx].0.clone()
+                for j in order {
+                    if !handled[j] && straight[j] {
+                        if jp.core.should_merge(cur, pairs[j].0, DET_X_OVERLAP_THRESHOLD) {
+                            cur = det_union_boxes(cur, pairs[j].0)
+                            handled[j] = true
+                        }
+                    }
+                }
+                let frame = jp.core.RotatedBox.new(
+                    cur.x.to_f32() + cur.w.to_f32() / 2.0,
+                    cur.y.to_f32() + cur.h.to_f32() / 2.0,
+                    cur.w.to_f32(),
+                    cur.h.to_f32(),
+                    0.0,
+                    cur.confidence,
+                )
+                out.push((cur, frame))
+            }
+        }
+    }
+    out
+}

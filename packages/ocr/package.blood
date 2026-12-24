@@ -6,5 +6,6 @@ Package {
     test_caps: [.Fs]
     deps: [
         Dep { name: "jp.core" }
+        Dep { name: "image", source: .Blood }
     ]
 }
