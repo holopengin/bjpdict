@@ -96,10 +96,17 @@ fixture tests using `std.sys.SystemFs`):
   morae and pitch contour helpers.
 - `glyph.blood` + `LineResult` model: glyph paint/text/fit sizing, padded
   hit rects, nearest-glyph selection, vertical chip text and refit quad.
-- Tests now 94 workspace tests (core 94).
+- `overlay_font.blood`: `FontFace` sans/serif stored-string parsing and
+  normalization, asset/family names, path face detection and JSON strings.
+- Tests now 104 workspace tests (core 92, data 9, other package skeletons 3).
 
-Data probe in `packages/data`:
+Data module in `packages/data`:
 
+- `models.blood`: `DictionaryEntry`/`DictionaryMeta`/`DictionaryTag` schema
+  models and constructors with JSON round-trip/default coverage.
+- `app_settings.blood`: `OcrTuning`, `GamepadSettings` and `AppSettings`
+  defaults, tolerant partial/unknown-key JSON load, unknown-face normalization,
+  atomic pretty save/load and corrupt/missing-file fallback tests.
 - `pkg/bsqlite` dependency resolved through pinned Blood package lock.
 - Passing test proves external-content FTS5 `dictionary_gloss_fts` schema,
   `unicode61`, AI/AD/AU triggers, bound `MATCH` queries and update/delete sync.

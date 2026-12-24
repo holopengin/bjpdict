@@ -1,0 +1,128 @@
+/// Database schema models ported from `jpdict-core/src/data/models.rs`.
+namespace jp.data
+
+/// A single dictionary entry (term or kanji).
+@derive(std.Eq, std.Json)
+pub struct DictionaryEntry {
+    pub id: i64
+    pub kanji: str
+    pub reading: str
+    pub definitions: str
+    pub rules: str
+    pub popularity: i32
+    pub dictionary_id: i64
+    pub onyomi: Option<str>
+    pub kunyomi: Option<str>
+    pub jlpt: Option<str>
+}
+
+pub fn DictionaryEntry.new(
+    move kanji: str,
+    move reading: str,
+    move definitions: str,
+    move rules: str,
+    popularity: i32,
+    dictionary_id: i64,
+) -> DictionaryEntry {
+    DictionaryEntry {
+        id: 0i64,
+        kanji,
+        reading,
+        definitions,
+        rules,
+        popularity,
+        dictionary_id,
+        onyomi: .None,
+        kunyomi: .None,
+        jlpt: .None,
+    }
+}
+
+/// Metadata for an imported dictionary.
+@derive(std.Eq, std.Json)
+pub struct DictionaryMeta {
+    pub id: i64
+    pub name: str
+    pub priority: i32
+    pub enabled: bool
+    /// True for the app's own bundled dictionary; doubles as the completion
+    /// marker for the bundled import and blocks deletion from settings.
+    pub built_in: bool
+    /// Catalog entry this dictionary was installed from, when it came through
+    /// the catalog — else `None` (file picker).
+    pub catalog_id: Option<str>
+    /// Completion marker for the English gloss index (`dictionary_gloss`).
+    pub gloss_indexed: bool = false
+}
+
+pub fn DictionaryMeta.new(
+    id: i64,
+    move name: str,
+    priority: i32,
+    enabled: bool,
+    built_in: bool,
+    move catalog_id: Option<str>,
+) -> DictionaryMeta {
+    DictionaryMeta {
+        id,
+        name,
+        priority,
+        enabled,
+        built_in,
+        catalog_id,
+        gloss_indexed: false,
+    }
+}
+
+/// A tag from a dictionary tag bank.
+@derive(std.Eq, std.Json)
+pub struct DictionaryTag {
+    pub id: i64
+    pub name: str
+    pub category: str
+    pub order: i32
+    pub notes: str
+    pub popularity: i32
+    pub dictionary_id: i64
+}
+
+pub fn DictionaryTag.new(
+    id: i64,
+    move name: str,
+    move category: str,
+    order: i32,
+    move notes: str,
+    popularity: i32,
+    dictionary_id: i64,
+) -> DictionaryTag {
+    DictionaryTag { id, name, category, order, notes, popularity, dictionary_id }
+}
+
+test "entry constructor leaves id zero and optional readings empty" {
+    let e = DictionaryEntry.new("猫", "ねこ", "[\"cat\"]", "", 3i32, 7i64)
+    assert e.id == 0i64
+    assert e.kanji == "猫" && e.reading == "ねこ"
+    assert e.definitions == "[\"cat\"]" && e.rules == ""
+    assert e.popularity == 3i32 && e.dictionary_id == 7i64
+    assert e.onyomi is .None && e.kunyomi is .None && e.jlpt is .None
+}
+
+test "dictionary models serialize and omit the defaulted gloss flag when absent" {
+    let meta = DictionaryMeta.new(2i64, "Jitendex", 5i32, true, false, .Some("jitendex"))
+    assert meta.gloss_indexed == false
+    let text = std.json.encode(meta)
+    assert text.contains("\"catalog_id\":\"jitendex\"")
+    let back = std.json.decode<DictionaryMeta>(text)?
+    assert back == meta
+    let legacy = std.json.decode<DictionaryMeta>(
+        "{\"id\":2,\"name\":\"Jitendex\",\"priority\":5,\"enabled\":true,\"built_in\":false,\"catalog_id\":null}"
+    )?
+    assert legacy.gloss_indexed == false && legacy.catalog_id is .None
+
+    let tag = DictionaryTag.new(1i64, "v1", "pos", 2i32, "", 0i32, 9i64)
+    assert std.json.decode<DictionaryTag>(std.json.encode(tag))? == tag
+
+    let e = DictionaryEntry.new("食", "しょく", "[]", "v5", 1i32, 9i64)
+    let e2 = std.json.decode<DictionaryEntry>(std.json.encode(e))?
+    assert e2.kanji == "食" && e2.onyomi is .None
+}

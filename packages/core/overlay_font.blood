@@ -1,0 +1,90 @@
+/// Overlay font face model ported from `jpdict-core/src/overlay_font.rs`.
+/// Only the pure face/name contracts live here; host file lookup stays in the
+/// UI/frontend layer.
+namespace jp.core
+
+/// Bundled face files, matching the names mobile ships under `assets/fonts/`.
+pub const SANS_ASSET: str = "NotoSansJP-Regular.ttf"
+pub const SERIF_ASSET: str = "NotoSerifJP-Regular.ttf"
+
+/// Faces the overlay can paint in. Stored as `"sans"` / `"serif"`.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum FontFace {
+    @std.Json(rename: "sans")
+    Sans
+    @std.Json(rename: "serif")
+    Serif
+}
+
+/// The value persisted in the settings store.
+pub fn FontFace.as_str(face: FontFace) -> str {
+    match face {
+        .Sans => "sans",
+        .Serif => "serif",
+    }
+}
+
+/// A stored value this build does not know reads as the default, never as an
+/// error (mobile `OverlayFont.normalize`).
+pub fn FontFace.parse(raw: str) -> FontFace {
+    if raw == "serif" { .Serif } else { .Sans }
+}
+
+/// The bundled Regular file for this face.
+pub fn FontFace.asset_name(face: FontFace) -> str {
+    match face {
+        .Sans => SANS_ASSET,
+        .Serif => SERIF_ASSET,
+    }
+}
+
+/// Family name the font database sees after the file is registered.
+pub fn FontFace.family_name(face: FontFace) -> str {
+    match face {
+        .Sans => "Noto Sans JP",
+        .Serif => "Noto Serif JP",
+    }
+}
+
+/// Which face a resolved path actually carries — `Serif` only for a bundled
+/// Noto Serif file.
+pub fn face_of_path(path: str) -> FontFace {
+    let at: u64 = path.len
+    let start: u64 = 0u64
+    while at > 0u64 {
+        at -= 1u64
+        if path.byte(at) == '/' {
+            start = at + 1u64
+            break
+        }
+    }
+    let base: str = path[start..path.len].clone()
+    if base.starts_with("NotoSerifJP") { .Serif } else { .Sans }
+}
+
+test "font face stored values round-trip and normalize" {
+    assert FontFace.parse("sans") == .Sans
+    assert FontFace.parse("serif") == .Serif
+    assert FontFace.parse("SERIF") == .Sans
+    assert FontFace.parse("") == .Sans
+    assert FontFace.parse("comic") == .Sans
+    assert FontFace.Sans.as_str() == "sans"
+    assert FontFace.Serif.as_str() == "serif"
+}
+
+test "font face json uses the stored strings" {
+    assert std.json.encode(FontFace.Serif) == "\"serif\""
+    assert std.json.encode(FontFace.Sans) == "\"sans\""
+    assert std.json.decode<FontFace>("\"serif\"")? == .Serif
+    assert std.json.decode<FontFace>("\"sans\"")? == .Sans
+}
+
+test "font face asset and family names and path detection" {
+    assert FontFace.Sans.asset_name() == "NotoSansJP-Regular.ttf"
+    assert FontFace.Serif.asset_name() == "NotoSerifJP-Regular.ttf"
+    assert FontFace.Sans.family_name() == "Noto Sans JP"
+    assert FontFace.Serif.family_name() == "Noto Serif JP"
+    assert face_of_path("/usr/share/fonts/NotoSerifJP-Regular.ttf") == .Serif
+    assert face_of_path("fonts/NotoSansJP-Regular.ttf") == .Sans
+    assert face_of_path("NotoSerifJP-Regular.ttf") == .Serif
+}
