@@ -448,10 +448,19 @@ priv fn home_requests(
     editor_bytes: u32,
     dirty: bool,
     screen: jp.app.AppScreen,
+    toast_active: bool,
 ) -> u32 {
     let req = ui.android.Surface.requests(surface, editor_bytes, dirty)
-    let req = if dirty { req | ui.android.REQ_WANTS_FRAME } else { req }
+    let req = if dirty || toast_active { req | ui.android.REQ_WANTS_FRAME } else { req }
     if screen != .Home { req | ui.android.REQ_BACK } else { req }
+}
+
+priv fn sync_home_toast(mut state: AndroidHostState, now_ns: u64) {
+    let had = state.home.app.toast is .Some(_)
+    state.home.app = jp.app.app_toast_sync(state.home.app.clone(), now_ns)
+    if had && state.home.app.toast is .None {
+        state.home.dirty = true
+    }
 }
 
 pub fn home_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
@@ -1369,11 +1378,12 @@ priv fn handle_home_event(
     if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 && state.home.app.screen != .Home {
         state.home.pending.push(jp.ui.AppAction.Click { id: "modal:close".clone() })
     }
+    sync_home_toast(mut state, now_ns)
     if kind == ui.android.EV_EDGES {
         apply_edges(mut state, text, a)
         let req = match state.surface_app.take() {
             .Some(s) => {
-                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen)
+                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen, state.home.app.toast is .Some(_))
                 state.surface_app = .Some(s)
                 r
             }
@@ -1382,6 +1392,7 @@ priv fn handle_home_event(
         return req
     }
     process_home_pending(mut state, handle)
+    sync_home_toast(mut state, now_ns)
     state.home = sync_manual_editor(state.home.clone())
     let surface = match state.surface_app.take() {
         .Some(s) => s,
@@ -1390,7 +1401,7 @@ priv fn handle_home_event(
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = home_requests(surface, 0u32, true, state.home.app.screen)
+        let req = home_requests(surface, 0u32, true, state.home.app.screen, state.home.app.toast is .Some(_))
         state.surface_app = .Some(surface)
         return req
     }
@@ -1410,7 +1421,7 @@ priv fn handle_home_event(
                 surface.inner.window.invalidate()
             }
         }
-        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen)
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_))
         state.surface_app = .Some(surface)
         return req
     }
@@ -1424,12 +1435,14 @@ priv fn handle_home_event(
                 surface.inner.window.invalidate()
             }
         }
-        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen)
+        sync_home_toast(mut state, now_ns)
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_))
         state.surface_app = .Some(surface)
         return req
     }
     ui.android.route_with(mut surface.inner.window, mut state.home, ev, home_draw, home_on)
     process_home_pending(mut state, handle)
+    sync_home_toast(mut state, now_ns)
     state.home = sync_manual_editor(state.home.clone())
     let wants_paint = surface.inner.window.wants_frame()
     if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint) {
@@ -1449,6 +1462,7 @@ priv fn handle_home_event(
         if state.editor_active { 1u32 } else { 0u32 },
         state.home.dirty,
         state.home.app.screen,
+        state.home.app.toast is .Some(_),
     )
     state.surface_app = .Some(surface)
     req

@@ -465,8 +465,15 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
         let events: std.sync.Channel<CatalogJobEvent> = std.sync.Channel.new<CatalogJobEvent>(0u64)
         let worker = fork { catalog_worker(jobs, events) }
         while !mut_state.quit && !mut_state.exit {
+            let now = std.sys.Clock.now()
+            let had_toast = mut_state.app.toast is .Some(_)
+            mut_state.app = jp.app.app_toast_sync(mut_state.app.clone(), now)
+            if had_toast && mut_state.app.toast is .None {
+                r.invalidate(ui.app.MAIN)
+            }
             let busy = mut_state.app.catalog.busy.len() > 0u64
-            r.set_idle_wait_ms(if busy { 30u64 } else { 60_000u64 })
+            let toast_active = mut_state.app.toast is .Some(_)
+            r.set_idle_wait_ms(if busy || toast_active { 30u64 } else { 60_000u64 })
             let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
             if !alive { break }
             let batch: Vec<CatalogJobEvent> = []

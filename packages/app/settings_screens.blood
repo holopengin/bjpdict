@@ -606,6 +606,16 @@ test "tuning rows match the shipped debug defaults and formatting" {
     assert layout_label(true) == "Layout: B/A (Nintendo)"
 }
 
+test "app toast expires after its three-second deadline" {
+    let s = AppState { toast: .Some("hello".clone()), ..AppState {} }
+    let armed = app_toast_sync(s, 1000u64)
+    assert armed.toast == .Some("hello".clone())
+    assert armed.toast_expires_ns == 1000u64 + APP_TOAST_DURATION_NS
+    assert app_toast_sync(armed.clone(), armed.toast_expires_ns - 1u64).toast == .Some("hello".clone())
+    let gone = app_toast_sync(armed, armed.toast_expires_ns)
+    assert gone.toast is .None && gone.toast_expires_ns == 0u64
+}
+
 test "gamepad and debug actions clamp and reset settings" {
     let s = AppState.new(jp.data.AppSettings.default(), true)
     let s = app_gamepad_click(s, "gamepad:layout".clone())

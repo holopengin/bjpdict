@@ -80,7 +80,7 @@ fn manager_modal_body(s: AppState) -> jp.ui.AppNode {
     let disabled = s.manager.loading || busy
     children.push(text_node(
         "manager-intro",
-        "Toggle a dictionary to include it in lookups, re-order with the arrows, rename or remove it.",
+        "Tick a dictionary to include it in lookups, drag the handle to reorder, or remove it with the trash button.",
     ))
     children.push(button_node_disabled("manager:installZip", "Install .zip", "tonal", disabled))
     children.push(button_node_disabled(
@@ -101,37 +101,19 @@ fn manager_modal_body(s: AppState) -> jp.ui.AppNode {
     if s.manager.dictionaries.len() == 0u64 && !s.manager.loading {
         children.push(text_node_style("manager-empty", "No dictionaries installed yet.", "caption"))
     }
-    let count = s.manager.dictionaries.len()
     let index: u64 = 0u64
     for dict in s.manager.dictionaries {
         let title = if dict.built_in { "${dict.name} (bundled)" } else { dict.name.clone() }
-        let status_text = "${if dict.enabled { "Enabled" } else { "Disabled" }} · priority ${dict.priority} · ${if dict.gloss_indexed { "gloss indexed" } else { "gloss not indexed" }}"
-        let kids: Vec<jp.ui.AppNode> = []
-        kids.push(text_node_style("meta", status_text, "caption"))
-        kids.push(switch_node_sub(
-            "manager:enabled:${dict.id}",
-            "Enabled",
-            "",
-            dict.enabled,
+        children.push(jp.ui.AppNode {
+            id: "manager:entry:${dict.id}".clone(),
+            kind: "dictionary".clone(),
+            title,
+            value: "${dict.id}",
+            checked: dict.enabled,
             disabled,
-        ))
-        let is_first = index == 0u64
-        let is_last = index + 1u64 >= count
-        kids.push(button_node_disabled("manager:up:${dict.id}", "↑", "outlined", disabled || is_first))
-        kids.push(button_node_disabled("manager:down:${dict.id}", "↓", "outlined", disabled || is_last))
-        kids.push(button_node_disabled(
-            "manager:rename:${dict.id}",
-            "Rename",
-            "outlined",
-            disabled || dict.built_in,
-        ))
-        kids.push(button_node_disabled(
-            "manager:delete:${dict.id}",
-            "Remove",
-            "outlined",
-            disabled || dict.built_in,
-        ))
-        children.push(section_node("manager:entry:${dict.id}", title, kids.view_of()))
+            built_in: dict.built_in,
+            index,
+        })
         index += 1u64
     }
     jp.ui.AppNode {
@@ -174,12 +156,12 @@ pub fn app_manager_toggle(
     app_manager_refresh(mut db, next)
 }
 
-/// Move one dictionary up or down by priority and persist every priority.
-pub fn app_manager_move(
+/// Move one dictionary to a new position and persist every priority.
+pub fn app_manager_move_to(
     mut db: jp.data.DictionaryDatabase,
     s: AppState,
     id: i64,
-    up: bool,
+    to: u64,
 ) -> AppState needs { std.sys.Fs } {
     if manager_busy(s.clone()) { return s.clone() }
     let from_found: Option<u64> = .None
@@ -188,18 +170,13 @@ pub fn app_manager_move(
     }
     let Some(from) = from_found else { return s.clone() }
     let len = s.manager.dictionaries.len()
-    let to: u64 = if up {
-        if from == 0u64 { return s.clone() }
-        from - 1u64
-    } else {
-        if from + 1u64 >= len { return s.clone() }
-        from + 1u64
-    }
+    let target = if to >= len { len - 1u64 } else { to }
+    if target == from { return s.clone() }
     let list: Vec<jp.core.DictionaryMeta> = []
     for d in s.manager.dictionaries { list.push(d.clone()) }
     let Some(item) = list.get_cloned(from) else { return s.clone() }
     let _ = list.remove(from) ?? item.clone()
-    let inserted = try { list.insert(to, item.clone())?; true } catch { _ => false }
+    let inserted = try { list.insert(target, item.clone())?; true } catch { _ => false }
     if !inserted { return s.clone() }
     let saved = AppState {
         manager: ManagerUiState { dictionaries: list.clone(), ..s.manager.clone() },
@@ -222,28 +199,27 @@ pub fn app_manager_move(
     app_manager_refresh(mut db, saved)
 }
 
-fn argv_noop() {}
-
-/// Rename one dictionary after the host text prompt was accepted.
-pub fn app_manager_rename(
+/// Move one dictionary up or down by one position.
+pub fn app_manager_move(
     mut db: jp.data.DictionaryDatabase,
     s: AppState,
     id: i64,
-    name: str,
+    up: bool,
 ) -> AppState needs { std.sys.Fs } {
-    if manager_busy(s.clone()) { return s.clone() }
-    let trimmed = std.text.trim(name.clone())
-    if trimmed.len() == 0u64 { return s.clone() }
-    let Some(dict) = manager_find(s.clone(), id) else { return s.clone() }
-    if trimmed == dict.name { return s.clone() }
-    let ok: bool = try { db.update_dictionary_name(id, trimmed.clone())?; true } catch { _ => false }
-    let next = if ok {
-        manager_set_status(s.clone(), "Renamed to ${trimmed}".clone())
-    } else {
-        manager_set_status(s.clone(), "Could not rename ${dict.name}".clone())
+    let from_found: Option<u64> = .None
+    for i in 0..s.manager.dictionaries.len() {
+        if s.manager.dictionaries[i].id == id { from_found = .Some(i) }
     }
-    app_manager_refresh(mut db, next)
+    let Some(from) = from_found else { return s.clone() }
+    if up {
+        if from == 0u64 { return s.clone() }
+        return app_manager_move_to(mut db, s, id, from - 1u64)
+    }
+    if from + 1u64 >= s.manager.dictionaries.len() { return s.clone() }
+    app_manager_move_to(mut db, s, id, from + 1u64)
 }
+
+fn argv_noop() {}
 
 /// Delete one dictionary (unless built in) and return the manager state.
 pub fn app_manager_delete(
@@ -371,20 +347,6 @@ pub fn app_manager_click(
             .None => return (cur, effects),
         }
     }
-    if id.starts_with("manager:rename:") {
-        let tail = id[15u64..id.len].clone()
-        let parsed: Option<i64> = try { .Some(std.text.parse_i64(tail)?) } catch { _ => .None }
-        match parsed {
-            .Some(dict_id) => match manager_find(cur.clone(), dict_id) {
-                .Some(dict) => {
-                    effects.push(AppEffect.PromptRename { id: dict_id, current: dict.name.clone() })
-                    return (cur, effects)
-                }
-                .None => return (cur, effects),
-            },
-            .None => return (cur, effects),
-        }
-    }
     if id.starts_with("manager:delete:") {
         let tail = id[15u64..id.len].clone()
         let parsed: Option<i64> = try { .Some(std.text.parse_i64(tail)?) } catch { _ => .None }
@@ -408,6 +370,26 @@ pub fn app_manager_click(
             .None => return (cur, effects),
         }
     }
+    if id.starts_with("manager:move:") {
+        let tail = id[13u64..id.len].clone()
+        let colon: Option<u64> = try { .Some(std.text.find(tail.clone(), ":")?) } catch { std.NotFound { .. } => .None }
+        match colon {
+            .Some(at) => {
+                let id_part = tail[0u64..at].clone()
+                let index_part = tail[at + 1u64..tail.len].clone()
+                let parsed_id: Option<i64> = try { .Some(std.text.parse_i64(id_part)?) } catch { _ => .None }
+                let parsed_index: Option<u64> = try { .Some(std.text.parse_u64(index_part)?) } catch { _ => .None }
+                match parsed_id {
+                    .Some(dict_id) => match parsed_index {
+                        .Some(target) => return (app_manager_move_to(mut db, cur, dict_id, target), effects),
+                        .None => return (cur, effects),
+                    },
+                    .None => return (cur, effects),
+                }
+            }
+            .None => return (cur, effects),
+        }
+    }
     if id.starts_with("manager:up:") || id.starts_with("manager:down:") {
         let up = id.starts_with("manager:up:")
         let split_at: u64 = if up { 11u64 } else { 13u64 }
@@ -419,6 +401,72 @@ pub fn app_manager_click(
         }
     }
     (cur, effects)
+}
+
+test "manager rows use checkbox, drag handle and trash controls" {
+    let dicts: Vec<jp.core.DictionaryMeta> = []
+    dicts.push(jp.core.DictionaryMeta {
+        id: 1i64,
+        name: "Alpha".clone(),
+        priority: 0i32,
+        enabled: true,
+        built_in: false,
+        catalog_id: .None,
+        gloss_indexed: true,
+    })
+    dicts.push(jp.core.DictionaryMeta {
+        id: 2i64,
+        name: "Builtin".clone(),
+        priority: 1i32,
+        enabled: false,
+        built_in: true,
+        catalog_id: .None,
+        gloss_indexed: false,
+    })
+    let s = AppState {
+        screen: .Manager,
+        manager: ManagerUiState { dictionaries: dicts },
+        ..AppState {}
+    }
+    let modal = manager_modal_node(s)
+    let row = jp.app.find_node(modal.children.view_of(), "manager:entry:1")
+    assert match row.clone() {
+        .Some(n) => n.kind == "dictionary" && n.title == "Alpha" && n.checked && !n.disabled
+            && !n.built_in && n.index == 0u64 && n.value == "1",
+        .None => false,
+    }
+    let built = jp.app.find_node(modal.children.view_of(), "manager:entry:2")
+    assert match built {
+        .Some(n) => n.kind == "dictionary" && n.title == "Builtin (bundled)" && !n.checked
+            && n.built_in && n.index == 1u64,
+        .None => false,
+    }
+    assert find_node(modal.children.view_of(), "manager:rename:1") is .None
+    assert find_node(modal.children.view_of(), "meta") is .None
+}
+
+test "manager move_to reorders dictionaries and persists priorities" {
+    provide { std.sys.MemFs } {
+        let db = jp.data.DictionaryDatabase.open_in_memory()?
+        defer jp.data.DictionaryDatabase.close(move db)
+        let a = db.insert_dictionary("Alpha", 0i32)?
+        let b = db.insert_dictionary("Beta", 1i32)?
+        let c = db.insert_dictionary("Gamma", 2i32)?
+        let s = app_manager_open(mut db, AppState.new(jp.data.AppSettings.default(), true))
+        assert s.manager.dictionaries.len() == 3u64
+        let s = app_manager_move_to(mut db, s, c, 0u64)
+        assert s.manager.dictionaries[0u64].id == c
+        assert s.manager.dictionaries[1u64].id == a
+        assert s.manager.dictionaries[2u64].id == b
+        let (s2, _) = app_manager_click(mut db, s, "manager:move:${a}:2".clone())
+        assert s2.manager.dictionaries[0u64].id == c
+        assert s2.manager.dictionaries[1u64].id == b
+        assert s2.manager.dictionaries[2u64].id == a
+        let all = db.all_dictionaries()?
+        assert all[0u64].id == c && all[0u64].priority == 0i32
+        assert all[1u64].id == b && all[1u64].priority == 1i32
+        assert all[2u64].id == a && all[2u64].priority == 2i32
+    }
 }
 
 test "group_digits inserts thousands separators" {

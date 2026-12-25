@@ -69,8 +69,8 @@ pub fn colored_tag_chip<Msg>(
     })
 }
 
-pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: Theme) {
-    let track = if checked { theme.indicator } else { theme.control_off }
+pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: Theme, accent: ui.Color) {
+    let track = if checked { accent } else { theme.control_off }
     let left: f32 = if checked { 18.0 } else { 2.0 }
     let st = v.style(ui.Style { bg: .Some(track), radius: 11.0 })
     v.row(key, ui.Box {
@@ -89,8 +89,8 @@ pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: 
     })
 }
 
-pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: Theme) {
-    let ring = if selected { theme.indicator } else { theme.control_off }
+pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: Theme, accent: ui.Color) {
+    let ring = if selected { accent } else { theme.control_off }
     let st = v.style(ui.Style {
         radius: CONTROL_RADIO_SIZE * 0.5,
         border_w: 2.0,
@@ -104,12 +104,39 @@ pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: 
         justify: .Center,
     }, |mut v| {
         if selected {
-            let dot_st = v.style(ui.Style { bg: .Some(theme.indicator), radius: 5.0 })
+            let dot_st = v.style(ui.Style { bg: .Some(accent), radius: 5.0 })
             v.rect("dot", ui.Box {
                 style: dot_st,
                 w: .Fixed { pt: 10.0 },
                 h: .Fixed { pt: 10.0 },
             })
+        }
+    })
+}
+
+pub fn checkbox_control<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: Theme, accent: ui.Color) {
+    let border = if checked { accent } else { theme.text_secondary }
+    let st = v.style(ui.Style {
+        bg: .Some(if checked { accent } else { ui.Color.clear() }),
+        radius: 5.0,
+        border_w: 2.0,
+        border: .Some(border),
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: 22.0 },
+        h: .Fixed { pt: 22.0 },
+        style: st,
+        align: .Center,
+        justify: .Center,
+    }, |mut v| {
+        if checked {
+            let ts = v.style(ui.Style {
+                font: type_font_pt(15.0, 800),
+                color: .Some(theme.knob),
+                text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
+            })
+            v.text_box("check", "✓", .Fill, .Fill, ts)
         }
     })
 }
@@ -360,8 +387,8 @@ priv fn wd_draw(_s: jp.ui.State, mut v: ui.View<OverlayAction>) {
         circle_button(mut v, "circle", "候", 32.0, theme, OverlayAction.ClosePanel)
         tag_chip(mut v, "tag", "v1", theme)
         colored_tag_chip(mut v, "ctag", "v1", tag_colors(theme).pos, tag_colors(theme).text)
-        switch_control(mut v, "switch", true, theme)
-        radio_control(mut v, "radio", false, theme)
+        switch_control(mut v, "switch", true, theme, accent)
+        radio_control(mut v, "radio", false, theme, accent)
         progress_bar(mut v, "progress", .Some("Loading"), 0.4, 200.0, theme, accent)
         card_section(mut v, "card", .Some("Card"), theme) { mut v =>
             let bs = v.style(ui.Style { font: type_font(TYPE_BODY), color: .Some(theme.text) })

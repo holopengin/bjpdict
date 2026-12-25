@@ -2,6 +2,10 @@
 /// from `jpdict-ui/src/app_ui.rs`.
 namespace jp.ui
 
+pub const MANAGER_ROW_HEIGHT: f32 = 58.0
+pub const MANAGER_ROW_GAP: f32 = 10.0
+pub const MANAGER_ROW_STEP: f32 = MANAGER_ROW_HEIGHT + MANAGER_ROW_GAP
+
 pub struct AppNode {
     pub id: str = ""
     pub kind: str = ""
@@ -10,6 +14,8 @@ pub struct AppNode {
     pub value: str = ""
     pub checked: bool = false
     pub disabled: bool = false
+    pub built_in: bool = false
+    pub index: u64 = 0u64
     pub selected: bool = false
     pub trailing: str = ""
     pub style: str = ""
@@ -259,6 +265,10 @@ priv fn au_node_view(
         au_label_text(mut v, key, value, component_font(n.style.clone()), color)
         return
     }
+    if n.kind == "dictionary" {
+        au_dictionary_row(mut v, n, theme, accent)
+        return
+    }
     if n.kind == "button" {
         let display = if n.value.len() == 0u64 { n.title.clone() } else { n.value.clone() }
         let filled = n.style == "filled"
@@ -327,9 +337,9 @@ priv fn au_node_view(
                 }
             })
             if is_switch {
-                switch_control(mut v, "switch", n.checked, theme)
+                switch_control(mut v, "switch", n.checked, theme, accent)
             } else if is_radio {
-                radio_control(mut v, "radio", n.selected, theme)
+                radio_control(mut v, "radio", n.selected, theme, accent)
             } else if n.trailing == "chevron" {
                 au_label_text(mut v, "chevron", "›", TypeStyle { size: 22.0, weight: 500 }, theme.text_secondary)
             } else if n.trailing.len() > 0u64 {
@@ -417,6 +427,127 @@ priv fn au_node_view(
     }
 }
 
+priv fn au_dict_trash_icon(mut v: ui.View<AppAction>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        let u = size / 22.0
+        let st = ui.canvas.StrokeStyle { width: 1.6, ink: ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(4.5 * u, 7.0 * u), ui.canvas.Pt.new(17.5 * u, 7.0 * u), st)
+        c.line(ui.canvas.Pt.new(9.0 * u, 7.0 * u), ui.canvas.Pt.new(9.0 * u, 4.5 * u), st)
+        c.line(ui.canvas.Pt.new(9.0 * u, 4.5 * u), ui.canvas.Pt.new(13.0 * u, 4.5 * u), st)
+        c.line(ui.canvas.Pt.new(13.0 * u, 4.5 * u), ui.canvas.Pt.new(13.0 * u, 7.0 * u), st)
+        c.line(ui.canvas.Pt.new(6.0 * u, 7.0 * u), ui.canvas.Pt.new(7.0 * u, 19.0 * u), st)
+        c.line(ui.canvas.Pt.new(7.0 * u, 19.0 * u), ui.canvas.Pt.new(15.0 * u, 19.0 * u), st)
+        c.line(ui.canvas.Pt.new(15.0 * u, 19.0 * u), ui.canvas.Pt.new(16.0 * u, 7.0 * u), st)
+        c.line(ui.canvas.Pt.new(9.5 * u, 10.0 * u), ui.canvas.Pt.new(10.0 * u, 16.0 * u), st)
+        c.line(ui.canvas.Pt.new(12.5 * u, 10.0 * u), ui.canvas.Pt.new(12.0 * u, 16.0 * u), st)
+    })
+}
+
+priv fn au_dictionary_row(
+    mut v: ui.View<AppAction>,
+    n: AppNode,
+    theme: Theme,
+    accent: ui.Color,
+) {
+    let key = au_node_key(n.clone())
+    let dict_id = n.value.clone()
+    let enabled_id = "manager:enabled:${dict_id}".clone()
+    let delete_id = "manager:delete:${dict_id}".clone()
+    let from = n.index
+    let row_disabled = n.disabled
+    let delete_disabled = n.disabled || n.built_in
+    let row_st = v.style(ui.Style {
+        bg: .Some(theme.card),
+        radius: RADIUS_CARD,
+        border_w: 1.0,
+        border: .Some(theme.card_border),
+        pad: ui.Insets { left: 4.0, right: 4.0, top: 0.0, bottom: 0.0 },
+    })
+    v.row(key, ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: MANAGER_ROW_HEIGHT },
+        align: .Center,
+        gap: 4.0,
+        style: row_st,
+    }, |mut v| {
+        let grip_st = v.style(ui.Style {
+            radius: 8.0,
+            opacity: if row_disabled { 0.4 } else { 1.0 },
+        })
+        v.row("drag-handle", ui.Box {
+            w: .Fixed { pt: 34.0 },
+            h: .Fixed { pt: 44.0 },
+            align: .Center,
+            justify: .Center,
+            style: grip_st,
+        }, |mut v| {
+            let gst = v.style(ui.Style {
+                font: type_font_pt(20.0, 600),
+                color: .Some(theme.text_secondary),
+                text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
+            })
+            v.text_box("grip", "≡", .Fill, .Fill, gst)
+        })
+        if !row_disabled {
+            let drag_id = dict_id.clone()
+            v.on_drag(|ev: ui.DragEvent| -> Option<AppAction> {
+                match ev.kind {
+                    .End => {
+                        let steps = std.f32.round(ev.dy / MANAGER_ROW_STEP).to_i32()
+                        let raw = from.to_i32() + steps
+                        let target = if raw < 0i32 { 0u64 } else { raw.to_u64() }
+                        if target == from {
+                            Option<AppAction>.None
+                        } else {
+                            Option<AppAction>.Some(AppAction.Click {
+                                id: "manager:move:${drag_id}:${target}".clone(),
+                            })
+                        }
+                    }
+                    _ => Option<AppAction>.None,
+                }
+            })
+        }
+        let enabled_st = v.style(ui.Style {
+            opacity: if row_disabled { 0.4 } else { 1.0 },
+        })
+        v.row("enabled", ui.Box {
+            w: .Fixed { pt: 42.0 },
+            h: .Fixed { pt: 44.0 },
+            align: .Center,
+            justify: .Center,
+            style: enabled_st,
+        }, |mut v| {
+            checkbox_control(mut v, "checkbox", n.checked, theme, accent)
+        })
+        if !row_disabled {
+            v.on_click(AppAction.Click { id: enabled_id.clone() })
+        }
+        let tst = v.style(ui.Style {
+            font: type_font(TYPE_BODY),
+            color: .Some(theme.text),
+        })
+        v.text_box("title", n.title.clone(), .Fill, .Hug, tst)
+        let del_st = v.style(ui.Style {
+            radius: 8.0,
+            opacity: if delete_disabled { 0.35 } else { 1.0 },
+        })
+        v.row("delete", ui.Box {
+            w: .Fixed { pt: 40.0 },
+            h: .Fixed { pt: 44.0 },
+            align: .Center,
+            justify: .Center,
+            style: del_st,
+        }, |mut v| {
+            au_dict_trash_icon(mut v, "trash", 21.0, if delete_disabled { theme.text_secondary } else { theme.text })
+        })
+        if !delete_disabled {
+            v.on_click(AppAction.Click { id: delete_id.clone() })
+        }
+    })
+}
+
 priv fn au_modal_view(
     mut v: ui.View<AppAction>,
     n: AppNode,
@@ -497,7 +628,7 @@ priv fn au_modal_view(
                     w: .Fill,
                     h: .Fill,
                     min_h: 0.0,
-                    gap: 10.0,
+                    gap: MANAGER_ROW_GAP,
                 }, |mut v| {
                     for i in 0..n.children.len() {
                         au_node_view(mut v, n.children[i].clone(), theme, accent)

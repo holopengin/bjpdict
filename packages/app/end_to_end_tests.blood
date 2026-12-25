@@ -57,7 +57,7 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         let found = jp.data.search_definitions(mut db, "eat", 50u64)?
         assert found.len() == 1u64 && found[0u64].kanji == "食べる"
 
-        // Close catalog, open manager, toggle, rename, rebuild gloss.
+        // Close catalog, open manager, toggle, rebuild gloss.
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "modal:close".clone() })
         assert app.screen == .Home
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager".clone() })
@@ -67,11 +67,7 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         assert !app.manager.dictionaries[0u64].enabled
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:enabled:${did}".clone() })
         assert app.manager.dictionaries[0u64].enabled
-        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:rename:${did}".clone() })
-        let renamed = app_manager_rename(mut db, app, did, "Renamed Dict".clone())
-        assert renamed.manager.status == "Renamed to Renamed Dict"
-        assert renamed.manager.dictionaries[0u64].name == "Renamed Dict"
-        let (app, _) = app_dispatch(mut db, renamed, jp.ui.AppAction.Click { id: "manager:gloss".clone() })
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:gloss".clone() })
         assert app.manager.status == "English gloss index rebuilt"
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:close".clone() })
 

@@ -32,8 +32,6 @@ pub enum AppEffect {
     /// image; Android opens the share/OCR screen).
     OpenImage { path: str }
     SaveTextFile { path: str, text: str }
-    /// A host-driven text-entry dialog is needed to rename a dictionary.
-    PromptRename { id: i64, current: str }
     /// Open a `.zip` picker and import the chosen dictionary.
     ChooseImportZip
 }
@@ -88,6 +86,8 @@ pub struct AppState {
     pub dark: bool = true
     pub status: str = ""
     pub toast: Option<str> = .None
+    /// Host-monotonic deadline for clearing `toast`; 0 means unset.
+    pub toast_expires_ns: u64 = 0u64
     pub denial_shown: bool = false
     pub catalog: CatalogUiState = CatalogUiState {}
     pub manager: ManagerUiState = ManagerUiState {}
@@ -106,6 +106,26 @@ pub struct AppState {
 
 pub fn AppState.new(settings: jp.data.AppSettings, dark: bool) -> AppState {
     AppState { settings: settings.clone(), dark }
+}
+
+pub const APP_TOAST_DURATION_NS: u64 = 3_000_000_000u64;
+
+/// Arm a newly shown toast or clear it once its 3-second host deadline passes.
+pub fn app_toast_sync(s: AppState, now_ns: u64) -> AppState {
+    if s.toast is .None {
+        if s.toast_expires_ns == 0u64 { return s.clone() }
+        return AppState { toast_expires_ns: 0u64, ..s.clone() }
+    }
+    if s.toast_expires_ns == 0u64 {
+        return AppState {
+            toast_expires_ns: std.u64.saturating_add(now_ns, APP_TOAST_DURATION_NS),
+            ..s.clone()
+        }
+    }
+    if now_ns >= s.toast_expires_ns {
+        return AppState { toast: .None, toast_expires_ns: 0u64, ..s.clone() }
+    }
+    s.clone()
 }
 
 pub fn app_effective_screen(s: AppState) -> AppScreen {
