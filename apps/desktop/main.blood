@@ -276,6 +276,7 @@ fn launcher_process(
             .Click { id } => id.clone(),
             .ClickValue { .. } => "".clone(),
             .SetText { .. } => "".clone(),
+            .DragHandle { .. } => "".clone(),
         }
         let _ = is_click
         let _ = mut_click_id
@@ -395,8 +396,7 @@ fn launcher_process(
 fn desktop_fonts() -> ui.app.FontSet needs { jp.app.AppPlatform } {
     let dir = jp.app.AppPlatform.asset_dir()
     let fonts = ui.app.FontSet.new()
-    fonts.add(ui.FACE_USER, "${dir}/fonts/NotoSansJP-Regular.ttf".clone(), 0u8)
-    fonts.add(ui.FACE_USER, "${dir}/fonts/NotoSerifJP-Regular.ttf".clone(), 1u8)
+    fonts.add(ui.FACE_USER, "${dir}/fonts/NotoSerifJP-Regular.ttf".clone(), 0u8)
     fonts
 }
 

@@ -21,7 +21,7 @@ pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-pub const BLOOD_DRIP_EXTENT: f32 = 26.0;
+pub const BLOOD_DRIP_EXTENT: f32 = 34.0;
 
 pub fn blood_seed(key: str) -> u32 {
     let h: u64 = 14695981039346656037u64
@@ -38,6 +38,11 @@ priv fn blood_mix(a: u32, b: u32) -> u32 {
     x ^ (x >> 16u32)
 }
 
+priv fn blood_smooth(t: f32) -> f32 {
+    let c = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    c * c * (3.0 - 2.0 * c)
+}
+
 pub fn blood_drips<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -51,18 +56,19 @@ pub fn blood_drips<Msg>(
     let total_h = h + BLOOD_DRIP_EXTENT
     v.canvas(key, ui.Size { w, h: total_h }, |mut c, t| {
         let now_ms: f64 = ui.Time.millis(t)
-        let count: u64 = if w >= 300.0 { 28u64 }
-            else if w >= 180.0 { 20u64 }
-            else if w >= 100.0 { 14u64 }
-            else if w >= 50.0 { 9u64 }
-            else if w >= 28.0 { 5u64 }
+        let count: u64 = if w >= 300.0 { 30u64 }
+            else if w >= 180.0 { 22u64 }
+            else if w >= 100.0 { 15u64 }
+            else if w >= 50.0 { 10u64 }
+            else if w >= 28.0 { 6u64 }
             else { 3u64 }
         let top = if h > 1.0 { h - 1.0 } else { 0.0 }
+        let canvas_bottom = h + BLOOD_DRIP_EXTENT
         let i: u64 = 0u64
         while i < count {
             let h1 = blood_mix(seed, i.to_u32())
             let h2 = blood_mix(h1, 0x7F4A7C15u32)
-            let period_ms: f64 = 620.0 + ((h1 % 1000u32).to_f64() / 1000.0) * 1950.0
+            let period_ms: f64 = 1500.0 + ((h1 % 1000u32).to_f64() / 1000.0) * 2300.0
             let phase: f64 = (h2 % 1000u32).to_f64() / 1000.0
             let cyc_pos: f64 = now_ms / period_ms + phase
             let cyc_floor: f64 = std.f64.floor(cyc_pos)
@@ -72,18 +78,20 @@ pub fn blood_drips<Msg>(
             let hx = blood_mix(hc, 0xA511E9B3u32)
             let frac = (hc % 1000u32).to_f32() / 1000.0
             let x = if w > 8.0 { 3.0 + frac * (w - 6.0) } else { w * 0.5 }
-            let max_len = 8.0 + ((hx % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 9.0)
-            let sw = 1.6 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 2.8
+            let max_len = 10.0 + ((hx % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 14.0)
+            let sw = 1.7 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 2.6
             let bead = ui.canvas.StrokeStyle {
-                width: sw + 1.8,
+                width: sw + 2.0,
                 ink: accent,
                 caps: ui.CAP_ROUND,
-                drift: ui.canvas.Drift.Breathe { period_ns: 1_400_000_000u64, low: 0.78 },
+                drift: ui.canvas.Drift.Breathe { period_ns: 1_400_000_000u64, low: 0.82 },
             }
             c.line(ui.canvas.Pt.new(x, top - 0.55), ui.canvas.Pt.new(x, top + 0.55), bead)
-            if local < 0.97 {
-                let head_y = top + max_len * local
-                if head_y > top + 0.6 {
+            if local < 0.58 {
+                // Drop swells downward from the bead, still attached to its trail.
+                let grow = blood_smooth(local / 0.58)
+                let head_y = top + max_len * grow
+                if head_y > top + 0.5 {
                     let trail = ui.canvas.StrokeStyle {
                         width: sw,
                         ink: accent,
@@ -91,11 +99,41 @@ pub fn blood_drips<Msg>(
                     }
                     c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, head_y), trail)
                     let drop = ui.canvas.StrokeStyle {
-                        width: sw + 1.2,
+                        width: sw + 1.6,
                         ink: accent,
                         caps: ui.CAP_ROUND,
                     }
-                    c.line(ui.canvas.Pt.new(x, head_y - 0.4), ui.canvas.Pt.new(x, head_y + 0.4), drop)
+                    c.line(ui.canvas.Pt.new(x, head_y - 0.8), ui.canvas.Pt.new(x, head_y + 0.8), drop)
+                }
+            } else {
+                // Drop detaches and accelerates off the canvas; the trail drains back to the bead.
+                let u = (local - 0.58) / 0.42
+                let fall = u * u
+                let travel = canvas_bottom + 10.0 - (top + max_len)
+                let drop_y = top + max_len + fall * travel
+                let wobble = std.f32.sin(u * 9.0 + frac * 6.28318) * (1.0 + u * 1.5)
+                if drop_y < canvas_bottom + 3.0 {
+                    let stretch = 2.0 + u * 3.2
+                    let drop = ui.canvas.StrokeStyle {
+                        width: sw + 2.0 - u * 0.6,
+                        ink: accent,
+                        caps: ui.CAP_ROUND,
+                    }
+                    c.line(
+                        ui.canvas.Pt.new(x + wobble, drop_y - stretch),
+                        ui.canvas.Pt.new(x + wobble, drop_y + stretch),
+                        drop,
+                    )
+                }
+                let retract = blood_smooth(if u > 0.05 { (u - 0.05) / 0.95 } else { 0.0 })
+                let trail_len = max_len * (1.0 - retract)
+                if trail_len > 0.5 {
+                    let trail = ui.canvas.StrokeStyle {
+                        width: sw * (1.0 - retract * 0.25),
+                        ink: ui.Color.scale_alpha(accent, 1.0 - retract * 0.25),
+                        caps: ui.CAP_ROUND,
+                    }
+                    c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, top + trail_len), trail)
                 }
             }
             i += 1u64

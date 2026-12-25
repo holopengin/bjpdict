@@ -53,6 +53,8 @@ pub struct ManagerUiState {
     pub loading: bool = false
     pub busy_label: str = ""
     pub status: str = ""
+    /// A dictionary reorder handle is currently held down.
+    pub drag_active: bool = false
 }
 
 pub struct BookmarkUiState {

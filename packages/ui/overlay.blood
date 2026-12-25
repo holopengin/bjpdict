@@ -30,6 +30,7 @@ pub struct OverlayModel {
     pub overlay_screenshot_alpha: f32 = IMAGE_OPACITY
     pub copy_menu: Vec<jp.core.CopyTarget> = []
     pub neighbors_scroll_x: f32 = 0.0
+    pub face: jp.core.FontFace = .Sans
 }
 
 pub fn OverlayModel.points_per_px(model: OverlayModel) -> f32 {
@@ -126,11 +127,14 @@ pub struct OverlayLayout {
     pub blood_wave_start_ns: u64 = 0u64
 }
 
-pub const BLOOD_WAVE_DURATION_NS: u64 = 950_000_000u64;
+pub const BLOOD_WAVE_DURATION_NS: u64 = 1_200_000_000u64;
 
 priv fn blood_wave_x(base: f32, w: f32, h: f32, y: f32, phase: f32, dir: f32) -> f32 {
-    let wave = std.f32.sin(y * 0.017 * dir + phase) * 24.0
-    let diag = (y / h - 0.5) * w * 0.11 * dir
+    let ny = if h > 1.0 { y / h } else { 0.0 }
+    let amp = if w > 1.0 { w * 0.075 } else { 0.0 }
+    let wave = std.f32.sin(ny * 11.0 + phase) * amp
+        + std.f32.sin(ny * 23.0 - phase * 1.7) * amp * 0.35
+    let diag = (ny - 0.5) * w * 0.16 * dir
     base * w + wave - diag
 }
 
@@ -139,37 +143,57 @@ pub fn paint_blood_wave(mut c: ui.canvas.Ctx, w: f32, h: f32, progress: f32, acc
     let p = if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }
     let in_p = if p < 0.42 { p / 0.42 } else { 1.0 }
     let out_p = if p <= 0.42 { 0.0 } else { (p - 0.42) / 0.58 }
-    let front_base = -0.25 + in_p * 1.55
-    let trail_base = -0.25 + out_p * 1.55
-    let rows: u64 = 28u64
+    let front_base = -0.38 + in_p * 1.76
+    let trail_base = -0.38 + out_p * 1.76
+    let rows: u64 = 40u64
     let row_h = h / rows.to_f32()
-    let ink = ui.Color.srgb(0xdcu8, 0x1fu8, 0x3au8, 0.92)
-    let edge = ui.Color.srgb(0x76u8, 0x0au8, 0x17u8, 0.96)
+    let ink = ui.Color.srgb(0x8fu8, 0x0au8, 0x18u8, 0.94)
+    let deep = ui.Color.srgb(0x62u8, 0x05u8, 0x10u8, 0.96)
+    let edge = ui.Color.srgb(0xb8u8, 0x12u8, 0x24u8, 0.98)
+    let highlight = ui.Color.with_alpha(accent, 0.95)
     let row: u64 = 0u64
     while row < rows {
         let y0 = row.to_f32() * row_h
         let y1 = y0 + row_h
         let ym = (y0 + y1) * 0.5
-        let xf = blood_wave_x(front_base, w, h, ym, p * 18.0, 1.0)
-        let xt = blood_wave_x(trail_base, w, h, ym, -p * 15.0, -1.0)
+        let xf = blood_wave_x(front_base, w, h, ym, p * 20.0, 1.0)
+        let xt = blood_wave_x(trail_base, w, h, ym, -p * 17.0, -1.0)
         if xf > xt + 0.5 {
             c.tri_solid(ui.canvas.Pt.new(xt, y0), ui.canvas.Pt.new(xf, y0), ui.canvas.Pt.new(xf, y1), ink, 0u32)
             c.tri_solid(ui.canvas.Pt.new(xt, y0), ui.canvas.Pt.new(xf, y1), ui.canvas.Pt.new(xt, y1), ink, 0u32)
+            let band = (xt + xf) * 0.5
+            let bx0 = if band > xt { band } else { xt }
+            let bx1 = if band + 18.0 < xf { band + 18.0 } else { xf }
+            if bx1 > bx0 + 0.5 {
+                let shade = ui.Color.scale_alpha(deep, 0.35)
+                c.tri_solid(ui.canvas.Pt.new(bx0, y0), ui.canvas.Pt.new(bx1, y0), ui.canvas.Pt.new(bx1, y1), shade, 0u32)
+                c.tri_solid(ui.canvas.Pt.new(bx0, y0), ui.canvas.Pt.new(bx1, y1), ui.canvas.Pt.new(bx0, y1), shade, 0u32)
+            }
         }
         row += 1u64
     }
-    let edge_st = ui.canvas.StrokeStyle { width: 10.0, ink: edge, caps: ui.CAP_ROUND }
-    let hi_st = ui.canvas.StrokeStyle { width: 3.0, ink: accent, caps: ui.CAP_ROUND }
+    let edge_st = ui.canvas.StrokeStyle { width: 11.0, ink: edge, caps: ui.CAP_ROUND }
+    let hi_st = ui.canvas.StrokeStyle { width: 3.5, ink: highlight, caps: ui.CAP_ROUND }
     if in_p > 0.0 && in_p < 1.0 {
         let r: u64 = 0u64
         while r < rows {
             let y0 = r.to_f32() * row_h
             let y1 = y0 + row_h
-            let x0 = blood_wave_x(front_base, w, h, y0, p * 18.0, 1.0)
-            let x1 = blood_wave_x(front_base, w, h, y1, p * 18.0, 1.0)
+            let x0 = blood_wave_x(front_base, w, h, y0, p * 20.0, 1.0)
+            let x1 = blood_wave_x(front_base, w, h, y1, p * 20.0, 1.0)
             c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), edge_st)
-            c.line(ui.canvas.Pt.new(x0 - 3.0, y0), ui.canvas.Pt.new(x1 - 3.0, y1), hi_st)
+            c.line(ui.canvas.Pt.new(x0 - 4.0, y0), ui.canvas.Pt.new(x1 - 4.0, y1), hi_st)
             r += 1u64
+        }
+        let drop_st = ui.canvas.StrokeStyle { width: 5.0, ink: edge, caps: ui.CAP_ROUND }
+        let d: u64 = 0u64
+        while d < 11u64 {
+            let y = h * ((d.to_f32() + 0.5) / 11.0) + std.f32.sin(p * 24.0 + d.to_f32()) * 14.0
+            let x = blood_wave_x(front_base, w, h, y, p * 20.0, 1.0) + 12.0 + (d % 3u64).to_f32() * 8.0
+            if x > -10.0 && x < w + 10.0 {
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 1.0, y + 1.0), drop_st)
+            }
+            d += 1u64
         }
     }
     if out_p > 0.0 && out_p < 1.0 {
@@ -177,20 +201,20 @@ pub fn paint_blood_wave(mut c: ui.canvas.Ctx, w: f32, h: f32, progress: f32, acc
         while r < rows {
             let y0 = r.to_f32() * row_h
             let y1 = y0 + row_h
-            let x0 = blood_wave_x(trail_base, w, h, y0, -p * 15.0, -1.0)
-            let x1 = blood_wave_x(trail_base, w, h, y1, -p * 15.0, -1.0)
+            let x0 = blood_wave_x(trail_base, w, h, y0, -p * 17.0, -1.0)
+            let x1 = blood_wave_x(trail_base, w, h, y1, -p * 17.0, -1.0)
             c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), edge_st)
+            c.line(ui.canvas.Pt.new(x0 + 4.0, y0), ui.canvas.Pt.new(x1 + 4.0, y1), hi_st)
             r += 1u64
         }
-    }
-    // A few flying droplets trailing the leading edge.
-    if in_p > 0.12 && in_p < 0.98 {
-        let drop_st = ui.canvas.StrokeStyle { width: 4.0, ink: edge, caps: ui.CAP_ROUND }
+        let drop_st = ui.canvas.StrokeStyle { width: 4.5, ink: edge, caps: ui.CAP_ROUND }
         let d: u64 = 0u64
-        while d < 9u64 {
-            let y = h * ((d.to_f32() + 0.5) / 9.0) + std.f32.sin(p * 22.0 + d.to_f32()) * 16.0
-            let x = blood_wave_x(front_base, w, h, y, p * 18.0, 1.0) + 14.0 + (d % 3u64).to_f32() * 9.0
-            c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 2.0, y + 9.0), drop_st)
+        while d < 10u64 {
+            let y = h * ((d.to_f32() + 0.5) / 10.0) + std.f32.sin(p * 26.0 + d.to_f32() * 1.3) * 15.0
+            let x = blood_wave_x(trail_base, w, h, y, -p * 17.0, -1.0) - 10.0 - (d % 3u64).to_f32() * 9.0
+            if x > -10.0 && x < w + 10.0 {
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.5, y + 2.5), drop_st)
+            }
             d += 1u64
         }
     }
@@ -519,6 +543,7 @@ pub fn overlay_view(
             guard_top,
             guard_bottom,
             translucent: layout.translucent,
+            face: model.face,
         }
         glyph_layer(mut v, glyph_model, theme, glyph_opts)
 
@@ -1010,6 +1035,7 @@ pub fn overlay_model_from_snapshot(snapshot: jp.core.ViewSnapshot) -> OverlayMod
         show_diff: snapshot.show_diff,
         diff: false,
         overlay_screenshot_alpha: snapshot.overlay_screenshot_alpha,
+        face: snapshot.face,
     }
 }
 

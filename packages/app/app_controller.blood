@@ -97,6 +97,14 @@ pub fn app_dispatch(
                 (cur.clone(), empty_effects)
             }
         }
+        .DragHandle { active } => {
+            let empty_effects: Vec<AppEffect> = []
+            let next = AppState {
+                manager: ManagerUiState { drag_active: active, ..cur.manager.clone() },
+                ..cur.clone()
+            }
+            (next, empty_effects)
+        }
     }
     if next.settings != cur.settings {
         let _ = app_save_settings(next.clone())

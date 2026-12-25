@@ -560,12 +560,14 @@ priv fn au_dictionary_row(
             let drag_id = dict_id.clone()
             v.on_drag(|ev: ui.DragEvent| -> Option<AppAction> {
                 match ev.kind {
+                    .Start => Option<AppAction>.Some(AppAction.DragHandle { active: true }),
+                    .Cancel => Option<AppAction>.Some(AppAction.DragHandle { active: false }),
                     .End => {
                         let steps = std.f32.round(ev.dy / MANAGER_ROW_STEP).to_i32()
                         let raw = from.to_i32() + steps
                         let target = if raw < 0i32 { 0u64 } else { raw.to_u64() }
                         if target == from {
-                            Option<AppAction>.None
+                            Option<AppAction>.Some(AppAction.DragHandle { active: false })
                         } else {
                             Option<AppAction>.Some(AppAction.Click {
                                 id: "manager:move:${drag_id}:${target}".clone(),
@@ -976,6 +978,7 @@ priv fn au_test_on(mut s: AuTestState, move msg: AppAction, move cmds: ui.Cmds<A
         }
         .ClickValue { .. } => s.values += 1u64,
         .SetText { .. } => (),
+        .DragHandle { .. } => (),
     }
     cmds
 }

@@ -46,6 +46,7 @@ pub fn app_manager_open(
             loading: false,
             busy_label: "".clone(),
             status: "".clone(),
+            drag_active: false,
         },
         ..s.clone()
     }
@@ -179,7 +180,7 @@ pub fn app_manager_move_to(
     let inserted = try { list.insert(target, item.clone())?; true } catch { _ => false }
     if !inserted { return s.clone() }
     let saved = AppState {
-        manager: ManagerUiState { dictionaries: list.clone(), ..s.manager.clone() },
+        manager: ManagerUiState { dictionaries: list.clone(), drag_active: false, ..s.manager.clone() },
         ..s.clone()
     }
     let ok: bool = try {
@@ -194,7 +195,11 @@ pub fn app_manager_move_to(
     }
     if !ok {
         argv_noop()
-        return manager_set_status(s.clone(), "Could not save dictionary order".clone())
+        let failed = AppState {
+            manager: ManagerUiState { drag_active: false, ..s.manager.clone() },
+            ..s.clone()
+        }
+        return manager_set_status(failed, "Could not save dictionary order".clone())
     }
     app_manager_refresh(mut db, saved)
 }
@@ -291,7 +296,12 @@ pub fn app_manager_click(
     if id == "manager:close" || id == "modal:close" {
         let next = AppState {
             screen: .Home,
-            manager: ManagerUiState { pending_delete: .None, busy_label: "".clone(), ..cur.manager.clone() },
+            manager: ManagerUiState {
+                pending_delete: .None,
+                busy_label: "".clone(),
+                drag_active: false,
+                ..cur.manager.clone()
+            },
             ..cur
         }
         return (next, effects)

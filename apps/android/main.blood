@@ -1032,6 +1032,12 @@ priv fn process_home_pending(
         let async_handled = false
         match action.clone() {
             .Noop => { async_handled = true }
+            .DragHandle { active } => {
+                let m = state.home.app.manager.clone()
+                state.home.app.manager = jp.app.ManagerUiState { drag_active: active, ..m }
+                state.home.dirty = true
+                async_handled = true
+            }
             .Click { id } => {
                 if id == "catalog" && state.home.app.screen == .Home
                     && state.home.app.catalog.entries.len() > 0u64 {
@@ -1307,11 +1313,6 @@ priv fn apply_screenshot(
     state.overlay.controller.session.install_deinflector(.Some(deinflector))
     state.overlay_source = .Some(frame)
     state.overlay.pending_ocr = true
-    if state.overlay.blood_wave_pending {
-        state.overlay.blood_wave_pending = false
-        state.overlay.layout.blood_wave_active = true
-        state.overlay.layout.blood_wave_start_ns = 0u64
-    }
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
     sync_overlay_editor(mut state.overlay)
     state.overlay.dirty = true
@@ -1396,6 +1397,11 @@ priv fn run_overlay_ocr(mut state: AndroidHostState) needs {
     }
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
     sync_overlay_editor(mut state.overlay)
+    if state.overlay.blood_wave_pending {
+        state.overlay.blood_wave_pending = false
+        state.overlay.layout.blood_wave_active = true
+        state.overlay.layout.blood_wave_start_ns = 0u64
+    }
     state.overlay.dirty = true
 }
 
@@ -1548,6 +1554,13 @@ priv fn handle_home_event(
         state.home.app.screen,
         state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui,
     )
+    let req = if kind == ui.engine.EV_DOWN
+        && state.home.app.screen == .Manager
+        && state.home.app.manager.drag_active {
+        req | ui.android.REQ_CAPTURE
+    } else {
+        req
+    }
     state.surface_app = .Some(surface)
     req
 }

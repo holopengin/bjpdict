@@ -38,4 +38,6 @@ pub enum AppAction {
     Click { id: str }
     ClickValue { id: str, value: f32 }
     SetText { id: str, text: str }
+    /// Begin/end a drag on a reorder handle so hosts can capture both axes.
+    DragHandle { active: bool }
 }

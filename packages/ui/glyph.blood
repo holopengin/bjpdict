@@ -116,6 +116,15 @@ pub struct GlyphLayerOptions {
     pub guard_top: f32 = 0.0
     pub guard_bottom: f32 = 0.0
     pub translucent: bool = false
+    pub face: jp.core.FontFace = .Sans
+}
+
+/// Font slot for a glyph: the bundled serif face when requested, otherwise the
+/// bold/regular sans slots (bold only for a selected non-diff glyph).
+pub fn glyph_face_for(face: jp.core.FontFace, selected: bool, diff: bool) -> u8 {
+    if face == .Serif { ui.FACE_USER }
+    else if selected && !diff { ui.FACE_BOLD }
+    else { ui.FACE_REGULAR }
 }
 
 /// Parse a glyph element's key, `glyph-{line}-{char}`.
@@ -377,7 +386,7 @@ pub fn glyph_layer(
                     else if selected { highlight_color() }
                     else if line.screen_text { screen_text_color() }
                     else { ocr_color() }
-                let face = if selected && !options.diff { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+                let face = glyph_face_for(options.face, selected, options.diff)
                 let font = ui.Font.aligned(
                     if options.zoom_mode is ZoomMode.Relayout { size * scale } else { size },
                     face,
@@ -434,6 +443,14 @@ pub fn glyph_layer(
             _ => .Pass,
         }
     })
+}
+
+test "glyph font face selects serif slot and keeps selected sans bold" {
+    assert glyph_face_for(.Serif, false, false) == ui.FACE_USER
+    assert glyph_face_for(.Serif, true, false) == ui.FACE_USER
+    assert glyph_face_for(.Sans, false, false) == ui.FACE_REGULAR
+    assert glyph_face_for(.Sans, true, false) == ui.FACE_BOLD
+    assert glyph_face_for(.Sans, true, true) == ui.FACE_REGULAR
 }
 
 test "parse glyph key round trips" {

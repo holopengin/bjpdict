@@ -72,12 +72,6 @@ class OcrAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                toggleOverlay()
-                return true
-            }
-        }
         val view = overlay
         if (view != null && event.keyCode == KeyEvent.KEYCODE_BACK) {
             // Accessibility overlay windows do not receive Back through the
