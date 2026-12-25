@@ -189,7 +189,7 @@ fn catalog_modal_body(s: AppState) -> jp.ui.AppNode {
     }
 }
 
-priv fn catalog_filter_one(values: [str], remove: str) -> Vec<str> {
+pub fn catalog_filter_one(values: [str], remove: str) -> Vec<str> {
     let out: Vec<str> = []
     for v in values {
         if v != remove { out.push(v.clone()) }
@@ -311,10 +311,10 @@ pub fn app_catalog_open(mut db: jp.data.DictionaryDatabase, s: AppState) -> AppS
         catalog: CatalogUiState {
             entries,
             installed: [],
-            busy: [],
-            cancellable: [],
-            phases: [],
-            progress: [],
+            busy: s.catalog.busy.clone(),
+            cancellable: s.catalog.cancellable.clone(),
+            phases: s.catalog.phases.clone(),
+            progress: s.catalog.progress.clone(),
             banner: "".clone(),
             pending_remove: .None,
         },
@@ -366,6 +366,22 @@ pub fn app_catalog_install(
         c = catalog_set_phase(c, id.clone(), "Download unavailable — no connection".clone())
         return AppState { catalog: c, ..s.clone() }
     }
+    app_catalog_finish_install(mut db, AppState { catalog: c, ..s.clone() }, id)
+}
+
+/// Verify and import an already-downloaded catalog artifact. Android uses this
+/// after its asynchronous download completes; desktop/tests call it via
+/// `app_catalog_install`.
+pub fn app_catalog_finish_install(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> AppState needs { std.sys.Fs, std.sys.Clock, AppPlatform } {
+    let Some(entry) = catalog_find_entry(s.catalog.clone(), id.clone()) else { return s.clone() }
+    let file_name = catalog_file_name(entry.clone())
+    let dir = "${AppPlatform.data_dir()}/downloads"
+    let dest = "${dir}/${file_name}"
+    let c = s.catalog.clone()
     c.cancellable = catalog_filter_one(c.cancellable.view_of(), id.clone())
     c = catalog_set_phase(
         c,
@@ -456,10 +472,8 @@ pub fn app_catalog_click(
         return AppState {
             screen: .Home,
             catalog: CatalogUiState {
-                entries: cur.catalog.entries.clone(),
-                installed: cur.catalog.installed.clone(),
-                banner: cur.catalog.banner.clone(),
-                ..CatalogUiState {}
+                pending_remove: .None,
+                ..cur.catalog.clone()
             },
             ..cur
         }

@@ -23,6 +23,43 @@ pub struct NeighborsLayout {
     pub width: f32 = SHEET_NEIGHBOR_COLUMN_WIDTH
     pub viewport_h: f32 = 600.0
     pub long_press_copy: bool = true
+    pub scroll_x: f32 = 0.0
+}
+
+/// Horizontal neighbour strip metrics: total content width and the selected
+/// chip's left edge and width, all in logical points including strip padding.
+pub fn neighbor_horizontal_metrics(
+    counts: [u64],
+    selected_line: u64,
+    selected_char: u64,
+) -> (f32, f32, f32) {
+    let gap = CHIPS_NEIGHBOR_GAP
+    let size = CHIPS_NEIGHBOR_SIZE
+    let x = 4.0
+    let first = true
+    let any_line = false
+    let sel_left = 0.0
+    let found = false
+    for li in 0..counts.len() {
+        let n = counts[li]
+        if n == 0u64 { continue }
+        if any_line {
+            if !first { x += gap }
+            x += 1.0
+        }
+        any_line = true
+        for ci in 0..n {
+            if !first { x += gap }
+            first = false
+            if li == selected_line && ci == selected_char {
+                sel_left = x
+                found = true
+            }
+            x += size
+        }
+    }
+    let total = x + 4.0
+    (total, if found { sel_left } else { 0.0 }, size)
 }
 
 /// Desktop chip rule: vertical presentation forms in landscape, plain text in
@@ -78,15 +115,108 @@ pub fn neighbors_strip(
             ev_neighbor_children(mut v, model.clone(), theme, vertical, vertical_forms)
         })
     } else {
-        v.row(strip_key, ui.Box {
+        let clip_st = v.style(ui.Style {
+            bg: .Some(theme.card),
+            radius: CHIPS_STRIP_RADIUS,
+            clip_children: true,
+        })
+        let view_w = if layout.viewport_w > 1.0 { layout.viewport_w } else { 411.0 }
+        let offset = if layout.scroll_x > 0.0 { layout.scroll_x } else { 0.0 }
+        v.stack(strip_key, ui.Box {
             w: .Fill,
             h: .Fixed { pt: CHIPS_STRIP_HEIGHT },
-            style: strip_st,
-            gap: gap,
-            align: .Center,
-            pad: ui.Insets.all(pad),
+            style: clip_st,
         }, |mut v| {
-            ev_neighbor_children(mut v, model.clone(), theme, vertical, vertical_forms)
+            let x = pad - offset
+            let first = true
+            let any_line = false
+            for li in 0..model.lines.len() {
+                let line = model.lines[li].clone()
+                if line.chars.len() == 0u64 { continue }
+                if any_line {
+                    if !first { x += gap }
+                    let sx = x
+                    if sx >= 0.0 && sx < view_w {
+                        let sep_st = v.style(ui.Style { bg: .Some(theme.separator) })
+                        v.col("nb-sep-slot-${li}", ui.Box {
+                            w: .Fill,
+                            h: .Fixed { pt: CHIPS_STRIP_HEIGHT },
+                            pad: ui.Insets {
+                                left: sx,
+                                right: 0.0,
+                                top: (CHIPS_STRIP_HEIGHT - CHIPS_NEIGHBOR_SEPARATOR_HEIGHT) * 0.5,
+                                bottom: 0.0,
+                            },
+                        }, |mut v| {
+                            v.rect("vsep${li}", ui.Box {
+                                style: sep_st,
+                                w: .Fixed { pt: 1.0 },
+                                h: .Fixed { pt: CHIPS_NEIGHBOR_SEPARATOR_HEIGHT },
+                            })
+                        })
+                    }
+                    x += 1.0
+                }
+                any_line = true
+                let line_no = line.line
+                for ci in 0..line.chars.len() {
+                    if !first { x += gap }
+                    first = false
+                    let sx = x
+                    let ch = line.chars[ci].clone()
+                    let selected = line_no == model.selected_line && ci == model.selected_char
+                    let label = chip_label(ch.clone(), vertical_forms)
+                    let key = if selected {
+                        "neighbor-selected-${line_no}-${ci}"
+                    } else {
+                        "neighbor-${line_no}-${ci}"
+                    }
+                    let cst = v.style(ui.Style {
+                        bg: .Some(if selected { theme.indicator } else { theme.control_off }),
+                        radius: CHIPS_NEIGHBOR_RADIUS,
+                        font: type_font_pt(16.0, 500),
+                        color: .Some(theme.text),
+                        text_align: .Some(.Center),
+                    })
+                    let msg = if selected {
+                        OverlayAction.Alternatives { line: line_no, char: ci }
+                    } else {
+                        OverlayAction.Lookup { line: line_no, char: ci }
+                    }
+                    if sx >= 0.0 && sx < view_w {
+                        v.col("nb-slot-${line_no}-${ci}", ui.Box {
+                            w: .Fill,
+                            h: .Fixed { pt: CHIPS_STRIP_HEIGHT },
+                            pad: ui.Insets {
+                                left: sx,
+                                right: 0.0,
+                                top: (CHIPS_STRIP_HEIGHT - CHIPS_NEIGHBOR_SIZE) * 0.5,
+                                bottom: 0.0,
+                            },
+                        }, |mut v| {
+                            v.button_box(
+                                key,
+                                label,
+                                .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                cst,
+                                msg,
+                            )
+                            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<OverlayAction> {
+                                let gx = ev.x + ev.rect.x
+                                match ev.kind {
+                                    .Down { .. } => .Send(OverlayAction.NeighborDown { x: gx }),
+                                    .Move => .Send(OverlayAction.NeighborMove { x: gx }),
+                                    .Up { .. } => .Send(OverlayAction.NeighborUp { x: gx, line: line_no, char: ci }),
+                                    .Cancel => .Send(OverlayAction.NeighborCancel),
+                                    _ => .Pass,
+                                }
+                            })
+                        })
+                    }
+                    x += CHIPS_NEIGHBOR_SIZE
+                }
+            }
         })
     }
 }
@@ -160,6 +290,13 @@ test "chip label maps vertical forms only when requested" {
     assert chip_label("あ", true) == "あ"
 }
 
+test "horizontal neighbour metrics place selected chip and total width" {
+    let (total, left, width) = neighbor_horizontal_metrics([2u64, 1u64], 1u64, 0u64)
+    assert total == 4.0 + 34.0 + 4.0 + 34.0 + 4.0 + 1.0 + 4.0 + 34.0 + 4.0
+    assert left == 4.0 + 34.0 + 4.0 + 34.0 + 4.0 + 1.0 + 4.0
+    assert width == 34.0
+}
+
 test "selected offset centres and clamps at zero" {
     assert selected_scroll_offset(0.0, 34.0, 300.0) == 0.0
     assert selected_scroll_offset(100.0, 34.0, 300.0) == 0.0
@@ -180,6 +317,9 @@ priv fn nb_test_model() -> NeighborsModel {
 struct NbTestState {
     lookups: u64 = 0u64
     alts: u64 = 0u64
+    downs: u64 = 0u64
+    moves: u64 = 0u64
+    ups: u64 = 0u64
 }
 
 priv fn nb_test_draw(_s: NbTestState, mut v: ui.View<OverlayAction>) {
@@ -193,9 +333,26 @@ priv fn nb_test_on(mut s: NbTestState, move msg: OverlayAction, move cmds: ui.Cm
     match msg {
         .Lookup { .. } => s.lookups += 1u64,
         .Alternatives { .. } => s.alts += 1u64,
+        .NeighborDown { .. } => s.downs += 1u64,
+        .NeighborMove { .. } => s.moves += 1u64,
+        .NeighborUp { .. } => s.ups += 1u64,
         _ => (),
     }
     cmds
+}
+
+test "horizontal strip pointer input routes neighbor actions" {
+    let app = NbTestState {}
+    let w = ui.Scene.open<OverlayAction>(64, 411.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, nb_test_draw)
+    let state = NbTestState {}
+    w.input_with(mut state, ui.Input.Down { x: 20.0, y: 20.0 }, nb_test_draw, nb_test_on)
+    w.input_with(mut state, ui.Input.Move { x: 30.0, y: 20.0 }, nb_test_draw, nb_test_on)
+    w.input_with(mut state, ui.Input.Up { x: 52.0, y: 20.0 }, nb_test_draw, nb_test_on)
+    assert state.downs == 1u64
+    assert state.moves == 1u64
+    assert state.ups == 1u64
 }
 
 test "horizontal strip renders and actions route" {
@@ -205,10 +362,10 @@ test "horizontal strip renders and actions route" {
     let _ = w.step_with(app, mut shell, ui.OutlineText {}, nb_test_draw)
     let strip = ui.key("root").child("neighbor-strip")
     assert w.slab.v.decl.find(strip) is Option.Some(_)
-    assert w.slab.v.decl.find(strip.child("neighbor-selected-1-0")) is Option.Some(_)
+    assert w.slab.v.decl.find(strip.child("nb-slot-1-0").child("neighbor-selected-1-0")) is Option.Some(_)
     let state = NbTestState {}
-    w.input_with(mut state, .Activate { id: strip.child("neighbor-0-0") }, nb_test_draw, nb_test_on)
-    w.input_with(mut state, .Activate { id: strip.child("neighbor-selected-1-0") }, nb_test_draw, nb_test_on)
+    w.input_with(mut state, .Activate { id: strip.child("nb-slot-0-0").child("neighbor-0-0") }, nb_test_draw, nb_test_on)
+    w.input_with(mut state, .Activate { id: strip.child("nb-slot-1-0").child("neighbor-selected-1-0") }, nb_test_draw, nb_test_on)
     assert state.lookups == 1u64 && state.alts == 1u64
 }
 

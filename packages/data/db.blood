@@ -187,7 +187,9 @@ priv fn db_entries_from(rs: bsqlite.RowSet) -> Vec<jp.core.DictionaryEntry> {
 }
 
 pub fn DictionaryDatabase.open(path: str) -> DictionaryDatabase needs { std.sys.Fs } fails { bsqlite.Error } {
-    let inner = bsqlite.Database.open_rw(path)?
+    // The dictionary file is app-owned and written only through this module, so
+    // skip the full-file B-tree admission walk that dominates Android open time.
+    let inner = bsqlite.Database.open_rw_trusted(path)?
     let db = DictionaryDatabase { inner }
     errdefer DictionaryDatabase.close(move db)
     db.init_schema()?
@@ -459,33 +461,48 @@ pub fn DictionaryDatabase.find_by_texts(
     texts: [str],
 ) -> Vec<jp.core.DictionaryEntry>  needs { std.sys.Fs } fails { bsqlite.Error } {
     if texts.len == 0u64 { return [] }
-    let placeholders = ""
-    let i: u64 = 0u64
-    while i < texts.len {
-        if i > 0u64 { placeholders.push(",") }
-        placeholders.push("?")
-        i += 1u64
+    let metas = db.get_all_dictionaries()?
+    // bsqlite plans IN lists as full table scans, so probe each key through a
+    // single-column equality query that can use the secondary index.
+    let sql_kanji = "SELECT id, kanji, reading, definitions, rules, popularity,
+                            dictionary_id, onyomi, kunyomi, jlpt
+                     FROM dictionary WHERE kanji = ?"
+    let sql_reading = "SELECT id, kanji, reading, definitions, rules, popularity,
+                              dictionary_id, onyomi, kunyomi, jlpt
+                       FROM dictionary WHERE reading = ?"
+    let mut_rows: Vec<(i32, jp.core.DictionaryEntry)> = []
+    let seen: std.Set<i64> = std.Set.new<i64>()
+    for text in texts {
+        for rs in [
+            db.inner.query_params(sql_kanji, [bsqlite.OwnedVal.text(text.clone())])?,
+            db.inner.query_params(sql_reading, [bsqlite.OwnedVal.text(text.clone())])?,
+        ] {
+            let row_count = rs.len()
+            let r: u64 = 0u64
+            while r < row_count {
+                let entry = db_entry_at(rs, r)
+                if seen.insert(entry.id) {
+                    for meta in metas {
+                        if meta.id == entry.dictionary_id && meta.enabled {
+                            mut_rows.push((meta.priority, entry.clone()))
+                            break
+                        }
+                    }
+                }
+                r += 1u64
+            }
+        }
     }
-    let sql = "SELECT d.id, d.kanji, d.reading, d.definitions, d.rules, d.popularity,
-                    d.dictionary_id, d.onyomi, d.kunyomi, d.jlpt
-             FROM dictionary d
-             JOIN dictionary_meta m ON d.dictionary_id = m.id
-             WHERE m.enabled = 1
-               AND (d.kanji IN (${placeholders}) OR d.reading IN (${placeholders}))
-             ORDER BY m.priority ASC, d.popularity DESC"
-    let params: Vec<bsqlite.OwnedVal> = []
-    let j: u64 = 0u64
-    while j < texts.len {
-        params.push(bsqlite.OwnedVal.text(texts[j]))
-        j += 1u64
-    }
-    let k: u64 = 0u64
-    while k < texts.len {
-        params.push(bsqlite.OwnedVal.text(texts[k]))
-        k += 1u64
-    }
-    let rs = db.inner.query_params(sql, params.view_of())?
-    db_entries_from(rs)
+    mut_rows.sort_by(|a: (i32, jp.core.DictionaryEntry), b: (i32, jp.core.DictionaryEntry)| -> std.Ordering {
+        let p = a.0.cmp(b.0)
+        if p != .Equal { return p }
+        if a.1.popularity > b.1.popularity { .Less }
+        else if a.1.popularity < b.1.popularity { .Greater }
+        else { a.1.id.cmp(b.1.id) }
+    })
+    let out: Vec<jp.core.DictionaryEntry> = []
+    for row in mut_rows { out.push(row.1.clone()) }
+    out
 }
 
 pub fn DictionaryDatabase.get_entry_count(mut db: DictionaryDatabase) -> i64  needs { std.sys.Fs } fails { bsqlite.Error } {

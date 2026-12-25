@@ -90,6 +90,8 @@ class OcrAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun hasOverlay(): Boolean = overlay != null
+
     fun removeOverlay() {
         val view = overlay ?: return
         overlay = null

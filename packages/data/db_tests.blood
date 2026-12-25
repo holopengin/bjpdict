@@ -80,6 +80,26 @@ test "dictionary ordering, metadata updates and built-in flag round-trip" {
     }
 }
 
+test "find_by_texts orders by priority and popularity without duplicate ids" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let low = db.insert_dictionary("Low", 5i32)?
+        let high = db.insert_dictionary("High", 1i32)?
+        let entries: [jp.core.DictionaryEntry; 3] = [
+            jp.core.DictionaryEntry.new("分".clone(), "ぶん".clone(), "[\"high-kanji\"]".clone(), "".clone(), 0i32, high),
+            jp.core.DictionaryEntry.new("ぶん".clone(), "ぶん".clone(), "[\"high-kana\"]".clone(), "".clone(), 50i32, high),
+            jp.core.DictionaryEntry.new("分".clone(), "ぶん".clone(), "[\"low\"]".clone(), "".clone(), 100i32, low),
+        ]
+        db.insert_entries(entries)?
+        let rows = db.find_by_texts(["分", "ぶん"])?
+        assert rows.len() == 3u64
+        assert rows[0u64].definitions == "[\"high-kana\"]"
+        assert rows[1u64].definitions == "[\"high-kanji\"]"
+        assert rows[2u64].definitions == "[\"low\"]"
+    }
+}
+
 test "dictionary names map ids to titles" {
     provide { std.sys.MemFs } {
         let db = DictionaryDatabase.open_in_memory()?

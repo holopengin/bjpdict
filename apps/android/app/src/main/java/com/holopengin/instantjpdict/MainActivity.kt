@@ -25,6 +25,13 @@ open class MainActivity : Activity() {
         view.setDarkStatusBarIcons(false)
         setContentView(view)
         bloodView = view
+        HostBridge.attachView(view)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        HostBridge.attachActivity(this)
+        bloodView?.let { HostBridge.attachView(it) }
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -47,6 +54,7 @@ open class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        HostBridge.detachView(bloodView)
         HostBridge.attachActivity(null)
         super.onDestroy()
     }

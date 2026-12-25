@@ -33,6 +33,8 @@ Package {
             "bj_android_clipboard_write",
             "bj_android_clipboard_read",
             "bj_android_fetch",
+            "bj_android_start_fetch",
+            "bj_android_queue_catalog_import",
             "bj_android_capture",
             "bj_android_decode_file",
             "bj_android_open_url",

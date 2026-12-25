@@ -289,6 +289,58 @@ int32_t bj_android_fetch(const uint8_t *url, size_t url_len,
     return ok;
 }
 
+int32_t bj_android_start_fetch(const uint8_t *id, size_t id_len,
+                               const uint8_t *url, size_t url_len,
+                               const uint8_t *dest, size_t dest_len,
+                               uint64_t expected_bytes) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "startCatalogFetch",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring ji = new_jstring(env, id, id_len);
+            jstring ju = new_jstring(env, url, url_len);
+            jstring jd = new_jstring(env, dest, dest_len);
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, ji, ju, jd, (jlong)expected_bytes);
+            (*env)->DeleteLocalRef(env, ji);
+            (*env)->DeleteLocalRef(env, ju);
+            (*env)->DeleteLocalRef(env, jd);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_queue_catalog_import(const uint8_t *id, size_t id_len) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "queueCatalogImport", "(Ljava/lang/String;)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring ji = new_jstring(env, id, id_len);
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, ji);
+            (*env)->DeleteLocalRef(env, ji);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
 size_t bj_android_decode_file(const uint8_t *path, size_t path_len, uint8_t *out, size_t cap) {
     bool attached = false;
     JNIEnv *env = bridge_env(&attached);

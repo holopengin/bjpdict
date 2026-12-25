@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import org.bloodlang.ui.BloodView
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -32,6 +33,7 @@ object HostBridge {
     @Volatile private var appContext: Context? = null
     @Volatile private var currentActivity: Activity? = null
     @Volatile private var currentService: OcrAccessibilityService? = null
+    @Volatile private var currentView: BloodView? = null
     @Volatile private var launchKind: Int = 0
     @Volatile private var launchText: String = ""
     @Volatile private var extracting: Boolean = false
@@ -53,6 +55,15 @@ object HostBridge {
     @JvmStatic fun attachService(service: OcrAccessibilityService?) {
         currentService = service
         if (service != null) init(service)
+    }
+
+    @JvmStatic fun attachView(view: BloodView?) {
+        currentView = view
+        if (view != null) init(view.context)
+    }
+
+    @JvmStatic fun detachView(view: BloodView?) {
+        if (currentView === view) currentView = null
     }
 
     @JvmStatic fun setLaunch(kind: Int, text: String) {
@@ -164,6 +175,76 @@ object HostBridge {
         }
     }
 
+    @JvmStatic fun startCatalogFetch(id: String, url: String, dest: String, expectedBytes: Long): Boolean {
+        val idBytes = id.toByteArray(Charsets.UTF_8)
+        Thread {
+            var ok = false
+            val out = File(dest)
+            try {
+                val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "InstantJPDict/1.0")
+                }
+                try {
+                    val code = connection.responseCode
+                    if (code in 200..299) {
+                        val expected = if (expectedBytes > 0L) expectedBytes else connection.contentLengthLong
+                        val total = expected.coerceAtLeast(0L)
+                        out.parentFile?.mkdirs()
+                        connection.inputStream.use { input ->
+                            FileOutputStream(out).use { output ->
+                                val buffer = ByteArray(65536)
+                                var done = 0L
+                                var last = 0L
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n <= 0) break
+                                    output.write(buffer, 0, n)
+                                    done += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - last >= 80L || (total > 0L && done >= total)) {
+                                        last = now
+                                        postCatalogProgress(idBytes, done, total)
+                                    }
+                                }
+                            }
+                        }
+                        ok = true
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "catalog download failed: $url", t)
+                out.delete()
+            }
+            val payload = ByteArray(1 + idBytes.size)
+            payload[0] = if (ok) 1 else 0
+            System.arraycopy(idBytes, 0, payload, 1, idBytes.size)
+            currentView?.postEvent(104, payload)
+        }.start()
+        return true
+    }
+
+    private fun postCatalogProgress(idBytes: ByteArray, done: Long, total: Long) {
+        val view = currentView ?: return
+        val payload = ByteBuffer.allocate(16 + idBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        payload.putLong(done)
+        payload.putLong(total)
+        payload.put(idBytes)
+        view.postEvent(103, payload.array())
+    }
+
+    @JvmStatic fun queueCatalogImport(id: String): Boolean {
+        val idBytes = id.toByteArray(Charsets.UTF_8)
+        main.postDelayed({
+            currentView?.postEvent(105, idBytes)
+        }, 120L)
+        return true
+    }
+
     private fun orientBitmap(source: Bitmap, orientation: Int): Bitmap {
         val degrees = when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90
@@ -258,15 +339,28 @@ object HostBridge {
 
     @JvmStatic fun openAccessibilitySettings(): Boolean {
         val ctx = appContext ?: return false
+        val flags = if (ctx is Activity) 0 else Intent.FLAG_ACTIVITY_NEW_TASK
+        val detail = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").apply {
+            putExtra(
+                "android.intent.extra.COMPONENT_NAME",
+                android.content.ComponentName(
+                    ctx.packageName,
+                    "com.holopengin.instantjpdict.OcrAccessibilityService",
+                ),
+            )
+            addFlags(flags)
+        }
         return try {
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
+            ctx.startActivity(detail)
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "accessibility settings failed", t)
-            false
+            try {
+                ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(flags))
+                true
+            } catch (t2: Throwable) {
+                Log.w(TAG, "accessibility settings failed", t2)
+                false
+            }
         }
     }
 
@@ -294,7 +388,7 @@ object HostBridge {
 
     @JvmStatic fun closeOverlay(): Boolean {
         val service = currentService
-        if (service != null) {
+        if (service != null && service.hasOverlay()) {
             service.removeOverlay()
             return true
         }

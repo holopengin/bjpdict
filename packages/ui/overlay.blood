@@ -29,6 +29,7 @@ pub struct OverlayModel {
     pub diff: bool = false
     pub overlay_screenshot_alpha: f32 = IMAGE_OPACITY
     pub copy_menu: Vec<jp.core.CopyTarget> = []
+    pub neighbors_scroll_x: f32 = 0.0
 }
 
 pub fn OverlayModel.points_per_px(model: OverlayModel) -> f32 {
@@ -266,14 +267,17 @@ pub fn overlay_view(
             .Some(b) => b,
             .None => {
                 let anchor_y: Option<f32> = match model.panel_anchor() {
-                    .Some(pair) => char_center_y(model.lines.view_of(), pair.0, pair.1, pp),
+                    .Some(pair) => match char_center_y(model.lines.view_of(), pair.0, pair.1, pp) {
+                        .Some(y) => .Some(y * view_scale + view_ty),
+                        .None => .None,
+                    },
                     .None => Option<f32>.None,
                 }
-                panel_opens_at_top(ih, sheet_h, bottom, layout.tap_y, anchor_y)
+                panel_opens_at_top(vp_h, sheet_h, bottom, layout.tap_y, anchor_y)
             }
         }
     }
-    let panel_top = if at_top { top } else { ih - sheet_h - bottom }
+    let panel_top = if at_top { top } else { vp_h - sheet_h - bottom }
     let panel_bottom = panel_top + sheet_h
     let pan_threshold = if layout.input is InputKind.Touch { GLYPH_PAN_THRESHOLD } else { 4.0 }
     let guard_active = panel_open && layout.sheet_style is SheetStyle.BottomSheet
@@ -281,8 +285,10 @@ pub fn overlay_view(
         if at_top { top } else { panel_top - SHEET_SIDE_GUARD }
     } else { 0.0 }
     let guard_bottom = if guard_active {
-        if at_top { panel_bottom + SHEET_SIDE_GUARD } else { ih }
+        if at_top { panel_bottom + SHEET_SIDE_GUARD } else { vp_h }
     } else { 0.0 }
+    let left_safe = if safe[3] > 0.0 { safe[3] } else { 0.0 }
+    let right_safe = if safe[1] > 0.0 { safe[1] } else { 0.0 }
 
     let root_st = v.style(ui.Style {
         bg: .Some(theme.bg),
@@ -358,12 +364,28 @@ pub fn overlay_view(
             show_boxes: layout.show_boxes,
             pan_threshold: pan_threshold,
             image_opacity: match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha },
+            guard_active,
+            guard_top,
+            guard_bottom,
         }
         glyph_layer(mut v, glyph_model, theme, glyph_opts)
 
         // Back / close control.
         if model.show_back {
-            circle_button(mut v, "overlay-back", "←", 40.0, theme, OverlayAction.TapAway)
+            v.row("overlay-back-wrap", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                justify: .Start,
+                align: .Start,
+                pad: ui.Insets {
+                    left: 8.0 + left_safe,
+                    right: 0.0,
+                    top: top,
+                    bottom: 0.0,
+                },
+            }, |mut v| {
+                circle_button(mut v, "overlay-back", "←", 40.0, theme, OverlayAction.TapAway)
+            })
         }
 
         // Diff toggle (only when enabled).
@@ -377,7 +399,18 @@ pub fn overlay_view(
                 color: .Some(if active { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { theme.text }),
                 text_align: .Some(.Center),
             })
-            v.row("overlay-diff-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+            v.row("overlay-diff-row", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                justify: .End,
+                align: .Start,
+                pad: ui.Insets {
+                    left: 0.0,
+                    right: 8.0 + right_safe,
+                    top: top,
+                    bottom: 0.0,
+                },
+            }, |mut v| {
                 v.button_box("overlay-diff", "Diff", .Fixed { pt: 58.0 }, .Fixed { pt: 40.0 }, st, OverlayAction.ToggleDiff)
             })
         }
@@ -386,7 +419,7 @@ pub fn overlay_view(
         let prog_opt = model.progress_fraction()
         let indeterminate = model.loading && prog_opt is .None
         if model.status.len() > 0u64 || prog_opt is .Some || indeterminate {
-            let sy = status_chip_y(ih, top, bottom, panel_open, panel_top, at_top)
+            let sy = status_chip_y(vp_h, top, bottom, panel_open, panel_top, at_top)
             let wrap_pad = ui.Insets { left: 0.0, right: 0.0, top: sy, bottom: 0.0 }
             v.col("overlay-status-wrap", ui.Box {
                 w: .Fill,
@@ -448,6 +481,12 @@ pub fn overlay_view(
                         w: .Fill,
                         h: .Fill,
                         justify,
+                        pad: ui.Insets {
+                            left: 0.0,
+                            right: 0.0,
+                            top: if at_top { top } else { 0.0 },
+                            bottom: if at_top { 0.0 } else { bottom },
+                        },
                     }, |mut v| {
                         ov_render_panel(mut v, model.clone(), layout.clone(), placement.clone(), resources.clone(), theme)
                     })
@@ -475,10 +514,11 @@ pub fn overlay_view(
                             bottom_pin: if at_top { .None } else { .Some(sheet_h + bottom + SHEET_CHIP_GAP) },
                             left_pin: .Some(CHIPS_STRIP_INSET),
                             right_pin: .Some(CHIPS_STRIP_INSET),
-                            viewport_w: if iw - 16.0 > 1.0 { iw - 16.0 } else { 1.0 },
+                            viewport_w: if vp_w > 1.0 { vp_w } else { 411.0 },
                             width: SHEET_NEIGHBOR_COLUMN_WIDTH,
                             viewport_h: vp_h,
                             long_press_copy: layout.long_press_copy,
+                            scroll_x: model.neighbors_scroll_x,
                         },
                         SheetStyle.SideColumn { right } => {
                             let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
@@ -534,7 +574,7 @@ pub fn overlay_view(
         // Toast above the sheet.
         match model.toast {
             .Some(t) => {
-                let ty = toast_y(ih, top, bottom, panel_top, at_top)
+                let ty = toast_y(vp_h, top, bottom, panel_top, at_top)
                 v.col("overlay-toast-wrap", ui.Box {
                     w: .Fill,
                     h: .Hug,
@@ -622,17 +662,6 @@ pub fn overlay_view(
 
         // Reserved top-level key when hide diff chrome for tests.
         let _ = panel_top
-    })
-    v.on_drag(|ev: ui.DragEvent| -> Option<OverlayAction> {
-        match ev.kind {
-            .Start => {
-                let disabled = guard_active && ev.start_y >= guard_top && ev.start_y <= guard_bottom
-                .Some(OverlayAction.PanBegin { disabled, threshold: pan_threshold })
-            }
-            .Move => .Some(OverlayAction.PanMove { dx: ev.dx, dy: ev.dy }),
-            .End => .Some(OverlayAction.PanEnd),
-            .Cancel => .Some(OverlayAction.PanEnd),
-        }
     })
 }
 
@@ -917,12 +946,12 @@ test "overlay composes panel neighbours status toast and chrome" {
     assert w.slab.v.decl.find(root.child("overlay-neighbors-wrap").child("neighbor-strip")) is Option.Some(_)
     assert w.slab.v.decl.find(root.child("overlay-status-wrap").child("overlay-status")) is Option.Some(_)
     assert w.slab.v.decl.find(root.child("overlay-toast-wrap").child("overlay-toast")) is Option.Some(_)
-    assert w.slab.v.decl.find(root.child("overlay-back")) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-back-wrap").child("overlay-back")) is Option.Some(_)
     let diff_btn = root.child("overlay-diff-row").child("overlay-diff")
     assert w.slab.v.decl.find(diff_btn) is Option.Some(_)
     let state = OvTestState {}
     w.input_with(mut state, .Activate { id: diff_btn }, ov_test_draw, ov_test_on)
-    w.input_with(mut state, .Activate { id: root.child("overlay-back") }, ov_test_draw, ov_test_on)
+    w.input_with(mut state, .Activate { id: root.child("overlay-back-wrap").child("overlay-back") }, ov_test_draw, ov_test_on)
     w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-close") }, ov_test_draw, ov_test_on)
     assert state.diffs == 1u64 && state.tapaways == 1u64 && state.closes == 1u64
 }

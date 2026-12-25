@@ -19,6 +19,16 @@ pub struct OverlayController {
     pub pan: jp.ui.PanProgress = jp.ui.PanProgress {}
     pub pan_threshold: f32 = 8.0
     pub copy_menu: Vec<jp.core.CopyTarget> = []
+    pub neighbor_scroll_x: f32 = 0.0
+    pub neighbor_active: bool = false
+    pub neighbor_start_x: f32 = 0.0
+    pub neighbor_start_scroll: f32 = 0.0
+    pub neighbor_dragged: bool = false
+    pub pointer_active: bool = false
+    pub pointer_suppress_tap: bool = false
+    pub pointer_disabled: bool = false
+    pub pointer_start_x: f32 = 0.0
+    pub pointer_start_y: f32 = 0.0
 }
 
 pub struct ControllerOutcome {
@@ -50,12 +60,22 @@ pub fn overlay_controller_new(
         pan: jp.ui.PanProgress {},
         pan_threshold: 8.0,
         copy_menu: [],
+        neighbor_scroll_x: 0.0,
+        neighbor_active: false,
+        neighbor_start_x: 0.0,
+        neighbor_start_scroll: 0.0,
+        neighbor_dragged: false,
+        pointer_active: false,
+        pointer_suppress_tap: false,
+        pointer_disabled: false,
+        pointer_start_x: 0.0,
+        pointer_start_y: 0.0,
     }
 }
 
 pub fn overlay_controller_ui_scale(window_w: f32) -> f32 {
-    let s = window_w / 1280.0
-    if s < 0.5 { 0.5 } else if s > 4.0 { 4.0 } else { s }
+    let _ = window_w
+    1.0
 }
 
 fn oc_logical_width(c: OverlayController) -> f32 {
@@ -96,6 +116,13 @@ pub fn overlay_controller_set_lines(
 ) -> OverlayController {
     let next = OverlayController { ..c.clone() }
     next.session.set_lines(lines, line_boxes)
+    next.neighbor_scroll_x = 0.0
+    next.neighbor_active = false
+    next.neighbor_dragged = false
+    next.pointer_active = false
+    next.pointer_suppress_tap = false
+    next.pointer_disabled = false
+    next.pan = jp.ui.pan_begin()
     let total_chars: u64 = 0u64
     for l in next.session.lines {
         for ch: u32 in l.text.chars() {
@@ -203,6 +230,63 @@ fn oc_effects_close(effects: [jp.core.Effect]) -> bool {
     false
 }
 
+fn oc_neighbor_counts(c: OverlayController) -> Vec<u64> {
+    let counts: Vec<u64> = []
+    for line in c.session.lines {
+        counts.push(std.text.char_count(line.text))
+    }
+    counts
+}
+
+fn oc_neighbor_total(c: OverlayController) -> f32 {
+    let counts = oc_neighbor_counts(c)
+    let (total, _, _) = jp.ui.neighbor_horizontal_metrics(counts.view_of(), 0u64, 0u64)
+    total
+}
+
+fn oc_neighbor_clamp(c: OverlayController, x: f32) -> f32 {
+    let vw = if c.window_width > 1.0 { c.window_width } else { 411.0 }
+    let total = oc_neighbor_total(c)
+    let max_x = if total > vw { total - vw } else { 0.0 }
+    if x < 0.0 { 0.0 } else if x > max_x { max_x } else { x }
+}
+
+fn oc_neighbor_center(c: OverlayController, line: u64, char: u64) -> f32 {
+    let counts = oc_neighbor_counts(c)
+    let (total, sel_left, sel_w) = jp.ui.neighbor_horizontal_metrics(counts.view_of(), line, char)
+    let vw = if c.window_width > 1.0 { c.window_width } else { 411.0 }
+    let max_x = if total > vw { total - vw } else { 0.0 }
+    let want = sel_left + sel_w * 0.5 - vw * 0.5
+    if want < 0.0 { 0.0 } else if want > max_x { max_x } else { want }
+}
+
+fn oc_glyph_at_screen(c: OverlayController, x: f32, y: f32) -> Option<(u64, u64)> {
+    let (ix, iy) = c.session.image_from_screen(x, y, c.camera)
+    let d = if c.session.density > 0.1 { c.session.density } else { 1.0 }
+    let pp = 1.0 / d
+    let gx = ix * pp
+    let gy = iy * pp
+    let candidates: Vec<(u64, u64, (f32, f32, f32, f32))> = []
+    let li: u64 = 0u64
+    while li < c.session.lines.len() {
+        let line = c.session.lines[li]
+        if line.text.len() > 0u64 && line.char_boxes.len() > 0u64 {
+            let n = std.num.min<u64>(line.char_boxes.len(), std.text.char_count(line.text))
+            let ci: u64 = 0u64
+            while ci < n {
+                let b = line.char_boxes[ci]
+                let r = jp.core.glyph_rect_points([
+                    b.x.to_f32(), b.y.to_f32(), b.right().to_f32(), b.bottom().to_f32(),
+                ], pp)
+                candidates.push((li, ci, r))
+                ci += 1u64
+            }
+        }
+        li += 1u64
+    }
+    jp.core.nearest_glyph(candidates.view_of(), gx, gy)
+}
+
 fn oc_resolve_bookmark_term(session: jp.core.OverlaySession, term_or_key: str) -> str {
     match session.current_lookup {
         .Some(lookup) => {
@@ -252,19 +336,22 @@ pub fn overlay_controller_apply(
         .Lookup { line, char } => {
             manual_reset = true
             result = overlay_controller_refresh_gravity(result, line, char)
+            result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             for e in result.session.tap_glyph(line, char) { effects.push(e.clone()) }
         }
         .Alternatives { line, char } => {
             manual_reset = true
             result = overlay_controller_refresh_gravity(result, line, char)
+            result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
         }
-        .Candidate { ch, .. } => {
+        .Candidate { line, char, ch, .. } => {
             manual_reset = true
             let trimmed = std.text.trim(ch.clone())
             if trimmed.len() > 0u64 {
                 let ch_code = std.text.scalar_at(trimmed, 0u64)
                 for e in result.session.select_alternative(ch_code) { effects.push(e.clone()) }
+                result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             }
         }
         .Manual { line, char, text } => {
@@ -274,6 +361,7 @@ pub fn overlay_controller_apply(
                 let ch_code = std.text.scalar_at(trimmed, 0u64)
                 for e in result.session.update_character(line, char, ch_code) { effects.push(e.clone()) }
                 result = overlay_controller_refresh_gravity(result, line, char)
+                result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             }
         }
         .ClosePanel => {
@@ -371,6 +459,145 @@ pub fn overlay_controller_apply(
             if ended.1.dragged {
                 result.skip_next_lookup = true
             }
+        }
+        .NeighborDown { x } => {
+            result.neighbor_active = true
+            result.neighbor_start_x = x
+            result.neighbor_start_scroll = result.neighbor_scroll_x
+            result.neighbor_dragged = false
+        }
+        .NeighborMove { x } => {
+            if result.neighbor_active {
+                let dx = x - result.neighbor_start_x
+                if std.f32.abs(dx) > 8.0 || result.neighbor_dragged {
+                    result.neighbor_dragged = true
+                    result.neighbor_scroll_x = oc_neighbor_clamp(result.clone(), result.neighbor_start_scroll - dx)
+                }
+            }
+        }
+        .NeighborUp { x, line, char } => {
+            let was_dragged = result.neighbor_dragged
+            let was_active = result.neighbor_active
+            result.neighbor_active = false
+            result.neighbor_dragged = false
+            if was_active && was_dragged {
+                let dx = x - result.neighbor_start_x
+                result.neighbor_scroll_x = oc_neighbor_clamp(result.clone(), result.neighbor_start_scroll - dx)
+            } else if was_active {
+                let is_current = match result.session.cursor {
+                    .Some(c) => c.line == line && c.char_idx == char,
+                    .None => false,
+                }
+                manual_reset = true
+                result = overlay_controller_refresh_gravity(result, line, char)
+                result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
+                if is_current {
+                    for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
+                } else {
+                    for e in result.session.tap_glyph(line, char) { effects.push(e.clone()) }
+                }
+            }
+        }
+        .NeighborCancel => {
+            result.neighbor_active = false
+            result.neighbor_dragged = false
+        }
+        .PointerDown { x, y, clicks, disabled, threshold } => {
+            result.pointer_active = true
+            result.pointer_start_x = x
+            result.pointer_start_y = y
+            result.pointer_disabled = disabled
+            result.pointer_suppress_tap = false
+            result.pan = if disabled { jp.ui.pan_begin_disabled() } else { jp.ui.pan_begin() }
+            result.pan_threshold = if threshold > 0.0 { threshold } else { 8.0 }
+            if clicks >= 2u32 {
+                if result.double_tap_zoom {
+                    let fit = result.session.image_fit()
+                    let z = jp.core.toggle(
+                        result.camera.scale,
+                        result.camera.tx,
+                        result.camera.ty,
+                        x - fit.1,
+                        y - fit.2,
+                    )
+                    result.camera = jp.core.CameraState { scale: z.scale, tx: z.trans_x, ty: z.trans_y }
+                    result.is_zooming = true
+                    result.zoom_idle_frames = 0u64
+                    result.skip_next_lookup = true
+                    result.pointer_suppress_tap = true
+                } else {
+                    result.pointer_suppress_tap = true
+                }
+            }
+        }
+        .PointerMove { x, y } => {
+            if result.pointer_active && !result.pointer_disabled {
+                let dx = x - result.pointer_start_x
+                let dy = y - result.pointer_start_y
+                let stepped = jp.ui.pan_step(result.pan, result.pan_threshold, dx, dy)
+                result.pan = stepped.0
+                match stepped.1 {
+                    .Some(pair) => {
+                        result.camera = jp.core.CameraState {
+                            scale: result.camera.scale,
+                            tx: result.camera.tx + pair.0,
+                            ty: result.camera.ty + pair.1,
+                        }
+                        result.is_zooming = true
+                        result.zoom_idle_frames = 0u64
+                        result.skip_next_lookup = true
+                        result.pointer_suppress_tap = true
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .PointerUp { x, y, copy_mod } => {
+            let was_active = result.pointer_active
+            let suppress = result.pointer_suppress_tap || result.pointer_disabled
+            result.pointer_active = false
+            result.pointer_suppress_tap = false
+            result.pan = jp.ui.pan_end(result.pan).0
+            if !was_active || suppress {
+                result.skip_next_lookup = false
+            }
+            if was_active && !suppress {
+                match oc_glyph_at_screen(result.clone(), x, y) {
+                    .Some(pair) => {
+                        if copy_mod {
+                            result.skip_next_lookup = true
+                            let mut_targets = result.session.copy_targets(pair.0, pair.1)
+                            if mut_targets.len() == 0u64 {
+                                mut_targets = result.session.neighbour_copy_menu(pair.0, pair.1)
+                            }
+                            for t in mut_targets {
+                                copy_menu.push(t.clone())
+                                result.copy_menu.push(t.clone())
+                            }
+                        } else if result.skip_next_lookup {
+                            result.skip_next_lookup = false
+                        } else {
+                            manual_reset = true
+                            result = overlay_controller_refresh_gravity(result, pair.0, pair.1)
+                            result.neighbor_scroll_x = oc_neighbor_center(result.clone(), pair.0, pair.1)
+                            for e in result.session.tap_glyph(pair.0, pair.1) { effects.push(e.clone()) }
+                        }
+                    }
+                    .None => {
+                        if !result.skip_next_lookup {
+                            manual_reset = true
+                            for e in result.session.close_layer() { effects.push(e.clone()) }
+                        }
+                        result.skip_next_lookup = false
+                    }
+                }
+            }
+        }
+        .PointerCancel => {
+            result.pointer_active = false
+            result.pointer_suppress_tap = false
+            result.pointer_disabled = false
+            result.pan = jp.ui.pan_end(result.pan).0
         }
     }
     if oc_effects_close(effects.view_of()) { close_overlay = true }
@@ -480,6 +707,7 @@ pub fn overlay_controller_model(c: OverlayController) -> jp.ui.OverlayModel {
         show_diff: c.show_diff_button,
         overlay_screenshot_alpha: c.session.overlay_screenshot_alpha,
         copy_menu: c.copy_menu.clone(),
+        neighbors_scroll_x: c.neighbor_scroll_x,
         ..model
     }
 }
@@ -521,6 +749,59 @@ test "overlay controller handles double tap, pan tracker and copy menu" {
     let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.TapAway)
     assert c.copy_menu.len() == 0u64
     assert c.session.panel is .Closed
+}
+
+test "overlay controller pans on pointer drag and looks up on tap" {
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あ".clone()
+    lr.char_boxes = [jp.core.BoundingBox.new(100, 150, 100, 100, 1.0)]
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerDown {
+        x: 150.0, y: 250.0, clicks: 1u32, disabled: false, threshold: 8.0,
+    })
+    assert c.pointer_active
+    let tx0 = c.camera.tx
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerMove { x: 190.0, y: 280.0 })
+    assert std.f32.abs(c.camera.tx - (tx0 + 40.0)) < 1e-4
+    assert c.pointer_suppress_tap
+    let (c, out_drag) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerUp {
+        x: 190.0, y: 280.0, copy_mod: false,
+    })
+    assert out_drag.effects.len() == 0u64
+    assert !c.skip_next_lookup
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerDown {
+        x: 190.0, y: 280.0, clicks: 1u32, disabled: false, threshold: 8.0,
+    })
+    let (_c, out_tap) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerUp {
+        x: 190.0, y: 280.0, copy_mod: false,
+    })
+    assert out_tap.effects.len() > 0u64
+}
+
+test "overlay controller neighbor tap selects and drag scrolls without lookup" {
+    let c = overlay_controller_new(400u32, 800u32, 100.0, 200.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あいう".clone()
+    lr.char_boxes = [
+        jp.core.BoundingBox.new(10, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(50, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(90, 20, 30, 40, 1.0),
+    ]
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborDown { x: 52.0 })
+    assert c.neighbor_active
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborUp { x: 52.0, line: 0u64, char: 1u64 })
+    assert !c.neighbor_active
+    match c.session.cursor {
+        .Some(cur) => assert cur.line == 0u64 && cur.char_idx == 1u64,
+        .None => assert false,
+    }
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborDown { x: 80.0 })
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborMove { x: 20.0 })
+    assert c.neighbor_dragged && c.neighbor_scroll_x > 0.0
+    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborUp { x: 20.0, line: 0u64, char: 0u64 })
+    assert out.effects.len() == 0u64 && !c.neighbor_dragged
 }
 
 test "overlay controller ignores double tap zoom when disabled" {

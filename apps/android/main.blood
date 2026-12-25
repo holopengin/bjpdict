@@ -10,6 +10,8 @@ priv extern service AndroidBridge {
     fn clipboard_write(label: [u8], value: [u8]) -> i32 = "bj_android_clipboard_write"
     fn clipboard_read(mut out: [u8]) -> u64 = "bj_android_clipboard_read"
     fn fetch(url: [u8], dest: [u8]) -> i32 = "bj_android_fetch"
+    fn start_fetch(id: [u8], url: [u8], dest: [u8], expected: u64) -> i32 = "bj_android_start_fetch"
+    fn queue_catalog_import(id: [u8]) -> i32 = "bj_android_queue_catalog_import"
     fn decode_file(path: [u8], mut out: [u8]) -> u64 = "bj_android_decode_file"
     fn capture(mut out: [u8]) -> u64 = "bj_android_capture"
     fn open_url(url: [u8]) -> i32 = "bj_android_open_url"
@@ -39,6 +41,19 @@ priv fn ab_str_from(buf: buf<u8>, len: u64) -> str {
     if len == 0u64 { return "".clone() }
     let view: [u8] = std.buf.slice_u8(buf, 0u64, len)
     std.text.from_utf8_lossy(view)
+}
+
+priv fn ab_str_slice(bytes: [u8], start: u64, end: u64) -> str {
+    if end <= start || end > bytes.len { return "".clone() }
+    let out: Option<str> = try {
+        .Some(std.text.from_utf8_slice(bytes[start..end])?)
+    } catch {
+        _ => .None
+    }
+    match out {
+        .Some(text) => text,
+        .None => "".clone(),
+    }
 }
 
 priv fn ab_query_string(fn_id: u8) -> str needs { AndroidBridge } {
@@ -110,6 +125,39 @@ priv fn ab_decode_frame(blob: [u8]) -> Option<jp.app.ImageFrame> {
         i += 1u64
     }
     .Some(jp.app.ImageFrame { width: w, height: h, rgba: px })
+}
+
+priv fn ab_downscale_frame(w: u32, h: u32, rgba: [u8]) -> jp.app.ImageFrame {
+    let mw = w.to_f32()
+    let mh = h.to_f32()
+    let m = if mw > mh { mw } else { mh }
+    let max_side: f32 = 1500.0
+    if m <= max_side || w == 0u32 || h == 0u32 {
+        return jp.app.ImageFrame { width: w, height: h, rgba: [] }
+    }
+    let scale = max_side / m
+    let nw_raw = std.f32.round(mw * scale).to_i32()
+    let nh_raw = std.f32.round(mh * scale).to_i32()
+    let nw = if nw_raw < 1i32 { 1u32 } else { nw_raw.to_u32() }
+    let nh = if nh_raw < 1i32 { 1u32 } else { nh_raw.to_u32() }
+    let cap = nw.to_u64() * nh.to_u64() * 4u64
+    let out: Vec<u8> = Vec.with_capacity<u8>(cap)
+    let y: u32 = 0u32
+    while y < nh {
+        let sy = (y.to_u64() * h.to_u64() / nh.to_u64()).to_u32()
+        let x: u32 = 0u32
+        while x < nw {
+            let sx = (x.to_u64() * w.to_u64() / nw.to_u64()).to_u32()
+            let at = (sy.to_u64() * w.to_u64() + sx.to_u64()) * 4u64
+            out.push(rgba[at])
+            out.push(rgba[at + 1u64])
+            out.push(rgba[at + 2u64])
+            out.push(rgba[at + 3u64])
+            x += 1u32
+        }
+        y += 1u32
+    }
+    jp.app.ImageFrame { width: nw, height: nh, rgba: out }
 }
 
 priv fn ab_decode_path(path: str) -> Option<jp.app.ImageFrame> needs { AndroidBridge } {
@@ -395,6 +443,7 @@ priv fn home_requests(
     screen: jp.app.AppScreen,
 ) -> u32 {
     let req = ui.android.Surface.requests(surface, editor_bytes, dirty)
+    let req = if dirty { req | ui.android.REQ_WANTS_FRAME } else { req }
     if screen != .Home { req | ui.android.REQ_BACK } else { req }
 }
 
@@ -609,6 +658,135 @@ priv fn run_home_effects(effects: [jp.app.AppEffect], handle: u64) needs { jp.ap
     }
 }
 
+priv fn android_start_catalog_install(
+    mut state: AndroidHostState,
+    id: str,
+) -> bool needs { std.sys.Fs, jp.app.AppPlatform, AndroidBridge } {
+    let Some(entry) = jp.app.catalog_find_entry(state.home.app.catalog.clone(), id.clone()) else { return false }
+    if jp.app.catalog_is_busy(state.home.app.catalog.clone(), id.clone()) { return false }
+    let c = state.home.app.catalog.clone()
+    c.busy.push(id.clone())
+    c.cancellable.push(id.clone())
+    let file_name = jp.app.catalog_file_name(entry.clone())
+    let phase = "Downloading ${file_name} — 0 B / ${jp.app.catalog_size_label(entry.clone())} (0%)"
+    let c = jp.app.catalog_set_phase(c, id.clone(), phase)
+    let c = jp.app.catalog_set_progress(c, id.clone(), 0.0)
+    let dir = "${jp.app.AppPlatform.data_dir()}/downloads"
+    let made_ok: bool = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        true
+    } catch { _ => false }
+    if !made_ok {
+        let c3 = state.home.app.catalog.clone()
+        c3.busy = jp.app.catalog_filter_one(c3.busy.view_of(), id.clone())
+        c3.cancellable = jp.app.catalog_filter_one(c3.cancellable.view_of(), id.clone())
+        let c4 = jp.app.catalog_set_phase(c3, id.clone(), "Download failed — could not create downloads directory".clone())
+        state.home.app.catalog = c4
+        state.home.dirty = true
+        return true
+    }
+    state.home.app.catalog = c
+    state.home.dirty = true
+    let dest = "${dir}/${file_name}"
+    let idb = ab_bytes(id.clone())
+    let urlb = ab_bytes(entry.url.clone())
+    let destb = ab_bytes(dest)
+    let ok = AndroidBridge.start_fetch(idb.view_of(), urlb.view_of(), destb.view_of(), entry.bytes)
+    if ok == 0 {
+        let c3 = state.home.app.catalog.clone()
+        c3.busy = jp.app.catalog_filter_one(c3.busy.view_of(), id.clone())
+        c3.cancellable = jp.app.catalog_filter_one(c3.cancellable.view_of(), id.clone())
+        let c4 = jp.app.catalog_set_phase(c3, id.clone(), "Download failed — could not start download".clone())
+        state.home.app.catalog = c4
+        state.home.dirty = true
+    }
+    true
+}
+
+priv fn ab_catalog_progress(mut state: AndroidHostState, data: [u8]) {
+    if data.len < 16u64 { return }
+    let done = std.bytes.load_u64_le(data, 0u64)
+    let total = std.bytes.load_u64_le(data, 8u64)
+    let id = ab_str_slice(data, 16u64, data.len)
+    if id.len == 0u64 { return }
+    let c = state.home.app.catalog.clone()
+    if !jp.app.catalog_is_busy(c.clone(), id.clone()) { return }
+    let file_name = match jp.app.catalog_find_entry(c.clone(), id.clone()) {
+        .Some(e) => jp.app.catalog_file_name(e),
+        .None => id.clone(),
+    }
+    let phase: str = if total > 0u64 {
+        let pct = std.num.min<u64>(100u64, done * 100u64 / total)
+        "Downloading ${file_name} — ${jp.app.format_bytes(done)} / ${jp.app.format_bytes(total)} (${pct}%)"
+    } else {
+        "Downloading ${file_name} — ${jp.app.format_bytes(done)}"
+    }
+    let frac: f32 = if total > 0u64 {
+        let raw = done.to_f32() / total.to_f32()
+        if raw > 1.0 { 1.0 } else { raw }
+    } else { -1.0 }
+    let c = jp.app.catalog_set_phase(c, id.clone(), phase)
+    let c = jp.app.catalog_set_progress(c, id.clone(), frac)
+    state.home.app.catalog = c
+    state.home.dirty = true
+}
+
+priv fn ab_catalog_download_done(mut state: AndroidHostState, data: [u8]) needs { AndroidBridge } {
+    if data.len < 1u64 { return }
+    let ok = data[0u64] != 0u8
+    let id = ab_str_slice(data, 1u64, data.len)
+    if id.len == 0u64 { return }
+    let c = state.home.app.catalog.clone()
+    if !jp.app.catalog_is_busy(c.clone(), id.clone()) { return }
+    if !ok {
+        c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
+        c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
+        c.banner = "Download unavailable — no connection. Connect and tap Retry.".clone()
+        let c = jp.app.catalog_set_phase(c, id.clone(), "Download unavailable — no connection".clone())
+        let c = jp.app.catalog_set_progress(c, id.clone(), -1.0)
+        state.home.app.catalog = c
+        state.home.dirty = true
+        return
+    }
+    let name = match jp.app.catalog_find_entry(c.clone(), id.clone()) {
+        .Some(e) => e.name.clone(),
+        .None => id.clone(),
+    }
+    let c = jp.app.catalog_set_phase(c, id.clone(), "Preparing ${name}…".clone())
+    let c = jp.app.catalog_set_progress(c, id.clone(), -1.0)
+    state.home.app.catalog = c
+    state.home.dirty = true
+    let idb = ab_bytes(id)
+    let _ = AndroidBridge.queue_catalog_import(idb.view_of())
+}
+
+priv fn ab_catalog_import_now(mut state: AndroidHostState, data: [u8]) needs { std.sys.Fs, std.sys.Clock, jp.app.AppPlatform } {
+    let id = ab_str_slice(data, 0u64, data.len)
+    if id.len == 0u64 { return }
+    let dir = jp.app.AppPlatform.data_dir()
+    let db_path = "${dir}/dictionary.sqlite"
+    let db_opt: Option<jp.data.DictionaryDatabase> = try {
+        Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?)
+    } catch {
+        _ => Option<jp.data.DictionaryDatabase>.None
+    }
+    match db_opt {
+        .Some(db) => {
+            let next = jp.app.app_catalog_finish_install(mut db, state.home.app.clone(), id.clone())
+            jp.data.DictionaryDatabase.close(move db)
+            state.home.app = next
+        }
+        .None => {
+            let c = state.home.app.catalog.clone()
+            c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
+            c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
+            let c = jp.app.catalog_set_phase(c, id.clone(), "Could not open the dictionary database for import.".clone())
+            state.home.app.catalog = c
+        }
+    }
+    state.home.dirty = true
+}
+
 priv fn process_home_pending(
     mut state: AndroidHostState,
     handle: u64,
@@ -627,6 +805,17 @@ priv fn process_home_pending(
     let dir = jp.app.AppPlatform.data_dir()
     let db_path = "${dir}/dictionary.sqlite"
     for action in actions {
+        let async_handled = false
+        match action.clone() {
+            .Click { id } => {
+                if id.starts_with("catalog:install:") {
+                    let eid = id[16u64..id.len].clone()
+                    async_handled = android_start_catalog_install(mut state, eid)
+                }
+            }
+            _ => (),
+        }
+        if async_handled { continue }
         let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
         match db_opt {
             .None => (),
@@ -734,6 +923,9 @@ priv fn apply_edges(
                 ..state.overlay.layout.clone()
             }
             state.overlay.layout = layout
+            state.overlay.controller.session.status_bar_height = safe[0]
+            state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+            state.overlay.dirty = true
         }
         .None => (),
     }
@@ -744,6 +936,8 @@ priv fn apply_pinch(mut state: AndroidHostState, mods: u32, a: i32, b: i32, text
     let factor = std.f32.from_bits(mods)
     let x = a.to_f32() / 16.0
     let y = b.to_f32() / 16.0
+    let (clear, _) = jp.app.overlay_controller_apply(state.overlay.controller, jp.ui.OverlayAction.PointerCancel)
+    state.overlay.controller = clear
     if text.len >= 8u64 {
         let dx = std.bytes.load_u32_le(text, 0u64).to_i32().to_f32() / 16.0
         let dy = std.bytes.load_u32_le(text, 4u64).to_i32().to_f32() / 16.0
@@ -906,6 +1100,9 @@ priv fn handle_home_event(
         if action_id.len() > 0u64 {
             state.home.pending.push(jp.ui.AppAction.Click { id: action_id })
         }
+        if a == 103 { ab_catalog_progress(mut state, text) }
+        if a == 104 { ab_catalog_download_done(mut state, text) }
+        if a == 105 { ab_catalog_import_now(mut state, text) }
     }
     if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 && state.home.app.screen != .Home {
         state.home.pending.push(jp.ui.AppAction.Click { id: "modal:close".clone() })
@@ -974,6 +1171,7 @@ priv fn handle_home_event(
     state.home = sync_manual_editor(state.home.clone())
     let wants_paint = surface.inner.window.wants_frame()
     if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint) {
+        if state.home.dirty { surface.inner.window.invalidate() }
         state.home.dirty = false
         let model = state.home.clone()
         surface.step(model, handle)
@@ -992,6 +1190,53 @@ priv fn handle_home_event(
     )
     state.surface_app = .Some(surface)
     req
+}
+
+priv fn overlay_requests(surface: ui.android.Surface<jp.ui.OverlayAction>, dirty: bool) -> u32 {
+    let req = ui.android.Surface.requests(surface, 0u32, dirty) | ui.android.REQ_BACK
+    if dirty { req | ui.android.REQ_WANTS_FRAME } else { req }
+}
+
+priv fn overlay_panel_hit(state: AndroidHostState, x: f32, y: f32) -> bool {
+    let model = state.overlay.model.clone()
+    if model.panel is .None { return false }
+    let layout = state.overlay.layout.clone()
+    let vw = if layout.viewport_w > 1.0 { layout.viewport_w } else { 1.0 }
+    let vh = if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 }
+    let (iw_raw, ih_raw) = model.image_points()
+    let iw = if iw_raw > 1.0 { iw_raw } else { 1.0 }
+    let ih = if ih_raw > 1.0 { ih_raw } else { 1.0 }
+    let pp = model.points_per_px()
+    let fit_raw = std.f32.min(vw / iw, vh / ih)
+    let fit = if fit_raw > 0.0001 { fit_raw } else { 1.0 }
+    let origin_y = (vh - ih * fit) * 0.5
+    let zoom = if layout.camera.scale > 0.01 { layout.camera.scale } else { 0.01 }
+    let view_scale = fit * zoom
+    let view_ty = origin_y + layout.camera.ty
+    let safe = layout.safe_area
+    let top = if model.status_bar_height > 8.0 { model.status_bar_height } else { 8.0 }
+    let kb = if layout.keyboard_inset > 0.0 { layout.keyboard_inset } else { 0.0 }
+    let bottom = if safe[2] > kb { safe[2] } else { kb }
+    let sheet_h = match layout.panel_height {
+        .Some(h) => h,
+        .None => jp.ui.sheet_panel_height(ih),
+    }
+    let at_top = match layout.panel_at_top {
+        .Some(b) => b,
+        .None => {
+            let anchor_y: Option<f32> = match model.panel_anchor() {
+                .Some(pair) => match jp.ui.char_center_y(model.lines.view_of(), pair.0, pair.1, pp) {
+                    .Some(ay) => .Some(ay * view_scale + view_ty),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            jp.ui.panel_opens_at_top(vh, sheet_h, bottom, layout.tap_y, anchor_y)
+        }
+    }
+    let ptop = if at_top { top } else { vh - sheet_h - bottom }
+    let pbottom = ptop + sheet_h
+    y >= ptop && y <= pbottom && x >= 0.0 && x <= vw
 }
 
 priv fn handle_overlay_event(
@@ -1013,7 +1258,19 @@ priv fn handle_overlay_event(
     jp.ocr.OcrNative,
 } {
     if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 {
-        let _ = AndroidBridge.close_overlay()
+        if state.overlay.controller.copy_menu.len() > 0u64 {
+            let (c, _) = jp.app.overlay_controller_apply(state.overlay.controller, jp.ui.OverlayAction.TapAway)
+            state.overlay.controller = c
+            state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+            state.overlay.dirty = true
+        } else if !(state.overlay.controller.session.panel is .Closed) {
+            let (c, _) = jp.app.overlay_controller_apply(state.overlay.controller, jp.ui.OverlayAction.ClosePanel)
+            state.overlay.controller = c
+            state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+            state.overlay.dirty = true
+        } else {
+            let _ = AndroidBridge.close_overlay()
+        }
     }
     if kind == ui.engine.EV_RESIZE {
         let w = (a.to_f32() / 16.0).max(1.0)
@@ -1022,6 +1279,7 @@ priv fn handle_overlay_event(
         state.overlay.layout.viewport_h = h
         state.overlay.controller = jp.app.overlay_controller_set_window(state.overlay.controller, w, h)
         state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+        state.overlay.dirty = true
     }
     if kind == ui.android.EV_EXTERNAL {
         if a == 101 {
@@ -1054,11 +1312,11 @@ priv fn handle_overlay_event(
         apply_edges(mut state, text, a)
         let req = match state.surface_overlay.take() {
             .Some(s) => {
-                let r = ui.android.Surface.requests(s, 0u32, state.overlay.dirty) | ui.android.REQ_BACK
+                let r = overlay_requests(s, state.overlay.dirty)
                 state.surface_overlay = .Some(s)
                 r
             }
-            .None => ui.android.REQ_BACK,
+            .None => ui.android.REQ_BACK | ui.android.REQ_WANTS_FRAME,
         }
         return req
     }
@@ -1072,7 +1330,7 @@ priv fn handle_overlay_event(
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = ui.android.Surface.requests(surface, 0u32, true) | ui.android.REQ_BACK
+        let req = overlay_requests(surface, true)
         state.surface_overlay = .Some(surface)
         return req
     }
@@ -1081,25 +1339,31 @@ priv fn handle_overlay_event(
             .Some(frame) => {
                 let wsh = ui.Window.adopt(handle, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
                 if wsh.is_open() {
+                    let pixels = frame.width.to_u64() * frame.height.to_u64()
+                    let upload = if pixels > 3_000_000u64 {
+                        ab_downscale_frame(frame.width, frame.height, frame.rgba.view_of())
+                    } else {
+                        frame
+                    }
                     match state.overlay.resources.image {
                         .Some(old) => wsh.release_image(old),
                         .None => (),
                     }
                     let id = wsh.upload_image(
-                        frame.rgba.view_of(),
-                        frame.width.to_u64(),
-                        frame.height.to_u64(),
+                        upload.rgba.view_of(),
+                        upload.width.to_u64(),
+                        upload.height.to_u64(),
                     )
                     state.overlay.resources.image = .Some(id)
                     match state.overlay.resources.diff_image {
                         .Some(old) => wsh.release_image(old),
                         .None => (),
                     }
-                    let diff_bytes = jp.ui.blue_scan(frame.rgba.view_of())
+                    let diff_bytes = jp.ui.blue_scan(upload.rgba.view_of())
                     let diff_id = wsh.upload_image(
                         diff_bytes.view_of(),
-                        frame.width.to_u64(),
-                        frame.height.to_u64(),
+                        upload.width.to_u64(),
+                        upload.height.to_u64(),
                     )
                     state.overlay.resources.diff_image = .Some(diff_id)
                 }
@@ -1113,11 +1377,17 @@ priv fn handle_overlay_event(
     execute_overlay_effects(mut state, handle)
     let wants_paint = surface.inner.window.wants_frame()
     if kind == ui.engine.EV_TICK && (state.overlay.dirty || wants_paint) {
+        if state.overlay.dirty { surface.inner.window.invalidate() }
         state.overlay.dirty = false
         let model = state.overlay.clone()
         surface.frame_with(model, handle, overlay_draw)
     }
-    let req = ui.android.Surface.requests(surface, 0u32, state.overlay.dirty) | ui.android.REQ_BACK
+    let base = overlay_requests(surface, state.overlay.dirty)
+    let req = if kind == ui.engine.EV_DOWN && !overlay_panel_hit(state, a.to_f32() / 16.0, b.to_f32() / 16.0) {
+        base | ui.android.REQ_CAPTURE
+    } else {
+        base
+    }
     state.surface_overlay = .Some(surface)
     req
 }
