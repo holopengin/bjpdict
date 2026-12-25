@@ -504,7 +504,7 @@ pub fn android_open(snapshot: [u8]) -> u64 {
     provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, ui.WindowHost } {
         let kind = AndroidBridge.launch_kind()
         if kind == 1 {
-            let overlay = OverlayState {}
+            let overlay = OverlayState { dirty: true, ..OverlayState {} }
             let surface = ui.android.Surface.new<jp.ui.OverlayAction>(256u64, .Dark)
             let state = AndroidHostState {
                 mode: 1u64,
@@ -539,9 +539,14 @@ pub fn android_open(snapshot: [u8]) -> u64 {
                 }
                 prepared
             }
-            .None => jp.app.AppState {},
+            .None => jp.app.AppState { mobile: true, ..jp.app.AppState {} },
         }
-        let home = HomeModel { app: jp.app.AppState { mobile: true, ..app_state }, booted: true }
+        let home = HomeModel {
+            app: jp.app.AppState { mobile: true, ..app_state },
+            booted: true,
+            dirty: true,
+            ..HomeModel {}
+        }
         let surface = ui.android.Surface.new<jp.ui.AppAction>(512u64, .Dark)
         let state = AndroidHostState {
             mode: 0u64,

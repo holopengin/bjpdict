@@ -16,6 +16,11 @@ APPDIR="${APPDIR:-$ROOT/apps/desktop/build/AppDir}"
 export BLOOD_CC="${BLOOD_CC:-$HOME/.local/share/bjpdict/nix-cc/bin/clang}"
 blood build jp.desktop.main --release -o "$ROOT/apps/desktop/build/instantjpdict"
 BIN="$ROOT/apps/desktop/build/instantjpdict"
+# Built on NixOS the binary embeds a /nix/store loader path, which Bazzite
+# does not have. Use the standard x86_64 glibc loader in the packaged binary.
+if [ "$(uname -m)" = "x86_64" ]; then
+  python3 "$ROOT/tools/patch_elf_interp.py" "$BIN" /lib64/ld-linux-x86-64.so.2
+fi
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR"
