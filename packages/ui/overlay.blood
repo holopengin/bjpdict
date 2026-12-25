@@ -226,6 +226,62 @@ priv fn ov_panel_placement_with_content_width(p: PanelPlacement, cw: f32) -> Pan
 }
 
 /// Render the full overlay surface.
+/// Layout box for the pan/zoom image. Style padding is clamped to non-negative
+/// values, so the image is end-aligned inside a box sized `img + offset`. A
+/// box whose width/height reaches zero pins the offscreen image at `-img`; past
+/// that point image and glyph layer are both entirely outside the viewport.
+pub fn overlay_image_box(view_tx: f32, view_ty: f32, img_w: f32, img_h: f32) -> (f32, f32) {
+    let rw = img_w + view_tx
+    let rh = img_h + view_ty
+    (if rw > 0.0 { rw } else { 0.0 }, if rh > 0.0 { rh } else { 0.0 })
+}
+
+/// Crop a character preview from an RGBA page image, matching the legacy
+/// axis-aligned CharPreviewCrop arithmetic (0.2 * glyph height padding).
+pub struct PreviewCrop {
+    pub width: u32 = 0u32
+    pub height: u32 = 0u32
+    pub rgba: Vec<u8> = [],
+}
+
+pub fn char_preview_crop(
+    frame_w: u32,
+    frame_h: u32,
+    rgba: [u8],
+    box: jp.core.BoundingBox,
+    pad_ratio: f32,
+) -> Option<PreviewCrop> {
+    if frame_w == 0u32 || frame_h == 0u32 || box.is_empty() { return .None }
+    let need = frame_w.to_u64() * frame_h.to_u64() * 4u64
+    if rgba.len < need { return .None }
+    let pad = (box.height().to_f32() * pad_ratio).to_i32()
+    let left = box.left() - pad
+    let top = box.top() - pad
+    let right = box.right() + pad
+    let bottom = box.bottom() + pad
+    if left < 0 { left = 0 }
+    if top < 0 { top = 0 }
+    let fw = frame_w.to_i32()
+    let fh = frame_h.to_i32()
+    if right > fw { right = fw }
+    if bottom > fh { bottom = fh }
+    if right <= left || bottom <= top { return .None }
+    let cw = (right - left).to_u32()
+    let ch = (bottom - top).to_u32()
+    let out: Vec<u8> = Vec.with_capacity<u8>(cw.to_u64() * ch.to_u64() * 4u64)
+    let row_bytes = cw.to_u64() * 4u64
+    let y: u32 = 0u32
+    while y < ch {
+        let sy = (top.to_u32() + y).to_u64()
+        let sx = left.to_u32().to_u64()
+        let at = (sy * frame_w.to_u64() + sx) * 4u64
+        let src: [u8] = rgba[at..at + row_bytes]
+        for i in 0..row_bytes { out.push(src[i]) }
+        y += 1u32
+    }
+    .Some(PreviewCrop { width: cw, height: ch, rgba: out })
+}
+
 pub fn overlay_view(
     mut v: ui.View<OverlayAction>,
     model: OverlayModel,
@@ -313,21 +369,23 @@ pub fn overlay_view(
         }
         match bg_img {
             .Some(id) => {
-                let clip_st = v.style(ui.Style { clip_children: true })
+                let img_w = iw * view_scale
+                let img_h = ih * view_scale
+                let (box_w, box_h) = overlay_image_box(view_tx, view_ty, img_w, img_h)
                 let img_style = v.style(ui.Style {
                     opacity: if model.diff { 1.0 } else {
                         match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha }
                     },
                 })
                 v.col("overlay-image-wrap", ui.Box {
-                    w: .Fixed { pt: vp_w },
-                    h: .Fixed { pt: vp_h },
-                    pad: ui.Insets { left: view_tx, right: 0.0, top: view_ty, bottom: 0.0 },
-                    style: clip_st,
+                    w: .Fixed { pt: box_w },
+                    h: .Fixed { pt: box_h },
+                    align: .End,
+                    justify: .End,
                 }, |mut v| {
                     v.image_styled(
                         "overlay-image",
-                        ui.Size { w: iw * view_scale, h: ih * view_scale },
+                        ui.Size { w: img_w, h: img_h },
                         id,
                         img_style,
                     )
@@ -880,6 +938,54 @@ priv fn ov_sample_model() -> OverlayModel {
         diff: false,
         ..OverlayModel {}
     }
+}
+
+test "overlay image box places negative pan offsets at the exact view offset" {
+    // End-aligned child x is box_w - img_w when box_w > 0, else -img_w.
+    let (w1, h1) = overlay_image_box(-500.0, -400.0, 400.0, 300.0)
+    assert w1 == 0.0 && h1 == 0.0
+    let (w2, h2) = overlay_image_box(100.0, 50.0, 400.0, 300.0)
+    assert w2 == 500.0 && h2 == 350.0
+    let (w3, h3) = overlay_image_box(-100.0, 50.0, 400.0, 300.0)
+    assert w3 == 300.0 && h3 == 350.0 && w3 - 400.0 == -100.0
+    let (w4, h4) = overlay_image_box(-50.0, 20.0, 1000.0, 800.0)
+    assert w4 == 950.0 && h4 == 820.0 && w4 - 1000.0 == -50.0
+}
+
+test "char preview crop pads and clamps to frame" {
+    let px: Vec<u8> = []
+    let y: u32 = 0u32
+    while y < 4u32 {
+        let x: u32 = 0u32
+        while x < 4u32 {
+            px.push(((y * 4u32 + x) * 10u32).to_u8())
+            px.push(1u8)
+            px.push(2u8)
+            px.push(255u8)
+            x += 1u32
+        }
+        y += 1u32
+    }
+    let b = jp.core.BoundingBox.new(1, 1, 2, 2, 1.0)
+    match char_preview_crop(4u32, 4u32, px.view_of(), b, 0.2) {
+        .Some(c) => {
+            // 2px tall box: floor(2 * 0.2) = 0 padding, matching legacy truncation.
+            assert c.width == 2u32 && c.height == 2u32
+            assert c.rgba.len() == 16u64
+            assert c.rgba[0u64] == 50u8
+        }
+        .None => assert false,
+    }
+    // A taller box gets one pixel of padding and clamps to the frame edge.
+    let b2 = jp.core.BoundingBox.new(0, 0, 3, 4, 1.0)
+    match char_preview_crop(4u32, 4u32, px.view_of(), b2, 0.2) {
+        .Some(c) => {
+            assert c.width == 3u32 && c.height == 4u32
+            assert c.rgba.len() == 48u64
+        }
+        .None => assert false,
+    }
+    assert char_preview_crop(4u32, 4u32, px.view_of(), jp.core.BoundingBox.new(9, 9, 1, 1, 1.0), 0.2) is Option.None
 }
 
 test "overlay model and layout helpers match mobile rules" {

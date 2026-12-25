@@ -23,9 +23,166 @@ pub fn desktop_usage() -> str {
 // Launcher (Msg = jp.ui.AppAction)
 // ---------------------------------------------------------------------------
 
+pub enum CatalogJob {
+    Install {
+        id: str
+        name: str
+        file_name: str
+        dest: str
+        db_path: str
+        entry: jp.data.CatalogEntry
+    }
+    Remove {
+        id: str
+        name: str
+        title: str
+        db_path: str
+    }
+}
+
+pub enum CatalogJobEvent {
+    Progress { id: str, phase: str, progress: f32 }
+    Done { id: str, kind: u32, ok: bool, message: str }
+}
+
+priv fn catalog_worker(
+    jobs: std.sync.Channel<CatalogJob>,
+    events: std.sync.Channel<CatalogJobEvent>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let sink = events.sink()
+    let running = true
+    while running {
+        let next: Option<CatalogJob> = try {
+            Option<CatalogJob>.Some(jobs.recv()?)
+        } catch {
+            std.sync.ChannelClosed { .. } => Option<CatalogJob>.None,
+        }
+        match next {
+            .Some(job) => match job {
+                .Install { id, name, file_name, dest, db_path, entry } => {
+                    let total_expected = entry.bytes
+                    let phase = "Downloading ${file_name} — 0 B / ${jp.app.format_bytes(total_expected)} (0%)"
+                    let _ = sink.try_send(CatalogJobEvent.Progress { id: id.clone(), phase, progress: 0.0 })
+                    let cmd = std.sys.command("curl".clone())
+                    std.sys.arg(mut cmd, "-fsSL".clone())
+                    std.sys.arg(mut cmd, "--connect-timeout".clone())
+                    std.sys.arg(mut cmd, "15".clone())
+                    std.sys.arg(mut cmd, "-o".clone())
+                    std.sys.arg(mut cmd, dest.clone())
+                    std.sys.arg(mut cmd, entry.url.clone())
+                    let child_opt: Option<std.sys.IoChild> = try {
+                        Option<std.sys.IoChild>.Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+                    } catch {
+                        _ => Option<std.sys.IoChild>.None,
+                    }
+                    let downloaded = false
+                    match child_opt {
+                        .Some(child) => {
+                            let status_known = false
+                            let exit_ok = false
+                            while !status_known {
+                                let wait_res: Result<Option<std.sys.Exit>, std.sys.IoError> = try {
+                                    Result<Option<std.sys.Exit>, std.sys.IoError>.Ok(child.try_wait()?)
+                                } catch {
+                                    e => Result<Option<std.sys.Exit>, std.sys.IoError>.Err(e),
+                                }
+                                match wait_res {
+                                    .Ok(exit_opt) => match exit_opt {
+                                        .Some(exit) => {
+                                            status_known = true
+                                            exit_ok = exit is std.sys.Exit.Code { code: 0 }
+                                        }
+                                        .None => {
+                                            let size_opt: Option<std.sys.Stat> = try {
+                                                Option<std.sys.Stat>.Some(std.sys.Fs.stat(dest.clone())?)
+                                            } catch {
+                                                std.sys.IoError { .. } => Option<std.sys.Stat>.None,
+                                            }
+                                            let size = match size_opt { .Some(st) => st.len, .None => 0u64 }
+                                            let total = if total_expected > 0u64 { total_expected } else { size }
+                                            let pct = if total > 0u64 { std.num.min<u64>(100u64, size * 100u64 / total) } else { 0u64 }
+                                            let frac: f32 = if total > 0u64 { std.num.min<f32>(1.0, size.to_f32() / total.to_f32()) } else { -1.0 }
+                                            let up = "Downloading ${file_name} — ${jp.app.format_bytes(size)} / ${jp.app.format_bytes(total)} (${pct}%)"
+                                            let _ = sink.try_send(CatalogJobEvent.Progress { id: id.clone(), phase: up, progress: frac })
+                                            std.time.sleep(std.time.millis(80))
+                                        }
+                                    },
+                                    .Err(_) => {
+                                        status_known = true
+                                        exit_ok = false
+                                    }
+                                }
+                            }
+                            let closed: Result<std.sys.Output, std.sys.IoError> = try {
+                                Result<std.sys.Output, std.sys.IoError>.Ok(child.close()?)
+                            } catch {
+                                e => Result<std.sys.Output, std.sys.IoError>.Err(e),
+                            }
+                            match closed {
+                                .Ok(out) => { downloaded = exit_ok && (out.status is std.sys.Exit.Code { code: 0 }) }
+                                .Err(_) => { downloaded = false }
+                            }
+                        }
+                        .None => (),
+                    }
+                    if downloaded {
+                        let db_opt: Option<jp.data.DictionaryDatabase> = try {
+                            Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?)
+                        } catch {
+                            _ => Option<jp.data.DictionaryDatabase>.None,
+                        }
+                        match db_opt {
+                            .Some(db) => {
+                                let result = jp.app.catalog_import_artifact(mut db, dest, entry, |phase: str, prog: f32| {
+                                    let _ = sink.try_send(CatalogJobEvent.Progress { id: id.clone(), phase: phase.clone(), progress: prog })
+                                })
+                                jp.data.DictionaryDatabase.close(move db)
+                                let _ = sink.try_send(CatalogJobEvent.Done { id: id.clone(), kind: 0u32, ok: result.ok, message: result.message.clone() })
+                            }
+                            .None => {
+                                let msg = "Could not open the dictionary database for import.".clone()
+                                let _ = sink.try_send(CatalogJobEvent.Progress { id: id.clone(), phase: msg.clone(), progress: -1.0 })
+                                let _ = sink.try_send(CatalogJobEvent.Done { id: id.clone(), kind: 0u32, ok: false, message: msg })
+                            }
+                        }
+                    } else {
+                        let _ = try { std.sys.Fs.remove(dest)?; true } catch { _ => false }
+                        let msg = "Download unavailable — no connection".clone()
+                        let _ = sink.try_send(CatalogJobEvent.Progress { id: id.clone(), phase: msg.clone(), progress: -1.0 })
+                        let _ = sink.try_send(CatalogJobEvent.Done { id: id.clone(), kind: 0u32, ok: false, message: msg })
+                    }
+                    let _ = name
+                }
+                .Remove { id, name, title, db_path } => {
+                    let _ = sink.try_send(CatalogJobEvent.Progress { id: id.clone(), phase: "Removing ${name}…".clone(), progress: -1.0 })
+                    let db_opt: Option<jp.data.DictionaryDatabase> = try {
+                        Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?)
+                    } catch {
+                        _ => Option<jp.data.DictionaryDatabase>.None,
+                    }
+                    match db_opt {
+                        .Some(db) => {
+                            let result = jp.app.catalog_remove_dictionary(mut db, id.clone(), title)
+                            jp.data.DictionaryDatabase.close(move db)
+                            let _ = sink.try_send(CatalogJobEvent.Done { id: id.clone(), kind: 1u32, ok: result.ok, message: result.message.clone() })
+                        }
+                        .None => {
+                            let msg = "Could not open the dictionary database for removal.".clone()
+                            let _ = sink.try_send(CatalogJobEvent.Done { id: id.clone(), kind: 1u32, ok: false, message: msg })
+                        }
+                    }
+                }
+            },
+            .None => { running = false }
+        }
+    }
+    sink.release()
+}
+
 pub struct LauncherState {
     pub app: jp.app.AppState = jp.app.AppState {},
     pub pending: Vec<jp.ui.AppAction> = [],
+    pub pending_jobs: Vec<CatalogJob> = [],
     pub exit: bool = false,
     pub quit: bool = false,
     pub open_frame: Option<jp.app.ImageFrame> = .None,
@@ -149,6 +306,52 @@ fn launcher_process(
             next.app.toast = .Some("This action is available in the mobile app".clone())
             continue
         }
+        if click_id.starts_with("catalog:install:") {
+            let eid = click_id[16u64..click_id.len].clone()
+            match jp.app.catalog_find_entry(next.app.catalog.clone(), eid.clone()) {
+                .Some(entry) => {
+                    if !jp.app.catalog_is_busy(next.app.catalog.clone(), eid.clone()) {
+                        let dir = jp.app.AppPlatform.data_dir()
+                        let downloads = "${dir}/downloads"
+                        let _ = try { std.sys.Fs.make_dir_all(downloads.clone())?; true } catch { _ => false }
+                        let db_path = "${dir}/dictionary.sqlite"
+                        let file_name = jp.app.catalog_file_name(entry.clone())
+                        let dest = "${downloads}/${file_name}"
+                        let c = next.app.catalog.clone()
+                        c.busy.push(eid.clone())
+                        let phase = "Downloading ${file_name} — 0 B / ${jp.app.catalog_size_label(entry.clone())} (0%)"
+                        let c = jp.app.catalog_set_phase(c, eid.clone(), phase)
+                        let c = jp.app.catalog_set_progress(c, eid.clone(), 0.0)
+                        next.app.catalog = c
+                        next.pending_jobs.push(CatalogJob.Install { id: eid, name: entry.name.clone(), file_name, dest, db_path, entry })
+                    }
+                }
+                .None => (),
+            }
+            continue
+        }
+        if click_id == "catalog:confirmRemove" {
+            match next.app.catalog.pending_remove.clone() {
+                .Some(eid) => match jp.app.catalog_find_entry(next.app.catalog.clone(), eid.clone()) {
+                    .Some(entry) => {
+                        if !jp.app.catalog_is_busy(next.app.catalog.clone(), eid.clone()) {
+                            let dir = jp.app.AppPlatform.data_dir()
+                            let db_path = "${dir}/dictionary.sqlite"
+                            let c = next.app.catalog.clone()
+                            c.pending_remove = .None
+                            c.busy.push(eid.clone())
+                            let c = jp.app.catalog_set_phase(c, eid.clone(), "Removing ${entry.name}…".clone())
+                            let c = jp.app.catalog_set_progress(c, eid.clone(), -1.0)
+                            next.app.catalog = c
+                            next.pending_jobs.push(CatalogJob.Remove { id: eid, name: entry.name.clone(), title: entry.title.clone(), db_path })
+                        }
+                    }
+                    .None => (),
+                },
+                .None => (),
+            }
+            continue
+        }
         let (next_app, effects) = jp.app.app_dispatch(mut db, next.app.clone(), action)
         next.app = next_app
         for e in effects {
@@ -196,9 +399,55 @@ fn desktop_fonts() -> ui.app.FontSet needs { jp.app.AppPlatform } {
     fonts
 }
 
+priv fn apply_catalog_job_event(mut state: LauncherState, ev: CatalogJobEvent) {
+    match ev {
+        .Progress { id, phase, progress } => {
+            let c = state.app.catalog.clone()
+            if !jp.app.catalog_is_busy(c.clone(), id.clone()) { return }
+            let c = if phase.len > 0u64 { jp.app.catalog_set_phase(c, id.clone(), phase) } else { c }
+            let c = jp.app.catalog_set_progress(c, id, progress)
+            state.app.catalog = c
+        }
+        .Done { id, kind, ok, message } => {
+            let c = state.app.catalog.clone()
+            if kind == 1u32 {
+                if ok {
+                    let c = jp.app.catalog_clear_entry(c, id.clone())
+                    let kept: Vec<str> = []
+                    for item in c.installed { if item != id { kept.push(item.clone()) } }
+                    c.installed = kept
+                    state.app.catalog = c
+                } else {
+                    c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
+                    c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
+                    let c = if message.len > 0u64 { jp.app.catalog_set_phase(c, id.clone(), message) } else { c }
+                    let c = jp.app.catalog_set_progress(c, id, -1.0)
+                    state.app.catalog = c
+                }
+            } else if ok {
+                let c = jp.app.catalog_clear_entry(c, id.clone())
+                if !jp.app.catalog_is_installed(c.clone(), id.clone()) { c.installed.push(id.clone()) }
+                c.banner = "".clone()
+                state.app.catalog = c
+            } else {
+                c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
+                c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
+                if message.starts_with("Download unavailable") {
+                    c.banner = "Download unavailable — no connection. Connect and tap Retry.".clone()
+                }
+                let c = if message.len > 0u64 { jp.app.catalog_set_phase(c, id.clone(), message) } else { c }
+                let c = jp.app.catalog_set_progress(c, id, -1.0)
+                state.app.catalog = c
+            }
+        }
+    }
+}
+
 fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> LauncherOutcome needs {
     std.sys.Fs,
     std.sys.Clock,
+    std.sys.Process,
+    std.tasks.Tasks,
     jp.app.AppPlatform,
     jp.app.Clipboard,
     jp.app.Downloader,
@@ -210,16 +459,40 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
     defer r.close()
     r.set_fonts(desktop_fonts())
     let mut_state = state.clone()
-    while !mut_state.quit && !mut_state.exit {
-        let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
-        if !alive { break }
-        if mut_state.pending.len() > 0u64 {
-            mut_state = launcher_process(mut db, mut_state.clone())
-            r.invalidate(ui.app.MAIN)
+    scope {
+        let jobs: std.sync.Channel<CatalogJob> = std.sync.Channel.new<CatalogJob>(8u64)
+        let events: std.sync.Channel<CatalogJobEvent> = std.sync.Channel.new<CatalogJobEvent>(0u64)
+        let worker = fork { catalog_worker(jobs, events) }
+        while !mut_state.quit && !mut_state.exit {
+            let busy = mut_state.app.catalog.busy.len() > 0u64
+            r.set_idle_wait_ms(if busy { 30u64 } else { 60_000u64 })
+            let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
+            if !alive { break }
+            let batch: Vec<CatalogJobEvent> = []
+            let drained = std.sync.Channel.drain(events, mut batch)
+            if drained > 0u64 {
+                for ev in batch { apply_catalog_job_event(mut mut_state, ev) }
+                r.invalidate(ui.app.MAIN)
+            }
+            if mut_state.pending.len() > 0u64 {
+                mut_state = launcher_process(mut db, mut_state.clone())
+                let to_start = mut_state.pending_jobs.clone()
+                mut_state.pending_jobs.clear()
+                for job in to_start {
+                    let sent = jobs.send(job.clone())
+                    match sent { .Ok(_) => (), .Err(_) => () }
+                }
+                r.invalidate(ui.app.MAIN)
+            }
+            if mut_state.open_frame is .Some(_) || mut_state.open_path is .Some(_) || mut_state.quit || mut_state.exit {
+                break
+            }
         }
-        if mut_state.open_frame is .Some(_) || mut_state.open_path is .Some(_) || mut_state.quit || mut_state.exit {
-            break
-        }
+        std.sync.Channel.close(jobs)
+        let joined = std.tasks.Task.join(move worker)
+        match joined { .Ok(_) => (), .Err(_) => () }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move events)
     }
     match mut_state.open_frame.clone() {
         .Some(frame) => .OpenImage { frame }
@@ -243,6 +516,9 @@ pub struct ViewerState {
     pub image_uploaded: bool = false,
     pub diff_uploaded: bool = false,
     pub pending_effects: Vec<jp.core.Effect> = [],
+    pub preview_crop: Option<jp.ui.PreviewCrop> = .None,
+    pub preview_line: u64 = 0u64,
+    pub preview_char: u64 = 0u64,
     pub quit: bool = false,
 }
 
@@ -347,7 +623,33 @@ fn viewer_process(
                 }
                 next.overlay.session.lookup_cache.clear()
             }
-            .RequestPreview { .. } => (),
+            .RequestPreview { line, char_idx } => {
+                if line < next.overlay.session.lines.len() {
+                    let line_data = next.overlay.session.lines[line]
+                    if char_idx < line_data.char_boxes.len() {
+                        match next.frame.clone() {
+                            .Some(frame) => {
+                                let crop_opt = jp.ui.char_preview_crop(
+                                    frame.width,
+                                    frame.height,
+                                    frame.rgba.view_of(),
+                                    line_data.char_boxes[char_idx],
+                                    0.2,
+                                )
+                                match crop_opt {
+                                    .Some(crop) => {
+                                        next.preview_crop = .Some(crop)
+                                        next.preview_line = line
+                                        next.preview_char = char_idx
+                                    }
+                                    .None => (),
+                                }
+                            }
+                            .None => (),
+                        }
+                    }
+                }
+            }
             .CloseOverlay => {
                 next.quit = true
             }
@@ -438,6 +740,9 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
         image_uploaded: false,
         diff_uploaded: false,
         pending_effects: [],
+        preview_crop: .None,
+        preview_line: 0u64,
+        preview_char: 0u64,
         quit: false,
     }
 }
@@ -497,6 +802,30 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
                 .None => (),
             }
         }
+        match mut_state.preview_crop.clone() {
+            .Some(crop) => {
+                mut_state.preview_crop = .None
+                let old_preview = mut_state.resources.preview
+                let uploaded_preview: Option<ui.ImageId> = .None
+                let _ = r.with_window(ui.app.MAIN, |mut sh| {
+                    match old_preview {
+                        .Some(old) => sh.release_image(old),
+                        .None => (),
+                    }
+                    uploaded_preview = .Some(sh.upload_image(crop.rgba.view_of(), crop.width.to_u64(), crop.height.to_u64()))
+                })
+                match uploaded_preview {
+                    .Some(id) => {
+                        mut_state.resources.preview = .Some(id)
+                        mut_state.resources.preview_line = mut_state.preview_line
+                        mut_state.resources.preview_char = mut_state.preview_char
+                        r.invalidate(ui.app.MAIN)
+                    }
+                    .None => (),
+                }
+            }
+            .None => (),
+        }
         if mut_state.quit { break }
         // Run again immediately to draw any state change at the top of the loop.
         r.invalidate(ui.app.MAIN)
@@ -508,7 +837,7 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
 // ---------------------------------------------------------------------------
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Host.Desktop, DesktopBridge, ui.WindowHost, jp.ocr.OcrNative } {
+    provide { std.sys.Host, Host.Desktop, DesktopBridge, ui.WindowHost, jp.ocr.OcrNative, std.tasks.Tasks = std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() >= 1u64 {
             let first = args[0u64].clone()

@@ -1,5 +1,6 @@
 package com.holopengin.instantjpdict
 
+import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
@@ -24,6 +25,12 @@ class OcrAccessibilityService : AccessibilityService() {
     private var overlay: BloodView? = null
     private val main = Handler(Looper.getMainLooper())
     private val wm: WindowManager get() = getSystemService(WindowManager::class.java)
+    private var buttonRegistered = false
+    private val buttonCallback = object : AccessibilityButtonController.AccessibilityButtonCallback() {
+        override fun onClicked(controller: AccessibilityButtonController) {
+            toggleOverlay()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -31,11 +38,31 @@ class OcrAccessibilityService : AccessibilityService() {
         serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
             eventTypes = AccessibilityEvent.TYPES_ALL_MASK
             feedbackType = AccessibilityServiceInfo.FEEDBACK_VISUAL
-            flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            flags = flags or
+                AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
+                AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON
+            // Keep the system accessibility button registered while this
+            // service is the active accessibility shortcut target.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    getAccessibilityButtonController().registerAccessibilityButtonCallback(buttonCallback)
+                    buttonRegistered = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "accessibility button registration failed", t)
+                }
+            }
         }
     }
 
     override fun onDestroy() {
+        if (buttonRegistered) {
+            try {
+                getAccessibilityButtonController().unregisterAccessibilityButtonCallback(buttonCallback)
+            } catch (t: Throwable) {
+                Log.w(TAG, "accessibility button unregistration failed", t)
+            }
+            buttonRegistered = false
+        }
         removeOverlay()
         HostBridge.attachService(null)
         super.onDestroy()
@@ -47,15 +74,19 @@ class OcrAccessibilityService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                if (overlay != null) {
-                    removeOverlay()
-                } else {
-                    showOverlay()
-                }
+                toggleOverlay()
                 return true
             }
         }
         return super.onKeyEvent(event)
+    }
+
+    private fun toggleOverlay() {
+        if (overlay != null) {
+            removeOverlay()
+        } else {
+            showOverlay()
+        }
     }
 
     fun showOverlay() {

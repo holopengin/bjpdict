@@ -237,12 +237,59 @@ object HostBridge {
         view.postEvent(103, payload.array())
     }
 
-    @JvmStatic fun queueCatalogImport(id: String): Boolean {
-        val idBytes = id.toByteArray(Charsets.UTF_8)
-        main.postDelayed({
-            currentView?.postEvent(105, idBytes)
-        }, 120L)
+    @JvmStatic private external fun nativeCatalogVerifyImport(id: String): Boolean
+    @JvmStatic private external fun nativeCatalogRemove(id: String): Boolean
+    private val catalogWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bjp-catalog").apply { isDaemon = true }
+    }
+
+    @JvmStatic fun startCatalogImport(id: String): Boolean {
+        catalogWorker.execute {
+            try {
+                nativeCatalogVerifyImport(id)
+            } catch (t: Throwable) {
+                Log.w(TAG, "catalog import thread failed: $id", t)
+                catalogDone(id, 0, "Import failed unexpectedly.")
+            }
+        }
         return true
+    }
+
+    @JvmStatic fun startCatalogRemove(id: String): Boolean {
+        catalogWorker.execute {
+            try {
+                nativeCatalogRemove(id)
+            } catch (t: Throwable) {
+                Log.w(TAG, "catalog remove thread failed: $id", t)
+                catalogDone(id, 2, "Could not remove the dictionary.")
+            }
+        }
+        return true
+    }
+
+    @JvmStatic fun catalogProgress(id: String, phase: String, progress: Float): Boolean {
+        val view = currentView ?: return false
+        val idBytes = id.toByteArray(Charsets.UTF_8)
+        val phaseBytes = phase.toByteArray(Charsets.UTF_8)
+        val payload = ByteBuffer.allocate(8 + idBytes.size + phaseBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        payload.putInt(idBytes.size)
+        payload.putFloat(progress)
+        payload.put(idBytes)
+        payload.put(phaseBytes)
+        return view.postEvent(106, payload.array())
+    }
+
+    @JvmStatic fun catalogDone(id: String, status: Int, message: String): Boolean {
+        val view = currentView ?: return false
+        val idBytes = id.toByteArray(Charsets.UTF_8)
+        val msgBytes = message.toByteArray(Charsets.UTF_8)
+        val payload = ByteBuffer.allocate(9 + idBytes.size + msgBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        payload.put(status.coerceIn(0, 255).toByte())
+        payload.putInt(idBytes.size)
+        payload.putInt(msgBytes.size)
+        payload.put(idBytes)
+        payload.put(msgBytes)
+        return view.postEvent(107, payload.array())
     }
 
     private fun orientBitmap(source: Bitmap, orientation: Int): Bitmap {

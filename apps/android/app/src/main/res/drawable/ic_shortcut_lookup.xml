@@ -9,9 +9,9 @@
     android:height="48dp"
     android:viewportWidth="120"
     android:viewportHeight="120">
-    <!-- Round harbour-azure field, matching the camera mark's silhouette. -->
+    <!-- Round blood-red field, matching the camera mark's silhouette. -->
     <path
-        android:fillColor="#FF00FFFF"
+        android:fillColor="#FFDC1F3A"
         android:pathData="M0 60A60 60 0 1 0 120 60 60 60 0 1 0 0 60Z" />
     <!-- Open dictionary page, in the app's dark ink. -->
     <path
@@ -19,7 +19,7 @@
         android:pathData="M22 34h38a4 4 0 0 1 4 4v48a4 4 0 0 1 -4 4H22a4 4 0 0 1 -4 -4V38a4 4 0 0 1 4 -4Z" />
     <!-- 辞典 mark lines on the page (abstract strokes, not text). -->
     <path
-        android:fillColor="#FF00FFFF"
+        android:fillColor="#FFDC1F3A"
         android:pathData="M30 46h22v4H30ZM30 56h22v4H30ZM30 66h14v4H30Z" />
     <!-- Magnifier ring + handle, drawn over the page corner. -->
     <path

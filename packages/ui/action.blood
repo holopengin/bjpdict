@@ -9,6 +9,7 @@ pub enum OverlayAction {
     Alternatives { line: u64, char: u64 }
     Candidate { line: u64, char: u64, ch: str, source: str }
     Manual { line: u64, char: u64, text: str }
+    ManualEdit { text: str }
     ClosePanel
     TapAway
     ToggleDiff

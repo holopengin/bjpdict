@@ -6,7 +6,7 @@ Updated: 2026-12-25
 
 - New public repo `holopengin/bjpdict`; decisions in
   [`docs/adr/0001-decisions.md`](adr/0001-decisions.md).
-- Blood `v0.0.22` pinned in `workspace.blood` + `package.lock`.
+- Blood `v0.0.23` pinned in `workspace.blood` + `package.lock`.
 - Workspace packages `jp.core`, `jp.ocr`, `jp.data`, `jp.ui`, `jp.app`,
   `apps/android` (`jp.android`), `apps/desktop` (`jp.desktop`).
 - Canonical assets/fonts/models/LM/pitch/components/variants moved in;

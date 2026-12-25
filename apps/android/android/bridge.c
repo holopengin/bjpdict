@@ -17,6 +17,8 @@
 #define BJ_LOG_TAG "BjPdictBridge"
 
 extern int32_t blood_android_register_view(uint64_t java_vm);
+extern int32_t blood_android_catalog_import(const uint8_t *id, size_t id_len);
+extern int32_t blood_android_catalog_remove(const uint8_t *id, size_t id_len);
 
 static JavaVM *g_vm = NULL;
 static pthread_mutex_t g_vm_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -131,11 +133,54 @@ static size_t bridge_call_string(const char *method, const char *sig,
     return result;
 }
 
+static jboolean jni_catalog_verify_import(JNIEnv *env, jclass cls, jstring jid) {
+    (void)cls;
+    if (jid == NULL) return JNI_FALSE;
+    const char *utf = (*env)->GetStringUTFChars(env, jid, NULL);
+    if (utf == NULL) return JNI_FALSE;
+    jint ok = blood_android_catalog_import((const uint8_t *)utf, strlen(utf));
+    (*env)->ReleaseStringUTFChars(env, jid, utf);
+    return ok != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+static jboolean jni_catalog_remove(JNIEnv *env, jclass cls, jstring jid) {
+    (void)cls;
+    if (jid == NULL) return JNI_FALSE;
+    const char *utf = (*env)->GetStringUTFChars(env, jid, NULL);
+    if (utf == NULL) return JNI_FALSE;
+    jint ok = blood_android_catalog_remove((const uint8_t *)utf, strlen(utf));
+    (*env)->ReleaseStringUTFChars(env, jid, utf);
+    return ok != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+static void register_host_bridge(void) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jclass cls = (*env)->FindClass(env, "com/holopengin/instantjpdict/HostBridge");
+    if (!clear_exc(env) && cls != NULL) {
+        const JNINativeMethod methods[] = {
+            {"nativeCatalogVerifyImport", "(Ljava/lang/String;)Z", (void *)jni_catalog_verify_import},
+            {"nativeCatalogRemove", "(Ljava/lang/String;)Z", (void *)jni_catalog_remove},
+        };
+        if (!clear_exc(env)) {
+            (*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0]));
+            (void)clear_exc(env);
+        }
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+}
+
 int32_t bj_android_init_vm(uint64_t java_vm) {
     pthread_mutex_lock(&g_vm_mu);
     g_vm = (JavaVM *)(uintptr_t)java_vm;
     pthread_mutex_unlock(&g_vm_mu);
-    return blood_android_register_view(java_vm);
+    jint rc = blood_android_register_view(java_vm);
+    register_host_bridge();
+    return rc;
 }
 
 size_t bj_android_data_dir(uint8_t *out, size_t cap) {
@@ -319,7 +364,7 @@ int32_t bj_android_start_fetch(const uint8_t *id, size_t id_len,
     return ok;
 }
 
-int32_t bj_android_queue_catalog_import(const uint8_t *id, size_t id_len) {
+int32_t bj_android_start_catalog_import(const uint8_t *id, size_t id_len) {
     bool attached = false;
     JNIEnv *env = bridge_env(&attached);
     if (env == NULL) return 0;
@@ -328,11 +373,88 @@ int32_t bj_android_queue_catalog_import(const uint8_t *id, size_t id_len) {
     jint ok = 0;
     jclass cls = find_bridge_class(env);
     if (cls != NULL) {
-        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "queueCatalogImport", "(Ljava/lang/String;)Z");
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "startCatalogImport", "(Ljava/lang/String;)Z");
         if (!clear_exc(env) && mid != NULL) {
             jstring ji = new_jstring(env, id, id_len);
             ok = (*env)->CallStaticBooleanMethod(env, cls, mid, ji);
             (*env)->DeleteLocalRef(env, ji);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_start_catalog_remove(const uint8_t *id, size_t id_len) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "startCatalogRemove", "(Ljava/lang/String;)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring ji = new_jstring(env, id, id_len);
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, ji);
+            (*env)->DeleteLocalRef(env, ji);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_catalog_progress(const uint8_t *id, size_t id_len,
+                                    const uint8_t *phase, size_t phase_len,
+                                    uint32_t progress_bits) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "catalogProgress",
+            "(Ljava/lang/String;Ljava/lang/String;F)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring ji = new_jstring(env, id, id_len);
+            jstring jp = new_jstring(env, phase, phase_len);
+            jfloat progress = 0.0f;
+            memcpy(&progress, &progress_bits, sizeof(progress));
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, ji, jp, progress);
+            (*env)->DeleteLocalRef(env, ji);
+            (*env)->DeleteLocalRef(env, jp);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_catalog_done(const uint8_t *id, size_t id_len,
+                                int32_t status, const uint8_t *message, size_t msg_len) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "catalogDone",
+            "(Ljava/lang/String;ILjava/lang/String;)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring ji = new_jstring(env, id, id_len);
+            jstring jm = new_jstring(env, message, msg_len);
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, ji, (jint)status, jm);
+            (*env)->DeleteLocalRef(env, ji);
+            (*env)->DeleteLocalRef(env, jm);
             if (clear_exc(env)) ok = 0;
         }
         (*env)->DeleteGlobalRef(env, cls);

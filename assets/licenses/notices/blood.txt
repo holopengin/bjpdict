@@ -1,8 +1,8 @@
 Blood — compiler, standard library and packages (bjpdict)
 ========================================================
 
-Bundled as   : the Blood compiler toolchain and Blood packages fetched at tag v0.0.22
-               (release commit 0d07ddcf89721ce27cff19f8a346029fc0f28937), linked into
+Bundled as   : the Blood compiler toolchain and Blood packages fetched at tag v0.0.23
+               (release commit f3fc22cb0beab5bef698feaf274a7d472deb61af), linked into
                the bjpdict desktop executable and Android cdylib.
 Upstream     : https://github.com/anomalyco/blood
 Licence      : MIT License — Copyright (c) 2026 Anomaly

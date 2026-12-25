@@ -342,7 +342,6 @@ pub fn overlay_controller_apply(
         .Alternatives { line, char } => {
             manual_reset = true
             result = overlay_controller_refresh_gravity(result, line, char)
-            result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
         }
         .Candidate { line, char, ch, .. } => {
@@ -351,7 +350,6 @@ pub fn overlay_controller_apply(
             if trimmed.len() > 0u64 {
                 let ch_code = std.text.scalar_at(trimmed, 0u64)
                 for e in result.session.select_alternative(ch_code) { effects.push(e.clone()) }
-                result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             }
         }
         .Manual { line, char, text } => {
@@ -361,8 +359,10 @@ pub fn overlay_controller_apply(
                 let ch_code = std.text.scalar_at(trimmed, 0u64)
                 for e in result.session.update_character(line, char, ch_code) { effects.push(e.clone()) }
                 result = overlay_controller_refresh_gravity(result, line, char)
-                result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
             }
+        }
+        .ManualEdit { text } => {
+            result.manual_text = text.clone()
         }
         .ClosePanel => {
             manual_reset = true
@@ -490,7 +490,6 @@ pub fn overlay_controller_apply(
                 }
                 manual_reset = true
                 result = overlay_controller_refresh_gravity(result, line, char)
-                result.neighbor_scroll_x = oc_neighbor_center(result.clone(), line, char)
                 if is_current {
                     for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
                 } else {
@@ -600,6 +599,7 @@ pub fn overlay_controller_apply(
             result.pan = jp.ui.pan_end(result.pan).0
         }
     }
+    if manual_reset { result.manual_text = "".clone() }
     if oc_effects_close(effects.view_of()) { close_overlay = true }
     (
         result,
@@ -702,12 +702,20 @@ pub fn overlay_controller_set_status(
 
 pub fn overlay_controller_model(c: OverlayController) -> jp.ui.OverlayModel {
     let model = jp.ui.overlay_model_from_snapshot(c.session.view_snapshot())
+    let alternatives: Option<jp.ui.AlternativesModel> = match model.alternatives.clone() {
+        .Some(alt) => Option<jp.ui.AlternativesModel>.Some(jp.ui.AlternativesModel {
+            manual_text: c.manual_text.clone(),
+            ..alt.clone()
+        }),
+        .None => Option<jp.ui.AlternativesModel>.None,
+    }
     jp.ui.OverlayModel {
         diff: c.diff_active,
         show_diff: c.show_diff_button,
         overlay_screenshot_alpha: c.session.overlay_screenshot_alpha,
         copy_menu: c.copy_menu.clone(),
         neighbors_scroll_x: c.neighbor_scroll_x,
+        alternatives,
         ..model
     }
 }
@@ -802,6 +810,59 @@ test "overlay controller neighbor tap selects and drag scrolls without lookup" {
     assert c.neighbor_dragged && c.neighbor_scroll_x > 0.0
     let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborUp { x: 20.0, line: 0u64, char: 0u64 })
     assert out.effects.len() == 0u64 && !c.neighbor_dragged
+}
+
+
+test "overlay controller keeps neighbor scroll on panel actions and tracks manual text" {
+    let c = overlay_controller_new(400u32, 800u32, 100.0, 200.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あいう".clone()
+    lr.char_boxes = [
+        jp.core.BoundingBox.new(10, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(50, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(90, 20, 30, 40, 1.0),
+    ]
+    for ch: u32 in "あいう".chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        let alt: Vec<(u32, f32)> = []
+        alt.push((ch, 0.6))
+        lr.alternatives.push(alt)
+    }
+    let c = overlay_controller_set_lines(c, [lr], [])
+    c.neighbor_scroll_x = 7.5
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.Alternatives { line: 0u64, char: 0u64 })
+    assert c.neighbor_scroll_x == 7.5
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.ManualEdit { text: "食".clone() })
+    assert c.manual_text == "食"
+    let model = overlay_controller_model(c.clone())
+    match model.alternatives {
+        .Some(alt) => assert alt.manual_text == "食",
+        .None => assert false,
+    }
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.Candidate {
+        line: 0u64,
+        char: 0u64,
+        ch: "い".clone(),
+        source: "lm".clone(),
+    })
+    assert c.neighbor_scroll_x == 7.5 && c.manual_text.len() == 0u64
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.ManualEdit { text: "う".clone() })
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.Manual {
+        line: 0u64,
+        char: 0u64,
+        text: "う".clone(),
+    })
+    assert c.neighbor_scroll_x == 7.5 && c.manual_text.len() == 0u64
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborDown { x: 52.0 })
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborUp {
+        x: 52.0,
+        line: 0u64,
+        char: 2u64,
+    })
+    assert c.neighbor_scroll_x == 7.5
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.Lookup { line: 0u64, char: 2u64 })
+    assert c.neighbor_scroll_x != 7.5
 }
 
 test "overlay controller ignores double tap zoom when disabled" {

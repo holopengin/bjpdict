@@ -30,7 +30,7 @@ as release-blocking and what is documented as deferred.
    capture is out of scope.
 6. **Image formats.** JXL may be skipped for now; the existing external
    converter fallback is acceptable when present and failures must be clear.
-7. **Blood pinning.** Stay on `v0.0.22` unless moving to a newer release helps;
+7. **Blood pinning.** Stay on `v0.0.23` unless moving to a newer release helps;
    narrow local patches under `patches/blood/` are allowed only for
    release-blocking gaps (ncnn host patches live under `patches/ncnn/`).
 8. **Release artifacts.** One repo tag publishes independent APK and AppImage

@@ -114,6 +114,20 @@ pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: 
     })
 }
 
+priv fn paint_indeterminate_spinner(color: ui.Color, mut c: ui.canvas.Ctx) {
+    let side = std.num.min<f32>(c.bounds.w, c.bounds.h)
+    let stroke_w = std.num.max<f32>(1.5, side * 0.125)
+    let radius = std.num.max<f32>(0.5, (side - stroke_w) * 0.5)
+    let center = ui.canvas.Pt.new(c.bounds.w * 0.5, c.bounds.h * 0.5)
+    let st = ui.canvas.StrokeStyle {
+        width: stroke_w
+        ink: color
+        caps: ui.CAP_ROUND
+        drift: .Spin { rad_per_s: 5.5 }
+    }
+    c.arc(center, radius, 0.0, 2.3561945, st)
+}
+
 pub fn progress_bar<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -123,6 +137,27 @@ pub fn progress_bar<Msg>(
     theme: Theme,
     accent: ui.Color,
 ) {
+    if !std.f32.is_finite(progress) || progress < 0.0 {
+        v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM, align: .Center }, |mut v| {
+            v.canvas("spinner", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+                paint_indeterminate_spinner(accent, mut c)
+            })
+            v.decorative()
+            match label {
+                .Some(text) => {
+                    if text.len() > 0u64 {
+                        let ls = v.style(ui.Style {
+                            font: type_font(TYPE_SECTION),
+                            color: .Some(theme.text_secondary),
+                        })
+                        v.text("label", text.clone(), ls)
+                    }
+                }
+                .None => (),
+            }
+        })
+        return
+    }
     let p = if progress <= 0.0 { 0.0 } else if progress >= 1.0 { 1.0 } else { progress }
     let fill_w = width * (if p > 0.02 { p } else { 0.02 })
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_XS }, |mut v| {

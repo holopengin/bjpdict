@@ -7,7 +7,7 @@
     android:viewportHeight="120">
   <group android:scaleX="0.676" android:scaleY="0.676" android:pivotX="60" android:pivotY="60">
     <path
-        android:fillColor="#00ffff"
+        android:fillColor="#dc1f3a"
         android:pathData="M0,60A60,60 0 1 0 120,60A60,60 0 1 0 0,60Z"/>
     <path
         android:fillColor="#000000"

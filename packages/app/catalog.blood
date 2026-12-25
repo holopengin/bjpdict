@@ -323,6 +323,109 @@ pub fn app_catalog_open(mut db: jp.data.DictionaryDatabase, s: AppState) -> AppS
     app_catalog_refresh_installed(mut db, next)
 }
 
+/// Result of a background or asynchronous catalog verify/import/remove job.
+pub struct CatalogJobResult {
+    pub ok: bool = false
+    pub message: str = ""
+    pub entries: u64 = 0u64
+}
+
+/// Verify an already-downloaded catalog ZIP and import it into `db`, reporting
+/// human-readable phase strings and determinate progress (-1 for indeterminate).
+pub fn catalog_import_artifact(
+    mut db: jp.data.DictionaryDatabase,
+    dest: str,
+    entry: jp.data.CatalogEntry,
+    progress: |str, f32| -> () from { progress },
+) -> CatalogJobResult needs { std.sys.Fs } {
+    let file_name = catalog_file_name(entry.clone())
+    progress(
+        "Verifying ${file_name} — checking SHA-256 against the pinned ${catalog_size_label(entry.clone())}…".clone(),
+        -1.0,
+    )
+    let verify_error: Option<str> = try {
+        jp.data.verify_file(dest.clone(), entry.bytes, entry.sha256.clone())?
+        Option<str>.None
+    } catch {
+        jp.data.DownloadError { message } => Option<str>.Some(import_failure_text(message)),
+    }
+    match verify_error {
+        .Some(message) => {
+            progress(message.clone(), -1.0)
+            let _ = try { std.sys.Fs.remove(dest)? } catch { std.sys.IoError { .. } => () }
+            return CatalogJobResult { ok: false, message }
+        }
+        .None => (),
+    }
+    progress("Importing ${entry.name} — starting…".clone(), -1.0)
+    let last_error: str = ""
+    let import_result: Result<u64, jp.data.ImportError> = try {
+        let total = jp.data.import_zip_with_progress(
+            mut db,
+            dest.clone(),
+            jp.data.ImportOptions {
+                built_in: false,
+                catalog_id: .Some(entry.id.clone()),
+            },
+            |p: jp.data.ImportProgress| {
+                if p.banks_total > 0u64 {
+                    let frac = p.banks_done.to_f32() / p.banks_total.to_f32()
+                    let label = "Importing ${entry.name} — ${p.banks_done}/${p.banks_total} banks (${p.entries_imported} entries)"
+                    progress(label, frac)
+                } else {
+                    progress(
+                        "Importing ${entry.name} — ${p.entries_imported} entries".clone(),
+                        -1.0,
+                    )
+                }
+            },
+        )?
+        Result<u64, jp.data.ImportError>.Ok(total)
+    } catch {
+        e => Result<u64, jp.data.ImportError>.Err(e)
+    }
+    let _ = try { std.sys.Fs.remove(dest)? } catch { std.sys.IoError { .. } => () }
+    match import_result {
+        .Ok(total) => CatalogJobResult { ok: true, message: "", entries: total },
+        .Err(e) => {
+            last_error = import_failure_text(e.message)
+            progress(last_error.clone(), -1.0)
+            CatalogJobResult { ok: false, message: last_error, entries: 0u64 }
+        }
+    }
+}
+
+/// Delete whichever dictionary matches a catalog id/title family. Returns ok
+/// when the dictionary is gone (including already absent).
+pub fn catalog_remove_dictionary(
+    mut db: jp.data.DictionaryDatabase,
+    id: str,
+    title: str,
+) -> CatalogJobResult needs { std.sys.Fs } {
+    let dicts: Vec<jp.core.DictionaryMeta> = try {
+        db.all_dictionaries()?
+    } catch {
+        _ => return CatalogJobResult { ok: false, message: "Could not remove the dictionary.".clone() },
+    }
+    let target_id: i64 = 0i64
+    let found: bool = false
+    for d in dicts {
+        let by_catalog = match d.catalog_id {
+            .Some(cid) => cid == id,
+            .None => false,
+        }
+        if by_catalog || jp.data.base_title(d.name.clone()) == title {
+            target_id = d.id
+            found = true
+            break
+        }
+    }
+    if !found { return CatalogJobResult { ok: true, message: "", entries: 0u64 } }
+    let ok: bool = try { db.delete_dictionary(target_id)?; true } catch { _ => false }
+    if ok { CatalogJobResult { ok: true, message: "", entries: 0u64 } }
+    else { CatalogJobResult { ok: false, message: "Could not remove the dictionary.".clone(), entries: 0u64 } }
+}
+
 /// Install one catalog entry synchronously through the downloader/import seams.
 pub fn app_catalog_install(
     mut db: jp.data.DictionaryDatabase,
@@ -429,33 +532,13 @@ pub fn app_catalog_remove(
     id: str,
 ) -> AppState needs { std.sys.Fs } {
     let Some(entry) = catalog_find_entry(s.catalog, id.clone()) else { return s.clone() }
-    let dicts: Vec<jp.core.DictionaryMeta> = try {
-        db.all_dictionaries()?
-    } catch { _ => [],
-    }
-    let target_id: i64 = 0i64
-    let found: bool = false
-    for d in dicts {
-        let by_catalog = match d.catalog_id {
-            .Some(cid) => cid == id,
-            .None => false,
-        }
-        if by_catalog || jp.data.base_title(d.name.clone()) == entry.title {
-            target_id = d.id
-            found = true
-            break
-        }
-    }
+    let result = catalog_remove_dictionary(mut db, id.clone(), entry.title.clone())
     let c = s.catalog.clone()
     c.banner = "".clone()
-    if found {
-        let ok: bool = try { db.delete_dictionary(target_id)?; true } catch { _ => false }
-        if ok {
-            let _ = ok
-            c = catalog_clear_entry(c, id.clone())
-        } else {
-            c = catalog_set_phase(c, id.clone(), "Could not remove the dictionary.".clone())
-        }
+    if result.ok {
+        c = catalog_clear_entry(c, id.clone())
+    } else {
+        c = catalog_set_phase(c, id.clone(), result.message.clone())
     }
     let next = AppState { catalog: c, ..s.clone() }
     app_catalog_refresh_installed(mut db, next)
@@ -529,4 +612,51 @@ test "catalog file names and byte labels match the catalog UI" {
     assert catalog_size_label(entry.clone()) == "15.0 MB"
     assert format_bytes(1024u64) == "1.0 KB"
     assert format_bytes(512u64) == "512 B"
+}
+
+test "catalog import artifact reports progress and remove deletes the dictionary" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/data/downloads")?
+        let archive = zip.Archive.new()
+        zip.Archive.put(mut archive, "index.json", "{\"title\":\"Test Dictionary\"}", .Deflated)?
+        zip.Archive.put(
+            mut archive,
+            "term_bank_1.json",
+            "[[\"食べる\",\"たべる\",\"\",\"\",0,[\"to eat\"],1,\"v1\"]]",
+            .Deflated,
+        )?
+        let bytes = zip.Archive.to_bytes(archive)
+        let dest = "/data/downloads/test.zip"
+        let _ = std.sys.Fs.write(dest.clone(), bytes)?
+        let digest = jp.data.sha256_hex(bytes.view_of())
+        let entry = jp.data.CatalogEntry {
+            id: "test-dict".clone(),
+            name: "Test Dictionary".clone(),
+            description: "A tiny test dictionary".clone(),
+            url: "https://example.test/test.zip".clone(),
+            bytes: bytes.len(),
+            sha256: digest,
+            title: "Test Dictionary".clone(),
+            recommended: true,
+            license: "CC0".clone(),
+            source: "test".clone(),
+        }
+        let seen_phases: Vec<str> = []
+        let seen_progress: Vec<f32> = []
+        let db = jp.data.DictionaryDatabase.open_in_memory()?
+        defer jp.data.DictionaryDatabase.close(move db)
+        let result = catalog_import_artifact(mut db, dest.clone(), entry.clone(), |phase: str, prog: f32| {
+            seen_phases.push(phase.clone())
+            seen_progress.push(prog)
+        })
+        assert result.ok && result.entries == 1u64
+        assert seen_phases.len() >= 3u64
+        assert seen_phases[0u64].starts_with("Verifying ")
+        assert !std.sys.Fs.exists(dest.clone())?
+        let dicts = db.all_dictionaries()?
+        assert dicts.len() == 1u64 && dicts[0u64].catalog_id == .Some("test-dict".clone())
+        let removed = catalog_remove_dictionary(mut db, "test-dict".clone(), "Test Dictionary".clone())
+        assert removed.ok
+        assert db.all_dictionaries()?.len() == 0u64
+    }
 }

@@ -172,10 +172,10 @@ pub fn neighbors_strip(
                         "neighbor-${line_no}-${ci}"
                     }
                     let cst = v.style(ui.Style {
-                        bg: .Some(if selected { theme.indicator } else { theme.control_off }),
+                        bg: .Some(if selected { app_accent(0u64, true) } else { theme.control_off }),
                         radius: CHIPS_NEIGHBOR_RADIUS,
                         font: type_font_pt(16.0, 500),
-                        color: .Some(theme.text),
+                        color: .Some(if selected { theme.knob } else { theme.text }),
                         text_align: .Some(.Center),
                     })
                     let msg = if selected {

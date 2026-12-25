@@ -17,7 +17,7 @@ name | licence label | version | licence text file(s) | notice file | provenance
 | Component | Licence | Notice / text |
 |---|---|---|
 | bjpdict application code (Blood workspace + host shells) | AGPL-3.0-only | [LICENSE](LICENSE); `assets/licenses/texts/agpl-3.0.txt` |
-| Blood compiler, standard library and packages (`v0.0.22` / `0d07ddcf`) | MIT + incorporated third-party works | `assets/licenses/texts/mit.txt`; `assets/licenses/notices/blood.txt` and `blood-third-party.md` (from Blood's `THIRD-PARTY-NOTICES.md`) |
+| Blood compiler, standard library and packages (`v0.0.23` / `f3fc22cb`) | MIT + incorporated third-party works | `assets/licenses/texts/mit.txt`; `assets/licenses/notices/blood.txt` and `blood-third-party.md` (from Blood's `THIRD-PARTY-NOTICES.md`) |
 | ncnn (`holopengin/ncnn@44d6b00574df0112f66df7569a7620b437a25f71`) | BSD-3-Clause | `assets/licenses/texts/bsd-3-clause-ncnn.txt`, `notices/ncnn.txt` |
 | LLVM OpenMP runtime (`libomp.so` from NDK 28.2.13676358) | Apache-2.0 WITH LLVM-exception | `assets/licenses/texts/apache-2.0-with-llvm-exception.txt`, `notices/llvm-openmp.txt` |
 | Canonical fonts `assets/fonts/NotoSansJP-Regular.ttf`, `NotoSerifJP-Regular.ttf` | OFL-1.1 | `assets/licenses/texts/ofl-1.1.txt`, `notices/noto-*.txt` |

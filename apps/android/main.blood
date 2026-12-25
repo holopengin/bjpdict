@@ -11,7 +11,10 @@ priv extern service AndroidBridge {
     fn clipboard_read(mut out: [u8]) -> u64 = "bj_android_clipboard_read"
     fn fetch(url: [u8], dest: [u8]) -> i32 = "bj_android_fetch"
     fn start_fetch(id: [u8], url: [u8], dest: [u8], expected: u64) -> i32 = "bj_android_start_fetch"
-    fn queue_catalog_import(id: [u8]) -> i32 = "bj_android_queue_catalog_import"
+    fn start_catalog_import(id: [u8]) -> i32 = "bj_android_start_catalog_import"
+    fn start_catalog_remove(id: [u8]) -> i32 = "bj_android_start_catalog_remove"
+    fn catalog_progress(id: [u8], phase: [u8], progress_bits: u32) -> i32 = "bj_android_catalog_progress"
+    fn catalog_done(id: [u8], status: i32, message: [u8]) -> i32 = "bj_android_catalog_done"
     fn decode_file(path: [u8], mut out: [u8]) -> u64 = "bj_android_decode_file"
     fn capture(mut out: [u8]) -> u64 = "bj_android_capture"
     fn open_url(url: [u8]) -> i32 = "bj_android_open_url"
@@ -506,15 +509,46 @@ pub struct OverlayState {
     pub manual_query: str = "",
     pub last_lines: Vec<jp.core.LineResult> = [],
     pub last_boxes: Vec<jp.core.BoundingBox> = [],
+    pub editor: ui.android.Editor = ui.android.Editor {
+        size: 16.0,
+        height: 42.0,
+        line_height: 22.0,
+    },
+    pub editor_active: bool = false,
 }
 
 pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
+    let base_model = s.model.clone()
+    let alternatives: Option<jp.ui.AlternativesModel> = match base_model.alternatives.clone() {
+        .Some(alt) => Option<jp.ui.AlternativesModel>.Some(jp.ui.AlternativesModel {
+            manual_text: s.editor.value.clone(),
+            platform_input: true,
+            input_selection: s.editor.selection,
+            input_revision: s.editor.revision,
+            ..alt.clone()
+        }),
+        .None => Option<jp.ui.AlternativesModel>.None,
+    }
+    let model = jp.ui.OverlayModel { alternatives, ..base_model }
     let layout = jp.ui.OverlayLayout {
         camera: s.controller.camera,
         zoom_mode: jp.ui.ZoomMode.Relayout,
         ..s.layout.clone()
     }
-    jp.ui.overlay_view(mut v, s.model.clone(), layout, s.resources.clone())
+    jp.ui.overlay_view(mut v, model, layout, s.resources.clone())
+}
+
+priv fn sync_overlay_editor(mut s: OverlayState) {
+    match s.model.alternatives.clone() {
+        .Some(alt) => {
+            if alt.manual && alt.allow_manual && s.editor.value != alt.manual_text {
+                let text = alt.manual_text.clone()
+                let len = text.len
+                s.editor.set(move text, len, len)
+            }
+        }
+        .None => (),
+    }
 }
 
 pub fn overlay_on(
@@ -525,9 +559,42 @@ pub fn overlay_on(
     let (next, out) = jp.app.overlay_controller_apply(s.controller, msg)
     s.controller = next
     s.model = jp.app.overlay_controller_model(s.controller)
+    sync_overlay_editor(mut s)
     for e in out.effects { s.pending_effects.push(e.clone()) }
     s.dirty = true
     cmds
+}
+
+impl ui.App<jp.ui.OverlayAction> for OverlayState {
+    fn draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
+        overlay_draw(s, mut v)
+    }
+    fn on(mut s: OverlayState, msg: jp.ui.OverlayAction, mut cmds: ui.Cmds<jp.ui.OverlayAction>) {
+        let _ = cmds
+        let (next, out) = jp.app.overlay_controller_apply(s.controller, msg)
+        s.controller = next
+        s.model = jp.app.overlay_controller_model(s.controller)
+        sync_overlay_editor(mut s)
+        for e in out.effects { s.pending_effects.push(e.clone()) }
+        s.dirty = true
+    }
+}
+
+priv fn overlay_manual_field_id(model: jp.ui.OverlayModel) -> ui.Id {
+    match model.alternatives {
+        .Some(alt) => {
+            if alt.manual && alt.allow_manual {
+                ui.key("overlay-root")
+                    .child("overlay-panel-wrap")
+                    .child("alternatives-panel-${alt.line}-${alt.char}")
+                    .child("manual-row")
+                    .child("manual")
+            } else {
+                ui.Id.none()
+            }
+        }
+        .None => ui.Id.none(),
+    }
 }
 
 pub struct AndroidHostState {
@@ -540,6 +607,7 @@ pub struct AndroidHostState {
     pub editor: ui.android.Editor = ui.android.Editor {},
     pub insets: jp.ui.AppUiEnv = jp.ui.AppUiEnv {},
     pub editor_active: bool = false,
+    pub overlay_source: Option<jp.app.ImageFrame> = .None,
 }
 
 pub fn main() -> u8 {
@@ -752,39 +820,95 @@ priv fn ab_catalog_download_done(mut state: AndroidHostState, data: [u8]) needs 
         .Some(e) => e.name.clone(),
         .None => id.clone(),
     }
+    c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
     let c = jp.app.catalog_set_phase(c, id.clone(), "Preparing ${name}…".clone())
     let c = jp.app.catalog_set_progress(c, id.clone(), -1.0)
     state.home.app.catalog = c
     state.home.dirty = true
     let idb = ab_bytes(id)
-    let _ = AndroidBridge.queue_catalog_import(idb.view_of())
+    let _ = AndroidBridge.start_catalog_import(idb.view_of())
 }
 
-priv fn ab_catalog_import_now(mut state: AndroidHostState, data: [u8]) needs { std.sys.Fs, std.sys.Clock, jp.app.AppPlatform } {
-    let id = ab_str_slice(data, 0u64, data.len)
+priv fn ab_catalog_job_progress(mut state: AndroidHostState, data: [u8]) {
+    if data.len < 8u64 { return }
+    let id_len = std.bytes.load_u32_le(data, 0u64).to_u64()
+    if id_len == 0u64 || data.len < 8u64 + id_len { return }
+    let progress = std.f32.from_bits(std.bytes.load_u32_le(data, 4u64))
+    let id = ab_str_slice(data, 8u64, 8u64 + id_len)
+    let phase = ab_str_slice(data, 8u64 + id_len, data.len)
     if id.len == 0u64 { return }
-    let dir = jp.app.AppPlatform.data_dir()
-    let db_path = "${dir}/dictionary.sqlite"
-    let db_opt: Option<jp.data.DictionaryDatabase> = try {
-        Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?)
-    } catch {
-        _ => Option<jp.data.DictionaryDatabase>.None
-    }
-    match db_opt {
-        .Some(db) => {
-            let next = jp.app.app_catalog_finish_install(mut db, state.home.app.clone(), id.clone())
-            jp.data.DictionaryDatabase.close(move db)
-            state.home.app = next
-        }
-        .None => {
-            let c = state.home.app.catalog.clone()
+    let c = state.home.app.catalog.clone()
+    if !jp.app.catalog_is_busy(c.clone(), id.clone()) { return }
+    let c = if phase.len > 0u64 {
+        jp.app.catalog_set_phase(c, id.clone(), phase)
+    } else { c }
+    let c = jp.app.catalog_set_progress(c, id, progress)
+    state.home.app.catalog = c
+    state.home.dirty = true
+}
+
+priv fn ab_catalog_job_done(mut state: AndroidHostState, data: [u8]) {
+    if data.len < 9u64 { return }
+    let status = data[0u64]
+    let id_len = std.bytes.load_u32_le(data, 1u64).to_u64()
+    let msg_len = std.bytes.load_u32_le(data, 5u64).to_u64()
+    if data.len < 9u64 + id_len + msg_len { return }
+    let id = ab_str_slice(data, 9u64, 9u64 + id_len)
+    let msg = ab_str_slice(data, 9u64 + id_len, 9u64 + id_len + msg_len)
+    if id.len == 0u64 { return }
+    let ok = status == 1u8 || status == 3u8
+    let remove = status == 2u8 || status == 3u8
+    let c = state.home.app.catalog.clone()
+    if remove {
+        c.pending_remove = .None
+        if ok {
+            let c = jp.app.catalog_clear_entry(c, id.clone())
+            let kept: Vec<str> = []
+            for item in c.installed {
+                if item != id { kept.push(item.clone()) }
+            }
+            c.installed = kept
+            state.home.app.catalog = c
+        } else {
             c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
             c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
-            let c = jp.app.catalog_set_phase(c, id.clone(), "Could not open the dictionary database for import.".clone())
+            let c = if msg.len > 0u64 {
+                jp.app.catalog_set_phase(c, id.clone(), msg.clone())
+            } else { c }
+            let c = jp.app.catalog_set_progress(c, id, -1.0)
             state.home.app.catalog = c
         }
+    } else if ok {
+        let c = jp.app.catalog_clear_entry(c, id.clone())
+        let mut_installed = jp.app.catalog_is_installed(c.clone(), id.clone())
+        if !mut_installed { c.installed.push(id.clone()) }
+        c.banner = "".clone()
+        state.home.app.catalog = c
+    } else {
+        c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
+        c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
+        let c = if msg.len > 0u64 {
+            jp.app.catalog_set_phase(c, id.clone(), msg.clone())
+        } else { c }
+        let c = jp.app.catalog_set_progress(c, id, -1.0)
+        state.home.app.catalog = c
     }
     state.home.dirty = true
+}
+
+priv fn android_start_catalog_remove(mut state: AndroidHostState, id: str) -> bool needs { AndroidBridge } {
+    let Some(entry) = jp.app.catalog_find_entry(state.home.app.catalog.clone(), id.clone()) else { return true }
+    if jp.app.catalog_is_busy(state.home.app.catalog.clone(), id.clone()) { return true }
+    let c = state.home.app.catalog.clone()
+    c.busy.push(id.clone())
+    c.pending_remove = .None
+    let c = jp.app.catalog_set_phase(c, id.clone(), "Removing ${entry.name}…".clone())
+    let c = jp.app.catalog_set_progress(c, id.clone(), -1.0)
+    state.home.app.catalog = c
+    state.home.dirty = true
+    let idb = ab_bytes(id)
+    let _ = AndroidBridge.start_catalog_remove(idb.view_of())
+    true
 }
 
 priv fn process_home_pending(
@@ -808,9 +932,64 @@ priv fn process_home_pending(
         let async_handled = false
         match action.clone() {
             .Click { id } => {
-                if id.starts_with("catalog:install:") {
+                if id == "catalog" && state.home.app.screen == .Home
+                    && state.home.app.catalog.entries.len() > 0u64 {
+                    // Reopen the cached modal without touching the database; a
+                    // background job may hold its writer lock.
+                    let c = state.home.app.catalog.clone()
+                    c.banner = "".clone()
+                    c.pending_remove = .None
+                    state.home.app = jp.app.AppState {
+                        screen: .Catalog,
+                        catalog: c,
+                        ..state.home.app.clone()
+                    }
+                    state.home.dirty = true
+                    async_handled = true
+                } else if id.starts_with("catalog:install:") {
                     let eid = id[16u64..id.len].clone()
-                    async_handled = android_start_catalog_install(mut state, eid)
+                    let _ = android_start_catalog_install(mut state, eid)
+                    async_handled = true
+                } else if id == "catalog:confirmRemove" {
+                    match state.home.app.catalog.pending_remove.clone() {
+                        .Some(eid) => {
+                            let _ = android_start_catalog_remove(mut state, eid)
+                        }
+                        .None => (),
+                    }
+                    async_handled = true
+                } else if id == "catalog:close" || id == "modal:close" {
+                    if state.home.app.screen == .Catalog {
+                        let c = state.home.app.catalog.clone()
+                        c.pending_remove = .None
+                        state.home.app = jp.app.AppState {
+                            screen: .Home,
+                            catalog: c,
+                            ..state.home.app.clone()
+                        }
+                        state.home.dirty = true
+                        async_handled = true
+                    }
+                } else if id == "catalog:cancelRemove" {
+                    let c = state.home.app.catalog.clone()
+                    c.pending_remove = .None
+                    state.home.app.catalog = c
+                    state.home.dirty = true
+                    async_handled = true
+                } else if id.starts_with("catalog:remove:") {
+                    let eid = id[15u64..id.len].clone()
+                    if jp.app.catalog_find_entry(state.home.app.catalog.clone(), eid.clone()) is .Some(_) {
+                        let c = state.home.app.catalog.clone()
+                        c.pending_remove = .Some(eid)
+                        state.home.app.catalog = c
+                        state.home.dirty = true
+                    }
+                    async_handled = true
+                } else if id.starts_with("catalog:cancel:") {
+                    let eid = id[15u64..id.len].clone()
+                    state.home.app.catalog = jp.app.catalog_clear_entry(state.home.app.catalog.clone(), eid)
+                    state.home.dirty = true
+                    async_handled = true
                 }
             }
             _ => (),
@@ -837,6 +1016,7 @@ priv fn execute_overlay_effects(mut state: AndroidHostState, handle: u64) needs 
     jp.app.AppPlatform,
     jp.app.Clipboard,
     AndroidBridge,
+    ui.WindowHost,
 } {
     if state.overlay.pending_effects.len() == 0u64 { return }
     let effects = state.overlay.pending_effects.clone()
@@ -895,7 +1075,47 @@ priv fn execute_overlay_effects(mut state: AndroidHostState, handle: u64) needs 
                     .None => (),
                 }
             }
-            .RequestPreview { .. } => (),
+            .RequestPreview { line, char_idx } => {
+                if line < state.overlay.controller.session.lines.len() {
+                    let line_data = state.overlay.controller.session.lines[line]
+                    if char_idx < line_data.char_boxes.len() {
+                        let source = state.overlay_source.take()
+                        match source {
+                            .Some(frame) => {
+                                let crop_opt = jp.ui.char_preview_crop(
+                                    frame.width,
+                                    frame.height,
+                                    frame.rgba.view_of(),
+                                    line_data.char_boxes[char_idx],
+                                    0.2,
+                                )
+                                match crop_opt {
+                                    .Some(crop) => {
+                                        let wsh = ui.Window.adopt(handle, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+                                        if wsh.is_open() {
+                                            match state.overlay.resources.preview {
+                                                .Some(old) => wsh.release_image(old),
+                                                .None => (),
+                                            }
+                                            let id = wsh.upload_image(
+                                                crop.rgba.view_of(),
+                                                crop.width.to_u64(),
+                                                crop.height.to_u64(),
+                                            )
+                                            state.overlay.resources.preview = .Some(id)
+                                            state.overlay.resources.preview_line = line
+                                            state.overlay.resources.preview_char = char_idx
+                                        }
+                                    }
+                                    .None => (),
+                                }
+                                state.overlay_source = .Some(frame)
+                            }
+                            .None => (),
+                        }
+                    }
+                }
+            }
             .CloseOverlay => {
                 let _ = AndroidBridge.close_overlay()
             }
@@ -1046,7 +1266,9 @@ priv fn apply_screenshot(
             )
         }
     }
+    state.overlay_source = .Some(frame)
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+    sync_overlay_editor(mut state.overlay)
     state.overlay.dirty = true
     }
 
@@ -1102,7 +1324,8 @@ priv fn handle_home_event(
         }
         if a == 103 { ab_catalog_progress(mut state, text) }
         if a == 104 { ab_catalog_download_done(mut state, text) }
-        if a == 105 { ab_catalog_import_now(mut state, text) }
+        if a == 106 { ab_catalog_job_progress(mut state, text) }
+        if a == 107 { ab_catalog_job_done(mut state, text) }
     }
     if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 && state.home.app.screen != .Home {
         state.home.pending.push(jp.ui.AppAction.Click { id: "modal:close".clone() })
@@ -1192,8 +1415,13 @@ priv fn handle_home_event(
     req
 }
 
-priv fn overlay_requests(surface: ui.android.Surface<jp.ui.OverlayAction>, dirty: bool) -> u32 {
-    let req = ui.android.Surface.requests(surface, 0u32, dirty) | ui.android.REQ_BACK
+priv fn overlay_requests(
+    surface: ui.android.Surface<jp.ui.OverlayAction>,
+    editor_active: bool,
+    dirty: bool,
+) -> u32 {
+    let editor_bytes: u32 = if editor_active { 1u32 } else { 0u32 }
+    let req = ui.android.Surface.requests(surface, editor_bytes, dirty) | ui.android.REQ_BACK
     if dirty { req | ui.android.REQ_WANTS_FRAME } else { req }
 }
 
@@ -1237,6 +1465,35 @@ priv fn overlay_panel_hit(state: AndroidHostState, x: f32, y: f32) -> bool {
     let ptop = if at_top { top } else { vh - sheet_h - bottom }
     let pbottom = ptop + sheet_h
     y >= ptop && y <= pbottom && x >= 0.0 && x <= vw
+}
+
+priv fn ab_upload_overlay_frame(
+    mut state: AndroidHostState,
+    mut wsh: ui.Window,
+    w: u32,
+    h: u32,
+    rgba: [u8],
+) needs { ui.WindowHost } {
+    match state.overlay.resources.image {
+        .Some(old) => wsh.release_image(old),
+        .None => (),
+    }
+    let id = wsh.upload_image(rgba, w.to_u64(), h.to_u64())
+    state.overlay.resources.image = .Some(id)
+    match state.overlay.resources.diff_image {
+        .Some(old) => wsh.release_image(old),
+        .None => (),
+    }
+    let diff_bytes = jp.ui.blue_scan(rgba)
+    let diff_id = wsh.upload_image(diff_bytes.view_of(), w.to_u64(), h.to_u64())
+    state.overlay.resources.diff_image = .Some(diff_id)
+    match state.overlay.resources.preview {
+        .Some(old) => wsh.release_image(old),
+        .None => (),
+    }
+    state.overlay.resources.preview = .None
+    state.overlay.resources.preview_line = 0u64
+    state.overlay.resources.preview_char = 0u64
 }
 
 priv fn handle_overlay_event(
@@ -1312,7 +1569,7 @@ priv fn handle_overlay_event(
         apply_edges(mut state, text, a)
         let req = match state.surface_overlay.take() {
             .Some(s) => {
-                let r = overlay_requests(s, state.overlay.dirty)
+                let r = overlay_requests(s, state.overlay.editor_active, state.overlay.dirty)
                 state.surface_overlay = .Some(s)
                 r
             }
@@ -1328,45 +1585,78 @@ priv fn handle_overlay_event(
         .None => return 0u32,
     }
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    if kind == ui.android.EV_EDIT {
+        let manual_id = overlay_manual_field_id(state.overlay.model)
+        let ed = state.overlay.editor.clone()
+        if ed.receive(manual_id, ev, text) {
+            state.overlay.editor = ed
+            let (c, _) = jp.app.overlay_controller_apply(
+                state.overlay.controller,
+                jp.ui.OverlayAction.ManualEdit { text: state.overlay.editor.value.clone() },
+            )
+            state.overlay.controller = c
+            state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+            sync_overlay_editor(mut state.overlay)
+            state.overlay.dirty = true
+            surface.inner.window.invalidate()
+        }
+        let req = overlay_requests(surface, state.overlay.editor_active, false)
+        state.surface_overlay = .Some(surface)
+        return req
+    }
+    if kind == ui.android.EV_SUBMIT {
+        let manual_id = overlay_manual_field_id(state.overlay.model)
+        if !manual_id.is_none() && text.len >= 16u64
+            && std.bytes.load_u64_le(text, 0u64) == manual_id.bits {
+            let alt_opt = state.overlay.model.alternatives.clone()
+            match alt_opt {
+                .Some(alt) => {
+                    let trimmed = std.text.trim(state.overlay.editor.value.clone())
+                    let chosen = if trimmed.len() > 0u64 {
+                        let c: str = ""
+                        c.push_scalar(std.text.scalar_at(trimmed, 0u64))
+                        c
+                    } else { "" }
+                    let (c, out) = jp.app.overlay_controller_apply(
+                        state.overlay.controller,
+                        jp.ui.OverlayAction.Manual { line: alt.line, char: alt.char, text: chosen },
+                    )
+                    state.overlay.controller = c
+                    state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+                    sync_overlay_editor(mut state.overlay)
+                    for e in out.effects { state.overlay.pending_effects.push(e.clone()) }
+                    state.overlay.dirty = true
+                    execute_overlay_effects(mut state, handle)
+                }
+                .None => (),
+            }
+            surface.inner.window.invalidate()
+        }
+        let req = overlay_requests(surface, state.overlay.editor_active, false)
+        state.surface_overlay = .Some(surface)
+        return req
+    }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = overlay_requests(surface, true)
+        let req = overlay_requests(surface, state.overlay.editor_active, true)
         state.surface_overlay = .Some(surface)
         return req
     }
     if kind == ui.android.EV_EXTERNAL && a == 101 {
-        match ab_decode_frame(text) {
+        let source = state.overlay_source.take()
+        match source {
             .Some(frame) => {
                 let wsh = ui.Window.adopt(handle, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
                 if wsh.is_open() {
                     let pixels = frame.width.to_u64() * frame.height.to_u64()
-                    let upload = if pixels > 3_000_000u64 {
-                        ab_downscale_frame(frame.width, frame.height, frame.rgba.view_of())
+                    if pixels > 3_000_000u64 {
+                        let small = ab_downscale_frame(frame.width, frame.height, frame.rgba.view_of())
+                        ab_upload_overlay_frame(mut state, mut wsh, small.width, small.height, small.rgba.view_of())
                     } else {
-                        frame
+                        ab_upload_overlay_frame(mut state, mut wsh, frame.width, frame.height, frame.rgba.view_of())
                     }
-                    match state.overlay.resources.image {
-                        .Some(old) => wsh.release_image(old),
-                        .None => (),
-                    }
-                    let id = wsh.upload_image(
-                        upload.rgba.view_of(),
-                        upload.width.to_u64(),
-                        upload.height.to_u64(),
-                    )
-                    state.overlay.resources.image = .Some(id)
-                    match state.overlay.resources.diff_image {
-                        .Some(old) => wsh.release_image(old),
-                        .None => (),
-                    }
-                    let diff_bytes = jp.ui.blue_scan(upload.rgba.view_of())
-                    let diff_id = wsh.upload_image(
-                        diff_bytes.view_of(),
-                        upload.width.to_u64(),
-                        upload.height.to_u64(),
-                    )
-                    state.overlay.resources.diff_image = .Some(diff_id)
                 }
+                state.overlay_source = .Some(frame)
             }
             .None => (),
         }
@@ -1380,9 +1670,17 @@ priv fn handle_overlay_event(
         if state.overlay.dirty { surface.inner.window.invalidate() }
         state.overlay.dirty = false
         let model = state.overlay.clone()
-        surface.frame_with(model, handle, overlay_draw)
+        surface.step(model, handle)
+        let manual_id = overlay_manual_field_id(state.overlay.model)
+        let has_editor = if manual_id.is_none() {
+            false
+        } else {
+            ui.android.Surface.overlay(mut surface, manual_id)
+        }
+        state.overlay.editor_active = has_editor
+        surface.show(handle)
     }
-    let base = overlay_requests(surface, state.overlay.dirty)
+    let base = overlay_requests(surface, state.overlay.editor_active, state.overlay.dirty)
     let req = if kind == ui.engine.EV_DOWN && !overlay_panel_hit(state, a.to_f32() / 16.0, b.to_f32() / 16.0) {
         base | ui.android.REQ_CAPTURE
     } else {
@@ -1390,6 +1688,120 @@ priv fn handle_overlay_event(
     }
     state.surface_overlay = .Some(surface)
     req
+}
+
+priv fn ab_find_catalog_entry(id: str) -> Option<jp.data.CatalogEntry> needs { jp.app.AppPlatform } {
+    match jp.app.AppPlatform.read_asset("catalog/dictionaries.json") {
+        .Some(raw) => {
+            let entries_opt: Option<Vec<jp.data.CatalogEntry>> = try {
+                Option<Vec<jp.data.CatalogEntry>>.Some(jp.data.parse_catalog(raw)?)
+            } catch {
+                _ => Option<Vec<jp.data.CatalogEntry>>.None,
+            }
+            match entries_opt {
+                .Some(entries) => {
+                    for e in entries {
+                        if e.id == id { return .Some(e.clone()) }
+                    }
+                }
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+    .None
+}
+
+@export("blood_android_catalog_import")
+pub fn android_catalog_import(id_bytes: [u8]) -> i32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge } {
+        let id = ab_str_slice(id_bytes, 0u64, id_bytes.len)
+        if id.len == 0u64 { return 0i32 }
+        let idb = ab_bytes(id.clone())
+        let entry_opt = ab_find_catalog_entry(id.clone())
+        let Some(entry) = entry_opt else {
+            let msg = ab_bytes("Could not read the dictionary catalog.".clone())
+            let _ = AndroidBridge.catalog_done(idb.view_of(), 0i32, msg.view_of())
+            return 0i32
+        }
+        let dir = jp.app.AppPlatform.data_dir()
+        let file_name = jp.app.catalog_file_name(entry.clone())
+        let dest = "${dir}/downloads/${file_name}"
+        let db_path = "${dir}/dictionary.sqlite"
+        let db_opt: Option<jp.data.DictionaryDatabase> = try {
+            Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?)
+        } catch {
+            _ => Option<jp.data.DictionaryDatabase>.None
+        }
+        match db_opt {
+            .Some(db) => {
+                let result = jp.app.catalog_import_artifact(mut db, dest, entry, |phase: str, prog: f32| {
+                    let pb = ab_bytes(phase.clone())
+                    let _ = AndroidBridge.catalog_progress(
+                        idb.view_of(),
+                        pb.view_of(),
+                        std.f32.to_bits(prog),
+                    )
+                })
+                jp.data.DictionaryDatabase.close(move db)
+                let mb = ab_bytes(result.message.clone())
+                let status: i32 = if result.ok { 1i32 } else { 0i32 }
+                let _ = AndroidBridge.catalog_done(idb.view_of(), status, mb.view_of())
+                return if result.ok { 1i32 } else { 0i32 }
+            }
+            .None => {
+                let msg = ab_bytes("Could not open the dictionary database for import.".clone())
+                let _ = AndroidBridge.catalog_done(idb.view_of(), 0i32, msg.view_of())
+                return 0i32
+            }
+        }
+    }
+}
+
+@export("blood_android_catalog_remove")
+pub fn android_catalog_remove(id_bytes: [u8]) -> i32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge } {
+        let id = ab_str_slice(id_bytes, 0u64, id_bytes.len)
+        if id.len == 0u64 { return 0i32 }
+        let idb = ab_bytes(id.clone())
+        let entry_opt = ab_find_catalog_entry(id.clone())
+        let title = match entry_opt.clone() {
+            .Some(e) => e.title.clone(),
+            .None => id.clone(),
+        }
+        let name = match entry_opt.clone() {
+            .Some(e) => e.name.clone(),
+            .None => id.clone(),
+        }
+        let dir = jp.app.AppPlatform.data_dir()
+        let db_path = "${dir}/dictionary.sqlite"
+        let phaseb = ab_bytes("Removing ${name}…".clone())
+        let _ = AndroidBridge.catalog_progress(
+            idb.view_of(),
+            phaseb.view_of(),
+            std.f32.to_bits(-1.0),
+        )
+        let db_opt: Option<jp.data.DictionaryDatabase> = try {
+            Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?)
+        } catch {
+            _ => Option<jp.data.DictionaryDatabase>.None
+        }
+        match db_opt {
+            .Some(db) => {
+                let result = jp.app.catalog_remove_dictionary(mut db, id.clone(), title)
+                jp.data.DictionaryDatabase.close(move db)
+                let mb = ab_bytes(result.message.clone())
+                let status: i32 = if result.ok { 3i32 } else { 2i32 }
+                let _ = AndroidBridge.catalog_done(idb.view_of(), status, mb.view_of())
+                return if result.ok { 1i32 } else { 0i32 }
+            }
+            .None => {
+                let msg = ab_bytes("Could not open the dictionary database for removal.".clone())
+                let _ = AndroidBridge.catalog_done(idb.view_of(), 2i32, msg.view_of())
+                return 0i32
+            }
+        }
+    }
 }
 
 @export("blood_android_snapshot")
@@ -1409,23 +1821,39 @@ pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
 @export("blood_android_editor")
 pub fn android_editor(handle: u64, mut out: [u8]) -> u64 {
     let Some(state) = std.hot.try_box_take<AndroidHostState>(handle) else { return 0u64 }
-    if state.mode != 0u64 || state.home.app.screen != .Manual {
-        std.hot.box_put<AndroidHostState>(handle, move state)
-        return 0u64
+    let n: u64 = if state.mode == 0u64 && state.home.app.screen == .Manual {
+        match state.surface_app.take() {
+            .Some(surface) => {
+                let written = ui.android.Editor.write(
+                    state.home.manual_editor.clone(),
+                    surface,
+                    ui.key("manual-root").child("manual-query"),
+                    mut out,
+                )
+                state.surface_app = .Some(surface)
+                written
+            }
+            .None => 0u64,
+        }
+    } else if state.mode == 1u64 && state.overlay.editor_active {
+        match state.surface_overlay.take() {
+            .Some(surface) => {
+                let id = overlay_manual_field_id(state.overlay.model)
+                let written = ui.android.Editor.write(
+                    state.overlay.editor.clone(),
+                    surface,
+                    id,
+                    mut out,
+                )
+                state.surface_overlay = .Some(surface)
+                written
+            }
+            .None => 0u64,
+        }
+    } else {
+        0u64
     }
-    let Some(surface) = state.surface_app.take() else {
-        std.hot.box_put<AndroidHostState>(handle, move state)
-        return 0u64
-    }
-    let n = ui.android.Editor.write(
-        state.home.manual_editor.clone(),
-        surface,
-        ui.key("manual-root").child("manual-query"),
-        mut out,
-    )
-    let next = state.clone()
-    next.surface_app = .Some(surface)
-    std.hot.box_put<AndroidHostState>(handle, move next)
+    std.hot.box_put<AndroidHostState>(handle, move state)
     n
 }
 
@@ -1438,9 +1866,7 @@ pub fn android_reader(handle: u64, mut out: [u8]) -> u64 {
         match state.surface_overlay.take() {
             .Some(s) => {
                 mut_bytes = ui.android.Surface.project_reader(s, actions)
-                let state2 = state.clone()
-                state2.surface_overlay = .Some(s)
-                std.hot.box_put<AndroidHostState>(handle, move state2)
+                state.surface_overlay = .Some(s)
             }
             .None => {
                 std.hot.box_put<AndroidHostState>(handle, move state)
@@ -1451,9 +1877,7 @@ pub fn android_reader(handle: u64, mut out: [u8]) -> u64 {
         match state.surface_app.take() {
             .Some(s) => {
                 mut_bytes = ui.android.Surface.project_reader(s, actions)
-                let state2 = state.clone()
-                state2.surface_app = .Some(s)
-                std.hot.box_put<AndroidHostState>(handle, move state2)
+                state.surface_app = .Some(s)
             }
             .None => {
                 std.hot.box_put<AndroidHostState>(handle, move state)
@@ -1461,6 +1885,7 @@ pub fn android_reader(handle: u64, mut out: [u8]) -> u64 {
             }
         }
     }
+    std.hot.box_put<AndroidHostState>(handle, move state)
     let n = mut_bytes.len()
     if out.len >= n {
         let i: u64 = 0u64

@@ -215,7 +215,7 @@ pub fn app_theme(dark: bool) -> Theme {
 pub fn app_accent(index: u64, dark: bool) -> ui.Color {
     let l: f32 = if dark { 0.66 } else { 0.6 }
     let slot = index % 6u64
-    if slot == 0u64 { oklch(l, 0.17, 256.0) }
+    if slot == 0u64 { ui.Color.from_rgb(0xdc1f3au32, 1.0) }
     else if slot == 1u64 { oklch(l, 0.18, 300.0) }
     else if slot == 2u64 { oklch(l + 0.02, 0.19, 357.0) }
     else if slot == 3u64 { oklch(l + 0.08, 0.16, 58.0) }
@@ -367,7 +367,8 @@ test "overlay theme is always dark and accent mirrors the mobile slots" {
     assert app_theme(true) != app_theme(false)
     assert app_accent(0u64, true) == app_accent(6u64, true)
     assert app_accent(0u64, true) != app_accent(1u64, true)
-    assert app_accent(0u64, true) != app_accent(0u64, false)
+    assert app_accent(0u64, true) == app_accent(0u64, false)
+    assert app_accent(0u64, true) == ui.Color.from_rgb(0xdc1f3au32, 1.0)
 }
 
 test "theme dark and light tokens match the Rune hex table" {
@@ -384,8 +385,8 @@ test "theme dark and light tokens match the Rune hex table" {
     assert light.text == ui.Color.from_rgb(0x1a1c1fu32, 1.0)
     assert light.text_secondary == ui.Color.from_rgb(0x606369u32, 1.0)
     assert light.indicator == ui.Color.from_rgb(0xffffffu32, 1.0)
-    assert app_accent(0u64, true) == ui.Color.from_rgb(0x4392f7u32, 1.0)
+    assert app_accent(0u64, true) == ui.Color.from_rgb(0xdc1f3au32, 1.0)
     assert app_accent(1u64, true) == ui.Color.from_rgb(0xa473eeu32, 1.0)
-    assert app_accent(0u64, false) == ui.Color.from_rgb(0x2f7fe3u32, 1.0)
+    assert app_accent(0u64, false) == ui.Color.from_rgb(0xdc1f3au32, 1.0)
     assert error_color() == ui.Color.from_rgb(0xf05653u32, 1.0)
 }

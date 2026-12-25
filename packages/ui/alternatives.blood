@@ -16,6 +16,11 @@ pub struct AlternativesModel {
     pub allow_manual: bool = true
     pub fallback_glyph: Option<str> = .None
     pub manual_text: str = ""
+    /// Host-owned native editor mode (Android): render a platform field whose
+    /// IME text is mirrored by the host instead of the engine's simple field.
+    pub platform_input: bool = false
+    pub input_selection: ui.FieldSelection = ui.FieldSelection {}
+    pub input_revision: u64 = 0u64
     pub preview_image: Option<ui.ImageId> = .None
     pub preview_line: u64 = 0u64
     pub preview_char: u64 = 0u64
@@ -111,8 +116,31 @@ pub fn alternatives_panel(
                     font: type_font(TYPE_BODY),
                     color: .Some(theme.text),
                 })
-                let shown = if model.manual_text.len() > 0u64 { model.manual_text.clone() } else { "Type the character".clone() }
-                v.text_box("manual", shown, .Fill, .Hug, fst)
+                let manual_spec = ui.FieldSpec {
+                    w: .Fill,
+                    h: .Fixed { pt: 42.0 },
+                    font: .Some(type_font(TYPE_BODY)),
+                    style: fst,
+                }
+                if model.platform_input {
+                    v.platform_field(
+                        "manual",
+                        "Type the character".clone(),
+                        model.manual_text.clone(),
+                        model.input_selection,
+                        model.input_revision,
+                        false,
+                        manual_spec,
+                    )
+                } else {
+                    v.field(
+                        "manual",
+                        "Type the character".clone(),
+                        model.manual_text.clone(),
+                        manual_spec,
+                        |move text| OverlayAction.ManualEdit { text },
+                    )
+                }
                 let trimmed = std.text.trim(model.manual_text.clone())
                 let chosen = if trimmed.len() > 0u64 {
                     let c: str = ""
@@ -324,4 +352,52 @@ test "alternatives panel renders and emits candidate" {
     w.input_with(mut state, .Activate { id: panel.child("manual-row").child("manual-apply") }, alt_test_draw, alt_test_on)
     w.input_with(mut state, .Activate { id: panel.child("alternatives-header").child("alternatives-close") }, alt_test_draw, alt_test_on)
     assert state.picked == 1u64 && state.manual == 1u64 && state.closes == 1u64
+}
+
+struct AltManualState {
+    text: str = ""
+    picked: str = ""
+}
+
+priv fn alt_manual_model(s: AltManualState) -> AlternativesModel {
+    AlternativesModel {
+        manual_text: s.text.clone(),
+        ..alt_test_model()
+    }
+}
+
+priv fn alt_manual_draw(s: AltManualState, mut v: ui.View<OverlayAction>) {
+    let theme = overlay_theme()
+    v.col("root", ui.Box { w: .Fixed { pt: 411.0 }, h: .Fixed { pt: 600.0 } }, |mut v| {
+        alternatives_panel(
+            mut v,
+            alt_manual_model(s),
+            theme,
+            panel_placement_sheet(300.0, false, .None, .Some(0.0)),
+        )
+    })
+}
+
+priv fn alt_manual_on(mut s: AltManualState, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
+    match msg {
+        .ManualEdit { text } => s.text = text.clone(),
+        .Manual { text, .. } => s.picked = text.clone(),
+        _ => (),
+    }
+    cmds
+}
+
+test "alternatives manual field accepts desktop typing and submits first character" {
+    let state = AltManualState {}
+    let w = ui.Scene.open<OverlayAction>(64, 411.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(state, mut shell, ui.OutlineText {}, alt_manual_draw)
+    let panel = ui.key("root").child("alternatives-panel-1-2")
+    let field_id = panel.child("manual-row").child("manual")
+    w.input_with(mut state, .Focus { id: field_id }, alt_manual_draw, alt_manual_on)
+    w.input_with(mut state, .Commit { text: "食べる".clone(), composed: false }, alt_manual_draw, alt_manual_on)
+    let _ = w.step_with(state, mut shell, ui.OutlineText {}, alt_manual_draw)
+    assert state.text == "食べる"
+    w.input_with(mut state, .Activate { id: panel.child("manual-row").child("manual-apply") }, alt_manual_draw, alt_manual_on)
+    assert state.picked == "食"
 }
