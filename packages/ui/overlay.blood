@@ -121,6 +121,79 @@ pub struct OverlayLayout {
     pub translucent: bool = false
     /// Bloody UI easter egg: accent controls drip blood.
     pub bloody_ui: bool = false
+    /// Accessibility-button blood wave/wipe overlay.
+    pub blood_wave_active: bool = false
+    pub blood_wave_start_ns: u64 = 0u64
+}
+
+pub const BLOOD_WAVE_DURATION_NS: u64 = 950_000_000u64;
+
+priv fn blood_wave_x(base: f32, w: f32, h: f32, y: f32, phase: f32, dir: f32) -> f32 {
+    let wave = std.f32.sin(y * 0.017 * dir + phase) * 24.0
+    let diag = (y / h - 0.5) * w * 0.11 * dir
+    base * w + wave - diag
+}
+
+pub fn paint_blood_wave(mut c: ui.canvas.Ctx, w: f32, h: f32, progress: f32, accent: ui.Color) {
+    if !(w > 1.0) || !(h > 1.0) { return }
+    let p = if progress < 0.0 { 0.0 } else if progress > 1.0 { 1.0 } else { progress }
+    let in_p = if p < 0.42 { p / 0.42 } else { 1.0 }
+    let out_p = if p <= 0.42 { 0.0 } else { (p - 0.42) / 0.58 }
+    let front_base = -0.25 + in_p * 1.55
+    let trail_base = -0.25 + out_p * 1.55
+    let rows: u64 = 28u64
+    let row_h = h / rows.to_f32()
+    let ink = ui.Color.srgb(0xdcu8, 0x1fu8, 0x3au8, 0.92)
+    let edge = ui.Color.srgb(0x76u8, 0x0au8, 0x17u8, 0.96)
+    let row: u64 = 0u64
+    while row < rows {
+        let y0 = row.to_f32() * row_h
+        let y1 = y0 + row_h
+        let ym = (y0 + y1) * 0.5
+        let xf = blood_wave_x(front_base, w, h, ym, p * 18.0, 1.0)
+        let xt = blood_wave_x(trail_base, w, h, ym, -p * 15.0, -1.0)
+        if xf > xt + 0.5 {
+            c.tri_solid(ui.canvas.Pt.new(xt, y0), ui.canvas.Pt.new(xf, y0), ui.canvas.Pt.new(xf, y1), ink, 0u32)
+            c.tri_solid(ui.canvas.Pt.new(xt, y0), ui.canvas.Pt.new(xf, y1), ui.canvas.Pt.new(xt, y1), ink, 0u32)
+        }
+        row += 1u64
+    }
+    let edge_st = ui.canvas.StrokeStyle { width: 10.0, ink: edge, caps: ui.CAP_ROUND }
+    let hi_st = ui.canvas.StrokeStyle { width: 3.0, ink: accent, caps: ui.CAP_ROUND }
+    if in_p > 0.0 && in_p < 1.0 {
+        let r: u64 = 0u64
+        while r < rows {
+            let y0 = r.to_f32() * row_h
+            let y1 = y0 + row_h
+            let x0 = blood_wave_x(front_base, w, h, y0, p * 18.0, 1.0)
+            let x1 = blood_wave_x(front_base, w, h, y1, p * 18.0, 1.0)
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), edge_st)
+            c.line(ui.canvas.Pt.new(x0 - 3.0, y0), ui.canvas.Pt.new(x1 - 3.0, y1), hi_st)
+            r += 1u64
+        }
+    }
+    if out_p > 0.0 && out_p < 1.0 {
+        let r: u64 = 0u64
+        while r < rows {
+            let y0 = r.to_f32() * row_h
+            let y1 = y0 + row_h
+            let x0 = blood_wave_x(trail_base, w, h, y0, -p * 15.0, -1.0)
+            let x1 = blood_wave_x(trail_base, w, h, y1, -p * 15.0, -1.0)
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), edge_st)
+            r += 1u64
+        }
+    }
+    // A few flying droplets trailing the leading edge.
+    if in_p > 0.12 && in_p < 0.98 {
+        let drop_st = ui.canvas.StrokeStyle { width: 4.0, ink: edge, caps: ui.CAP_ROUND }
+        let d: u64 = 0u64
+        while d < 9u64 {
+            let y = h * ((d.to_f32() + 0.5) / 9.0) + std.f32.sin(p * 22.0 + d.to_f32()) * 16.0
+            let x = blood_wave_x(front_base, w, h, y, p * 18.0, 1.0) + 14.0 + (d % 3u64).to_f32() * 9.0
+            c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 2.0, y + 9.0), drop_st)
+            d += 1u64
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -597,6 +670,7 @@ pub fn overlay_view(
                             width: SHEET_NEIGHBOR_COLUMN_WIDTH,
                             viewport_h: vp_h,
                             long_press_copy: layout.long_press_copy,
+                            bloody_ui: layout.bloody_ui,
                             scroll_x: model.neighbors_scroll_x,
                         },
                         SheetStyle.SideColumn { right } => {
@@ -614,6 +688,7 @@ pub fn overlay_view(
                                 width: nwidth,
                                 viewport_h: vp_h,
                                 long_press_copy: layout.long_press_copy,
+                                bloody_ui: layout.bloody_ui,
                             }
                         }
                     }
@@ -726,17 +801,47 @@ pub fn overlay_view(
                         color: .Some(theme.knob),
                         text_align: .Some(.Center),
                     })
-                    v.button_box(
-                        "copy-cancel",
-                        "Cancel",
-                        .Fill,
-                        .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
-                        cst,
-                        OverlayAction.TapAway,
-                    )
+                    if layout.bloody_ui {
+                        let g = v.open_stack("copy-cancel-blood".clone(), ui.Box {
+                            w: .Fixed { pt: 288.0 },
+                            h: .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                        })
+                        blood_drips(mut v, "drip", 288.0, CONTROL_BUTTON_MIN_HEIGHT, app_accent(0u64, true), blood_seed("copy-cancel".clone()))
+                        v.button_box(
+                            "copy-cancel",
+                            "Cancel",
+                            .Fill,
+                            .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                            cst,
+                            OverlayAction.TapAway,
+                        )
+                        v.end(move g)
+                    } else {
+                        v.button_box(
+                            "copy-cancel",
+                            "Cancel",
+                            .Fill,
+                            .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                            cst,
+                            OverlayAction.TapAway,
+                        )
+                    }
                 })
                 })
             })
+        }
+
+        // Accessibility-button blood wave/wipe.
+        if layout.blood_wave_active && layout.blood_wave_start_ns > 0u64 && v.now_ns >= layout.blood_wave_start_ns {
+            let elapsed = v.now_ns - layout.blood_wave_start_ns
+            if elapsed < BLOOD_WAVE_DURATION_NS {
+                let progress = (elapsed.to_f64() / BLOOD_WAVE_DURATION_NS.to_f64()).to_f32()
+                let wave_accent = app_accent(0u64, true)
+                v.canvas("blood-wave", ui.Size { w: vp_w, h: vp_h }, |mut c, _t| {
+                    paint_blood_wave(mut c, vp_w, vp_h, progress, wave_accent)
+                })
+                v.decorative()
+            }
         }
 
         // Reserved top-level key when hide diff chrome for tests.
@@ -1007,6 +1112,16 @@ test "char preview crop pads and clamps to frame" {
         .None => assert false,
     }
     assert char_preview_crop(4u32, 4u32, px.view_of(), jp.core.BoundingBox.new(9, 9, 1, 1, 1.0), 0.2) is Option.None
+}
+
+test "blood wave paints a sweeping filled sheet and wavy edges" {
+    let accent = app_accent(0u64, true)
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 411.0, 914.0), 0u64)
+    paint_blood_wave(mut c, 411.0, 914.0, 0.2, accent)
+    assert c.tri_len() > 0u64 && c.len() > 0u64
+    let c2 = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 411.0, 914.0), 0u64)
+    paint_blood_wave(mut c2, 411.0, 914.0, 0.7, accent)
+    assert c2.tri_len() > 0u64 && c2.len() > 0u64
 }
 
 test "overlay model and layout helpers match mobile rules" {

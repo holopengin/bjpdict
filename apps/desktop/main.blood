@@ -489,7 +489,9 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
             }
             let busy = mut_state.app.catalog.busy.len() > 0u64
             let toast_active = mut_state.app.toast is .Some(_)
-            r.set_idle_wait_ms(if busy || toast_active { 30u64 } else { 60_000u64 })
+            let bloody = mut_state.app.settings.bloody_ui
+            if bloody { r.invalidate(ui.app.MAIN) }
+            r.set_idle_wait_ms(if bloody { 16u64 } else if busy || toast_active { 30u64 } else { 60_000u64 })
             let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
             if !alive { break }
             let batch: Vec<CatalogJobEvent> = []
@@ -786,6 +788,10 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
     let mut_state = viewer_state_for(frame, settings)
     r.wake_now()
     while !mut_state.quit {
+        if mut_state.layout.bloody_ui {
+            r.set_idle_wait_ms(16u64)
+            r.invalidate(ui.app.MAIN)
+        }
         let alive = r.next(mut mut_state, viewer_shell, viewer_draw, viewer_on)
         if !alive { break }
         if mut_state.pending_effects.len() > 0u64 {

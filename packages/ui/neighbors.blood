@@ -23,6 +23,7 @@ pub struct NeighborsLayout {
     pub width: f32 = SHEET_NEIGHBOR_COLUMN_WIDTH
     pub viewport_h: f32 = 600.0
     pub long_press_copy: bool = true
+    pub bloody_ui: bool = false
     pub scroll_x: f32 = 0.0
 }
 
@@ -118,7 +119,7 @@ pub fn neighbors_strip(
         let clip_st = v.style(ui.Style {
             bg: .Some(theme.card),
             radius: CHIPS_STRIP_RADIUS,
-            clip_children: true,
+            clip_children: !layout.bloody_ui,
         })
         let view_w = if layout.viewport_w > 1.0 { layout.viewport_w } else { 411.0 }
         let offset = if layout.scroll_x > 0.0 { layout.scroll_x } else { 0.0 }
@@ -194,14 +195,32 @@ pub fn neighbors_strip(
                                 bottom: 0.0,
                             },
                         }, |mut v| {
-                            v.button_box(
-                                key,
-                                label,
-                                .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
-                                .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
-                                cst,
-                                msg,
-                            )
+                            if selected && layout.bloody_ui {
+                                let outer_key = "${key}-blood".clone()
+                                let g = v.open_stack(outer_key, ui.Box {
+                                    w: .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                    h: .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                })
+                                blood_drips(mut v, "drip", CHIPS_NEIGHBOR_SIZE, CHIPS_NEIGHBOR_SIZE, app_accent(0u64, true), blood_seed(key.clone()))
+                                v.button_box(
+                                    key.clone(),
+                                    label.clone(),
+                                    .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                    .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                    cst,
+                                    msg,
+                                )
+                                v.end(move g)
+                            } else {
+                                v.button_box(
+                                    key.clone(),
+                                    label.clone(),
+                                    .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                    .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
+                                    cst,
+                                    msg,
+                                )
+                            }
                             v.on_input(|move ev: ui.InputEvent| -> ui.Reply<OverlayAction> {
                                 let gx = ev.x + ev.rect.x
                                 match ev.kind {

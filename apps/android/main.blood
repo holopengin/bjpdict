@@ -579,6 +579,7 @@ pub struct OverlayState {
     },
     pub editor_active: bool = false,
     pub pending_ocr: bool = false,
+    pub blood_wave_pending: bool = false,
 }
 
 pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
@@ -706,7 +707,11 @@ pub fn android_open(snapshot: [u8]) -> u64 {
                 controller: loading_ctl,
                 model: jp.app.overlay_controller_model(loading_ctl),
                 dirty: true,
-                layout: jp.ui.OverlayLayout { translucent: kind == 3, ..jp.ui.OverlayLayout {} },
+                blood_wave_pending: kind == 3,
+                layout: jp.ui.OverlayLayout {
+                    translucent: kind == 3,
+                    ..jp.ui.OverlayLayout {}
+                },
                 ..OverlayState {}
             }
             let surface = ui.android.Surface.new<jp.ui.OverlayAction>(256u64, .Dark)
@@ -1302,6 +1307,11 @@ priv fn apply_screenshot(
     state.overlay.controller.session.install_deinflector(.Some(deinflector))
     state.overlay_source = .Some(frame)
     state.overlay.pending_ocr = true
+    if state.overlay.blood_wave_pending {
+        state.overlay.blood_wave_pending = false
+        state.overlay.layout.blood_wave_active = true
+        state.overlay.layout.blood_wave_start_ns = 0u64
+    }
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
     sync_overlay_editor(mut state.overlay)
     state.overlay.dirty = true
@@ -1453,7 +1463,7 @@ priv fn handle_home_event(
         apply_edges(mut state, text, a)
         let req = match state.surface_app.take() {
             .Some(s) => {
-                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen, state.home.app.toast is .Some(_))
+                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
                 state.surface_app = .Some(s)
                 r
             }
@@ -1472,7 +1482,7 @@ priv fn handle_home_event(
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = home_requests(surface, 0u32, true, state.home.app.screen, state.home.app.toast is .Some(_))
+        let req = home_requests(surface, 0u32, true, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
         state.surface_app = .Some(surface)
         return req
     }
@@ -1492,7 +1502,7 @@ priv fn handle_home_event(
                 surface.inner.window.invalidate()
             }
         }
-        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_))
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
         state.surface_app = .Some(surface)
         return req
     }
@@ -1508,7 +1518,7 @@ priv fn handle_home_event(
         }
         sync_home_toast(mut state, now_ns)
         ensure_license_logo(mut state, handle)
-        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_))
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
         state.surface_app = .Some(surface)
         return req
     }
@@ -1518,8 +1528,9 @@ priv fn handle_home_event(
     ensure_license_logo(mut state, handle)
     state.home = sync_manual_editor(state.home.clone())
     let wants_paint = surface.inner.window.wants_frame()
-    if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint) {
-        if state.home.dirty { surface.inner.window.invalidate() }
+    let animating = state.home.app.settings.bloody_ui
+    if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint || animating) {
+        if state.home.dirty || animating { surface.inner.window.invalidate() }
         state.home.dirty = false
         let model = state.home.clone()
         surface.step(model, handle)
@@ -1535,7 +1546,7 @@ priv fn handle_home_event(
         if state.editor_active { 1u32 } else { 0u32 },
         state.home.dirty,
         state.home.app.screen,
-        state.home.app.toast is .Some(_),
+        state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui,
     )
     state.surface_app = .Some(surface)
     req
@@ -1545,10 +1556,28 @@ priv fn overlay_requests(
     surface: ui.android.Surface<jp.ui.OverlayAction>,
     editor_active: bool,
     dirty: bool,
+    animate: bool,
 ) -> u32 {
     let editor_bytes: u32 = if editor_active { 1u32 } else { 0u32 }
     let req = ui.android.Surface.requests(surface, editor_bytes, dirty) | ui.android.REQ_BACK
-    if dirty { req | ui.android.REQ_WANTS_FRAME } else { req }
+    if dirty || animate { req | ui.android.REQ_WANTS_FRAME } else { req }
+}
+
+priv fn overlay_animating(state: AndroidHostState) -> bool {
+    state.overlay.layout.blood_wave_active || state.overlay.layout.bloody_ui
+}
+
+priv fn update_overlay_animation(mut state: AndroidHostState, now_ns: u64) {
+    if state.overlay.layout.blood_wave_active {
+        if state.overlay.layout.blood_wave_start_ns == 0u64 {
+            state.overlay.layout.blood_wave_start_ns = now_ns
+            state.overlay.dirty = true
+        } else if now_ns >= state.overlay.layout.blood_wave_start_ns + jp.ui.BLOOD_WAVE_DURATION_NS {
+            state.overlay.layout.blood_wave_active = false
+            state.overlay.layout.blood_wave_start_ns = 0u64
+            state.overlay.dirty = true
+        }
+    }
 }
 
 priv fn overlay_panel_hit(state: AndroidHostState, x: f32, y: f32) -> bool {
@@ -1655,6 +1684,7 @@ priv fn handle_overlay_event(
             let _ = AndroidBridge.close_overlay()
         }
     }
+    update_overlay_animation(mut state, now_ns)
     if kind == ui.engine.EV_RESIZE {
         let w = (a.to_f32() / 16.0).max(1.0)
         let h = (b.to_f32() / 16.0).max(1.0)
@@ -1695,7 +1725,7 @@ priv fn handle_overlay_event(
         apply_edges(mut state, text, a)
         let req = match state.surface_overlay.take() {
             .Some(s) => {
-                let r = overlay_requests(s, state.overlay.editor_active, state.overlay.dirty)
+                let r = overlay_requests(s, state.overlay.editor_active, state.overlay.dirty, overlay_animating(state))
                 state.surface_overlay = .Some(s)
                 r
             }
@@ -1726,7 +1756,7 @@ priv fn handle_overlay_event(
             state.overlay.dirty = true
             surface.inner.window.invalidate()
         }
-        let req = overlay_requests(surface, state.overlay.editor_active, false)
+        let req = overlay_requests(surface, state.overlay.editor_active, false, overlay_animating(state))
         state.surface_overlay = .Some(surface)
         return req
     }
@@ -1758,13 +1788,13 @@ priv fn handle_overlay_event(
             }
             surface.inner.window.invalidate()
         }
-        let req = overlay_requests(surface, state.overlay.editor_active, false)
+        let req = overlay_requests(surface, state.overlay.editor_active, false, overlay_animating(state))
         state.surface_overlay = .Some(surface)
         return req
     }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = overlay_requests(surface, state.overlay.editor_active, true)
+        let req = overlay_requests(surface, state.overlay.editor_active, true, overlay_animating(state))
         state.surface_overlay = .Some(surface)
         return req
     }
@@ -1792,8 +1822,9 @@ priv fn handle_overlay_event(
     }
     execute_overlay_effects(mut state, handle)
     let wants_paint = surface.inner.window.wants_frame()
-    if kind == ui.engine.EV_TICK && (state.overlay.dirty || wants_paint) {
-        if state.overlay.dirty { surface.inner.window.invalidate() }
+    let animating = overlay_animating(state)
+    if kind == ui.engine.EV_TICK && (state.overlay.dirty || wants_paint || animating) {
+        if state.overlay.dirty || animating { surface.inner.window.invalidate() }
         state.overlay.dirty = false
         let model = state.overlay.clone()
         surface.step(model, handle)
@@ -1810,7 +1841,7 @@ priv fn handle_overlay_event(
             run_overlay_ocr(mut state)
         }
     }
-    let base = overlay_requests(surface, state.overlay.editor_active, state.overlay.dirty)
+    let base = overlay_requests(surface, state.overlay.editor_active, state.overlay.dirty, overlay_animating(state))
     let req = if kind == ui.engine.EV_DOWN && !overlay_panel_hit(state, a.to_f32() / 16.0, b.to_f32() / 16.0) {
         base | ui.android.REQ_CAPTURE
     } else {

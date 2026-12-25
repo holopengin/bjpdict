@@ -21,7 +21,7 @@ pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-pub const BLOOD_DRIP_EXTENT: f32 = 16.0;
+pub const BLOOD_DRIP_EXTENT: f32 = 26.0;
 
 pub fn blood_seed(key: str) -> u32 {
     let h: u64 = 14695981039346656037u64
@@ -49,45 +49,55 @@ pub fn blood_drips<Msg>(
     let w = if std.f32.is_finite(width) && width > 2.0 { width } else { 2.0 }
     let h = if std.f32.is_finite(height) && height > 0.0 { height } else { 0.0 }
     let total_h = h + BLOOD_DRIP_EXTENT
-    v.canvas(key, ui.Size { w, h: total_h }, |mut c, _t| {
-        let count: u64 = if w >= 260.0 { 7u64 }
-            else if w >= 160.0 { 5u64 }
-            else if w >= 80.0 { 3u64 }
-            else if w >= 36.0 { 2u64 }
-            else { 1u64 }
+    v.canvas(key, ui.Size { w, h: total_h }, |mut c, t| {
+        let now_ms: f64 = ui.Time.millis(t)
+        let count: u64 = if w >= 300.0 { 28u64 }
+            else if w >= 180.0 { 20u64 }
+            else if w >= 100.0 { 14u64 }
+            else if w >= 50.0 { 9u64 }
+            else if w >= 28.0 { 5u64 }
+            else { 3u64 }
+        let top = if h > 1.0 { h - 1.0 } else { 0.0 }
         let i: u64 = 0u64
         while i < count {
             let h1 = blood_mix(seed, i.to_u32())
             let h2 = blood_mix(h1, 0x7F4A7C15u32)
-            let frac = (h1 % 997u32).to_f32() / 997.0
-            let x = if w > 8.0 { 4.0 + frac * (w - 8.0) } else { w * 0.5 }
-            let len = 5.5 + ((h2 % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 6.0)
-            let top = if h > 1.0 { h - 1.0 } else { 0.0 }
-            let bottom = top + len
-            let sw = 1.4 + (((h2 >> 8u32) % 100u32).to_f32() / 100.0) * 1.6
-            let base = ui.canvas.StrokeStyle {
-                width: sw,
-                ink: accent,
-                caps: ui.CAP_ROUND,
-            }
-            c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, top + (bottom - top) * 0.55), base)
-            let period = 1_000_000_000u64 + ((h2 % 7u32).to_u64() * 140_000_000u64)
-            let drop = ui.canvas.StrokeStyle {
-                width: sw + 0.8,
-                ink: accent,
-                s0: 0.0,
-                s1: 0.55,
-                tail_feather_px: 3.0,
-                caps: ui.CAP_ROUND,
-                drift: ui.canvas.Drift.Slide { period_ns: period },
-            }
-            c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, bottom), drop)
+            let period_ms: f64 = 620.0 + ((h1 % 1000u32).to_f64() / 1000.0) * 1950.0
+            let phase: f64 = (h2 % 1000u32).to_f64() / 1000.0
+            let cyc_pos: f64 = now_ms / period_ms + phase
+            let cyc_floor: f64 = std.f64.floor(cyc_pos)
+            let local: f32 = (cyc_pos - cyc_floor).to_f32()
+            let cyc_u: u32 = cyc_floor.to_u64().to_u32()
+            let hc = blood_mix(blood_mix(seed, i.to_u32()), cyc_u)
+            let hx = blood_mix(hc, 0xA511E9B3u32)
+            let frac = (hc % 1000u32).to_f32() / 1000.0
+            let x = if w > 8.0 { 3.0 + frac * (w - 6.0) } else { w * 0.5 }
+            let max_len = 8.0 + ((hx % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 9.0)
+            let sw = 1.6 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 2.8
             let bead = ui.canvas.StrokeStyle {
-                width: sw + 2.0,
+                width: sw + 1.8,
                 ink: accent,
                 caps: ui.CAP_ROUND,
+                drift: ui.canvas.Drift.Breathe { period_ns: 1_400_000_000u64, low: 0.78 },
             }
-            c.line(ui.canvas.Pt.new(x, top - 0.3), ui.canvas.Pt.new(x, top + 0.3), bead)
+            c.line(ui.canvas.Pt.new(x, top - 0.55), ui.canvas.Pt.new(x, top + 0.55), bead)
+            if local < 0.97 {
+                let head_y = top + max_len * local
+                if head_y > top + 0.6 {
+                    let trail = ui.canvas.StrokeStyle {
+                        width: sw,
+                        ink: accent,
+                        caps: ui.CAP_ROUND,
+                    }
+                    c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, head_y), trail)
+                    let drop = ui.canvas.StrokeStyle {
+                        width: sw + 1.2,
+                        ink: accent,
+                        caps: ui.CAP_ROUND,
+                    }
+                    c.line(ui.canvas.Pt.new(x, head_y - 0.4), ui.canvas.Pt.new(x, head_y + 0.4), drop)
+                }
+            }
             i += 1u64
         }
     })
@@ -284,10 +294,23 @@ pub fn progress_bar<Msg>(
 ) {
     if !std.f32.is_finite(progress) || progress < 0.0 {
         v.row(key, ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM, align: .Center }, |mut v| {
-            v.canvas("spinner", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
-                paint_indeterminate_spinner(accent, mut c)
-            })
-            v.decorative()
+            if bloody {
+                let g = v.open_stack("spinner-blood".clone(), ui.Box {
+                    w: .Fixed { pt: 16.0 },
+                    h: .Fixed { pt: 16.0 },
+                })
+                blood_drips(mut v, "drip", 16.0, 16.0, accent, blood_seed("spinner".clone()))
+                v.canvas("spinner", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+                    paint_indeterminate_spinner(accent, mut c)
+                })
+                v.decorative()
+                v.end(move g)
+            } else {
+                v.canvas("spinner", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+                    paint_indeterminate_spinner(accent, mut c)
+                })
+                v.decorative()
+            }
             match label {
                 .Some(text) => {
                     if text.len() > 0u64 {
