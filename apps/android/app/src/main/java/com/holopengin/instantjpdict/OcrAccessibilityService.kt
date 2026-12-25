@@ -112,6 +112,7 @@ class OcrAccessibilityService : AccessibilityService() {
         try {
             wm.addView(view, params)
             overlay = view
+            HostBridge.attachView(view)
             Thread {
                 val frame = captureFrameBlocking()
                 if (frame != null) view.postEvent(101, frame)
@@ -127,6 +128,7 @@ class OcrAccessibilityService : AccessibilityService() {
     fun removeOverlay() {
         val view = overlay ?: return
         overlay = null
+        HostBridge.detachView(view)
         val remove = Runnable {
             try {
                 if (view.isAttachedToWindow) wm.removeViewImmediate(view)

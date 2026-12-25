@@ -239,8 +239,33 @@ object HostBridge {
 
     @JvmStatic private external fun nativeCatalogVerifyImport(id: String): Boolean
     @JvmStatic private external fun nativeCatalogRemove(id: String): Boolean
+    @JvmStatic private external fun nativeOcrRun(payload: ByteArray, host: Long, token: Long): Int
     private val catalogWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bjp-catalog").apply { isDaemon = true }
+    }
+    private val ocrWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bjp-ocr").apply { isDaemon = true }
+    }
+
+    @JvmStatic fun startOcr(payload: ByteArray, host: Long, token: Long): Boolean {
+        return try {
+            ocrWorker.execute {
+                try {
+                    nativeOcrRun(payload, host, token)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "OCR worker failed", t)
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "OCR worker rejected job", t)
+            false
+        }
+    }
+
+    @JvmStatic fun ocrDone(payload: ByteArray): Boolean {
+        val view = currentView ?: return false
+        return view.postEvent(108, payload)
     }
 
     @JvmStatic fun startCatalogImport(id: String): Boolean {

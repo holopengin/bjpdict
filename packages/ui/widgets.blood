@@ -21,7 +21,7 @@ pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-pub const BLOOD_DRIP_EXTENT: f32 = 34.0;
+pub const BLOOD_DRIP_EXTENT: f32 = 22.0;
 
 pub fn blood_seed(key: str) -> u32 {
     let h: u64 = 14695981039346656037u64
@@ -30,12 +30,17 @@ pub fn blood_seed(key: str) -> u32 {
         h = (h ^ key.byte(i).to_u64()).wrapping_mul(1099511628211u64)
         i += 1u64
     }
-    (h ^ (h >> 32u64)).to_u32()
+    let folded = (h ^ (h >> 32u64)).to_u32()
+    blood_mix(folded, 0x9E3779B9u32)
 }
 
 priv fn blood_mix(a: u32, b: u32) -> u32 {
-    let x = (a ^ b).wrapping_mul(0x9E3779B1u32)
-    x ^ (x >> 16u32)
+    let x = a ^ b.wrapping_mul(0x9E3779B1u32)
+    let x1 = x ^ (x >> 16u32)
+    let x2 = x1.wrapping_mul(0x7FEB352Du32)
+    let x3 = x2 ^ (x2 >> 15u32)
+    let x4 = x3.wrapping_mul(0x846CA68Bu32)
+    x4 ^ (x4 >> 16u32)
 }
 
 priv fn blood_smooth(t: f32) -> f32 {
@@ -56,19 +61,21 @@ pub fn blood_drips<Msg>(
     let total_h = h + BLOOD_DRIP_EXTENT
     v.canvas(key, ui.Size { w, h: total_h }, |mut c, t| {
         let now_ms: f64 = ui.Time.millis(t)
-        let count: u64 = if w >= 300.0 { 30u64 }
-            else if w >= 180.0 { 22u64 }
-            else if w >= 100.0 { 15u64 }
-            else if w >= 50.0 { 10u64 }
-            else if w >= 28.0 { 6u64 }
+        let count: u64 = if w >= 300.0 { 26u64 }
+            else if w >= 180.0 { 18u64 }
+            else if w >= 100.0 { 13u64 }
+            else if w >= 50.0 { 9u64 }
+            else if w >= 28.0 { 5u64 }
             else { 3u64 }
         let top = if h > 1.0 { h - 1.0 } else { 0.0 }
         let canvas_bottom = h + BLOOD_DRIP_EXTENT
+        let grow_end: f32 = 0.54
+        let fall_end: f32 = 0.66
         let i: u64 = 0u64
         while i < count {
             let h1 = blood_mix(seed, i.to_u32())
             let h2 = blood_mix(h1, 0x7F4A7C15u32)
-            let period_ms: f64 = 1500.0 + ((h1 % 1000u32).to_f64() / 1000.0) * 2300.0
+            let period_ms: f64 = 1200.0 + ((h1 % 1000u32).to_f64() / 1000.0) * 1800.0
             let phase: f64 = (h2 % 1000u32).to_f64() / 1000.0
             let cyc_pos: f64 = now_ms / period_ms + phase
             let cyc_floor: f64 = std.f64.floor(cyc_pos)
@@ -78,18 +85,18 @@ pub fn blood_drips<Msg>(
             let hx = blood_mix(hc, 0xA511E9B3u32)
             let frac = (hc % 1000u32).to_f32() / 1000.0
             let x = if w > 8.0 { 3.0 + frac * (w - 6.0) } else { w * 0.5 }
-            let max_len = 10.0 + ((hx % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 14.0)
-            let sw = 1.7 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 2.6
+            let max_len = 5.0 + ((hx % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 10.0)
+            let sw = 1.6 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 1.9
             let bead = ui.canvas.StrokeStyle {
-                width: sw + 2.0,
+                width: sw + 1.8,
                 ink: accent,
                 caps: ui.CAP_ROUND,
                 drift: ui.canvas.Drift.Breathe { period_ns: 1_400_000_000u64, low: 0.82 },
             }
-            c.line(ui.canvas.Pt.new(x, top - 0.55), ui.canvas.Pt.new(x, top + 0.55), bead)
-            if local < 0.58 {
+            c.line(ui.canvas.Pt.new(x, top - 0.5), ui.canvas.Pt.new(x, top + 0.5), bead)
+            if local < grow_end {
                 // Drop swells downward from the bead, still attached to its trail.
-                let grow = blood_smooth(local / 0.58)
+                let grow = blood_smooth(local / grow_end)
                 let head_y = top + max_len * grow
                 if head_y > top + 0.5 {
                     let trail = ui.canvas.StrokeStyle {
@@ -99,38 +106,42 @@ pub fn blood_drips<Msg>(
                     }
                     c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, head_y), trail)
                     let drop = ui.canvas.StrokeStyle {
-                        width: sw + 1.6,
+                        width: sw + 1.4,
                         ink: accent,
                         caps: ui.CAP_ROUND,
                     }
-                    c.line(ui.canvas.Pt.new(x, head_y - 0.8), ui.canvas.Pt.new(x, head_y + 0.8), drop)
+                    c.line(ui.canvas.Pt.new(x, head_y - 0.5), ui.canvas.Pt.new(x, head_y + 0.5), drop)
                 }
-            } else {
-                // Drop detaches and accelerates off the canvas; the trail drains back to the bead.
-                let u = (local - 0.58) / 0.42
-                let fall = u * u
-                let travel = canvas_bottom + 10.0 - (top + max_len)
-                let drop_y = top + max_len + fall * travel
-                let wobble = std.f32.sin(u * 9.0 + frac * 6.28318) * (1.0 + u * 1.5)
-                if drop_y < canvas_bottom + 3.0 {
-                    let stretch = 2.0 + u * 3.2
-                    let drop = ui.canvas.StrokeStyle {
-                        width: sw + 2.0 - u * 0.6,
-                        ink: accent,
-                        caps: ui.CAP_ROUND,
+            }
+            if local >= grow_end {
+                // The drop detaches and falls straight down quickly; the trail drains back.
+                if local < fall_end {
+                    let u = (local - grow_end) / (fall_end - grow_end)
+                    let travel = canvas_bottom + 10.0 - (top + max_len)
+                    let drop_y = top + max_len + u * u * travel
+                    if drop_y < canvas_bottom + 3.0 {
+                        let drop = ui.canvas.StrokeStyle {
+                            width: sw + 1.4,
+                            ink: accent,
+                            caps: ui.CAP_ROUND,
+                        }
+                        let stretch = 0.4 + u * 0.3
+                        c.line(
+                            ui.canvas.Pt.new(x, drop_y - stretch),
+                            ui.canvas.Pt.new(x, drop_y + stretch),
+                            drop,
+                        )
                     }
-                    c.line(
-                        ui.canvas.Pt.new(x + wobble, drop_y - stretch),
-                        ui.canvas.Pt.new(x + wobble, drop_y + stretch),
-                        drop,
-                    )
                 }
-                let retract = blood_smooth(if u > 0.05 { (u - 0.05) / 0.95 } else { 0.0 })
+                let retract_t = if local > grow_end + 0.1 {
+                    (local - grow_end - 0.1) / (1.0 - grow_end - 0.1)
+                } else { 0.0 }
+                let retract = blood_smooth(retract_t)
                 let trail_len = max_len * (1.0 - retract)
-                if trail_len > 0.5 {
+                if trail_len > 0.4 {
                     let trail = ui.canvas.StrokeStyle {
-                        width: sw * (1.0 - retract * 0.25),
-                        ink: ui.Color.scale_alpha(accent, 1.0 - retract * 0.25),
+                        width: sw * (1.0 - retract * 0.2),
+                        ink: ui.Color.scale_alpha(accent, 1.0 - retract * 0.2),
                         caps: ui.CAP_ROUND,
                     }
                     c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, top + trail_len), trail)
@@ -209,14 +220,14 @@ priv fn switch_inner<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: T
     })
 }
 
-pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: Theme, accent: ui.Color, bloody: bool) {
+pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, checked: bool, theme: Theme, accent: ui.Color, bloody: bool) {
     if checked && bloody {
         let outer_key = "${key}-blood".clone()
         let g = v.open_stack(outer_key, ui.Box {
             w: .Fixed { pt: CONTROL_SWITCH_WIDTH },
             h: .Fixed { pt: CONTROL_SWITCH_HEIGHT },
         })
-        blood_drips(mut v, "drip", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed(key.clone()))
+        blood_drips(mut v, "drip", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed("${seed_key}:${key}".clone()))
         switch_inner(mut v, key.clone(), checked, theme, accent)
         v.end(move g)
     } else {
@@ -249,14 +260,14 @@ priv fn radio_inner<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: T
     })
 }
 
-pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: Theme, accent: ui.Color, bloody: bool) {
+pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, selected: bool, theme: Theme, accent: ui.Color, bloody: bool) {
     if selected && bloody {
         let outer_key = "${key}-blood".clone()
         let g = v.open_stack(outer_key, ui.Box {
             w: .Fixed { pt: CONTROL_RADIO_SIZE },
             h: .Fixed { pt: CONTROL_RADIO_SIZE },
         })
-        blood_drips(mut v, "drip", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed(key.clone()))
+        blood_drips(mut v, "drip", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed("${seed_key}:${key}".clone()))
         radio_inner(mut v, key.clone(), selected, theme, accent)
         v.end(move g)
     } else {
@@ -291,14 +302,14 @@ priv fn checkbox_inner<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme:
     })
 }
 
-pub fn checkbox_control<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: Theme, accent: ui.Color, bloody: bool) {
+pub fn checkbox_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, checked: bool, theme: Theme, accent: ui.Color, bloody: bool) {
     if checked && bloody {
         let outer_key = "${key}-blood".clone()
         let g = v.open_stack(outer_key, ui.Box {
             w: .Fixed { pt: 22.0 },
             h: .Fixed { pt: 22.0 },
         })
-        blood_drips(mut v, "drip", 22.0, 22.0, accent, blood_seed(key.clone()))
+        blood_drips(mut v, "drip", 22.0, 22.0, accent, blood_seed("${seed_key}:${key}".clone()))
         checkbox_inner(mut v, key.clone(), checked, theme, accent)
         v.end(move g)
     } else {
@@ -337,7 +348,7 @@ pub fn progress_bar<Msg>(
                     w: .Fixed { pt: 16.0 },
                     h: .Fixed { pt: 16.0 },
                 })
-                blood_drips(mut v, "drip", 16.0, 16.0, accent, blood_seed("spinner".clone()))
+                blood_drips(mut v, "drip", 16.0, 16.0, accent, blood_seed("${key}:spinner".clone()))
                 v.canvas("spinner", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
                     paint_indeterminate_spinner(accent, mut c)
                 })
@@ -623,8 +634,8 @@ priv fn wd_draw(_s: jp.ui.State, mut v: ui.View<OverlayAction>) {
         circle_button(mut v, "circle", "候", 32.0, theme, OverlayAction.ClosePanel)
         tag_chip(mut v, "tag", "v1", theme)
         colored_tag_chip(mut v, "ctag", "v1", tag_colors(theme).pos, tag_colors(theme).text)
-        switch_control(mut v, "switch", true, theme, accent, false)
-        radio_control(mut v, "radio", false, theme, accent, false)
+        switch_control(mut v, "switch", "switch-test", true, theme, accent, false)
+        radio_control(mut v, "radio", "radio-test", false, theme, accent, false)
         progress_bar(mut v, "progress", .Some("Loading"), 0.4, 200.0, theme, accent, false)
         card_section(mut v, "card", .Some("Card"), theme) { mut v =>
             let bs = v.style(ui.Style { font: type_font(TYPE_BODY), color: .Some(theme.text) })

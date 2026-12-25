@@ -15,6 +15,8 @@ priv extern service AndroidBridge {
     fn start_catalog_remove(id: [u8]) -> i32 = "bj_android_start_catalog_remove"
     fn catalog_progress(id: [u8], phase: [u8], progress_bits: u32) -> i32 = "bj_android_catalog_progress"
     fn catalog_done(id: [u8], status: i32, message: [u8]) -> i32 = "bj_android_catalog_done"
+    fn start_ocr(payload: [u8], host: u64, token: u64) -> i32 = "bj_android_start_ocr"
+    fn ocr_done(payload: [u8]) -> i32 = "bj_android_ocr_done"
     fn decode_file(path: [u8], mut out: [u8]) -> u64 = "bj_android_decode_file"
     fn capture(mut out: [u8]) -> u64 = "bj_android_capture"
     fn open_url(url: [u8]) -> i32 = "bj_android_open_url"
@@ -323,7 +325,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
             left: 16.0 + s.insets[1],
             right: 16.0 + s.insets[3],
             top: 10.0 + s.insets[0],
-            bottom: 12.0 + s.insets[2],
+            bottom: 12.0 + std.f32.max(s.insets[2], s.keyboard_inset),
         },
     })
     v.col("manual-root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }, |mut v| {
@@ -578,7 +580,8 @@ pub struct OverlayState {
         line_height: 22.0,
     },
     pub editor_active: bool = false,
-    pub pending_ocr: bool = false,
+    pub ocr_token: u64 = 0u64,
+    pub ocr_in_flight: bool = false,
     pub blood_wave_pending: bool = false,
 }
 
@@ -1239,7 +1242,13 @@ priv fn apply_edges(
 ) {
     match ui.android.Edges.decode(data) {
         .Some(edges) => {
-            let combined = edges.combined()
+            // Keep IME insets separate from edge-to-edge chrome; sharing them with
+            // safe_area shrinks the whole home screen to the keyboard height.
+            let chrome = ui.android.Edges {
+                ime: ui.android.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 },
+                ..edges.clone()
+            }
+            let combined = chrome.combined()
             let safe = [combined.top, combined.right, combined.bottom, combined.left]
             state.home.insets = safe.clone()
             state.home.keyboard_inset = edges.ime.bottom
@@ -1312,97 +1321,432 @@ priv fn apply_screenshot(
     state.overlay.controller = jp.app.overlay_controller_set_status(state.overlay.controller, "Recognising…".clone(), -1.0, true)
     state.overlay.controller.session.install_deinflector(.Some(deinflector))
     state.overlay_source = .Some(frame)
-    state.overlay.pending_ocr = true
+    if state.overlay.blood_wave_pending {
+        state.overlay.blood_wave_pending = false
+        if settings.bloody_ui {
+            state.overlay.layout.blood_wave_active = true
+            state.overlay.layout.blood_wave_start_ns = 0u64
+        }
+    }
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
     sync_overlay_editor(mut state.overlay)
     state.overlay.dirty = true
 }
 
-priv fn run_overlay_ocr(mut state: AndroidHostState) needs {
-    std.sys.Fs,
-    std.sys.Clock,
-    jp.ocr.OcrNative,
-    jp.app.AppPlatform,
-} {
-    let dir = jp.app.AppPlatform.data_dir()
-    let settings = jp.data.AppSettings.load(dir.clone())
-    let base_dir = jp.app.AppPlatform.asset_dir()
-    let started = std.sys.Clock.now()
-    let models_opt = jp.ocr.OcrModels.load(base_dir)
-    let source = state.overlay_source.take()
-    match source {
-        .Some(frame) => {
-            match models_opt {
-                .Some(models) => {
-                    let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
-                    let pairs = jp.ocr.ocr_detect_lines(
-                        models.det,
-                        img,
-                        settings.ocr_tuning.det_thresh,
-                        settings.ocr_tuning.det_unclip,
-                        settings.furigana_filter_camera,
-                    )
-                    let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
-                    models.close()
-                    let results: Vec<jp.core.LineResult> = []
-                    let boxes: Vec<jp.core.BoundingBox> = []
-                    for dl in lines {
-                        boxes.push(dl.bbox)
-                        match dl.line.clone() {
-                            .Some(lr) => {
-                                if settings.blank_gaps {
-                                    results.push(jp.ocr.apply_blank_gaps(lr.clone()))
-                                } else {
-                                    results.push(lr.clone())
-                                }
-                            }
-                            .None => (),
-                        }
-                    }
-                    state.overlay.controller = jp.app.overlay_controller_set_lines(
-                        state.overlay.controller,
-                        results.view_of(),
-                        boxes.view_of(),
-                    )
-                    let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
-                    let line_count = results.len()
-                    let total_chars: u64 = 0u64
-                    for l in results { total_chars += std.text.char_count(l.text) }
-                    let st = if line_count == 0u64 {
-                        "No text found".clone()
-                    } else {
-                        "${line_count} ln | ${total_chars} chr | ${elapsed_ms}ms"
-                    }
-                    state.overlay.controller = jp.app.overlay_controller_set_status(state.overlay.controller, st, -1.0, false)
-                }
-                .None => {
-                    state.overlay.controller = jp.app.overlay_controller_set_status(
-                        state.overlay.controller,
-                        "OCR models unavailable".clone(),
-                        -1.0,
-                        false,
-                    )
-                }
-            }
-            state.overlay_source = .Some(frame)
-        }
-        .None => {
-            state.overlay.controller = jp.app.overlay_controller_set_status(
-                state.overlay.controller,
-                "No screenshot".clone(),
-                -1.0,
-                false,
-            )
+priv fn start_overlay_ocr(
+    mut state: AndroidHostState,
+    handle: u64,
+    payload: [u8],
+) needs { AndroidBridge } {
+    state.overlay.ocr_token = state.overlay.ocr_token.wrapping_add(1u64)
+    state.overlay.ocr_in_flight = true
+    if AndroidBridge.start_ocr(payload, handle, state.overlay.ocr_token) == 0 {
+        state.overlay.ocr_in_flight = false
+        state.overlay.controller = jp.app.overlay_controller_set_status(
+            state.overlay.controller,
+            "OCR unavailable".clone(),
+            -1.0,
+            false,
+        )
+        state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+        state.overlay.dirty = true
+    }
+}
+
+// ---- compact OCR result encoding between the worker thread and the UI ----
+
+priv fn ocr_push_u8(mut out: Vec<u8>, v: u8) {
+    out.push(v)
+}
+
+priv fn ocr_push_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn ocr_push_i32(mut out: Vec<u8>, v: i32) {
+    ocr_push_u32(mut out, v.to_u32())
+}
+
+priv fn ocr_push_u64(mut out: Vec<u8>, v: u64) {
+    ocr_push_u32(mut out, (v & 0xFFFFFFFFu64).to_u32())
+    ocr_push_u32(mut out, (v >> 32u64).to_u32())
+}
+
+priv fn ocr_push_f32(mut out: Vec<u8>, v: f32) {
+    ocr_push_u32(mut out, std.f32.to_bits(v))
+}
+
+priv fn ocr_push_str(mut out: Vec<u8>, s: str) {
+    ocr_push_u32(mut out, s.len.to_u32())
+    let i: u64 = 0u64
+    while i < s.len {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+}
+
+priv fn ocr_push_bbox(mut out: Vec<u8>, b: jp.core.BoundingBox) {
+    ocr_push_i32(mut out, b.x)
+    ocr_push_i32(mut out, b.y)
+    ocr_push_i32(mut out, b.w)
+    ocr_push_i32(mut out, b.h)
+    ocr_push_f32(mut out, b.confidence)
+}
+
+priv fn ocr_push_alts(mut out: Vec<u8>, alts: [Vec<(u32, f32)>]) {
+    ocr_push_u32(mut out, alts.len.to_u32())
+    for one in alts {
+        ocr_push_u32(mut out, one.len().to_u32())
+        for pair in one {
+            ocr_push_u32(mut out, pair.0)
+            ocr_push_f32(mut out, pair.1)
         }
     }
+}
+
+priv fn ocr_push_line(mut out: Vec<u8>, line: jp.core.LineResult) {
+    ocr_push_str(mut out, line.text.clone())
+    ocr_push_u32(mut out, line.char_boxes.len().to_u32())
+    for b in line.char_boxes { ocr_push_bbox(mut out, b) }
+    ocr_push_alts(mut out, line.alternatives.view_of())
+    ocr_push_alts(mut out, line.raw_alternatives.view_of())
+    ocr_push_u8(mut out, if line.is_vertical { 1u8 } else { 0u8 })
+    ocr_push_u32(mut out, line.chunk_boxes.len().to_u32())
+    for b in line.chunk_boxes { ocr_push_bbox(mut out, b) }
+    ocr_push_u32(mut out, line.char_cols.len().to_u32())
+    for c in line.char_cols { ocr_push_f32(mut out, c) }
+    ocr_push_i32(mut out, line.crop_w)
+    ocr_push_i32(mut out, line.crop_h)
+    ocr_push_i32(mut out, line.crop_x)
+    ocr_push_i32(mut out, line.crop_y)
+    let ov = line.overrides.entries()
+    ocr_push_u32(mut out, ov.len().to_u32())
+    for pair in ov {
+        ocr_push_i32(mut out, pair.0)
+        ocr_push_u32(mut out, pair.1.0)
+        ocr_push_f32(mut out, pair.1.1)
+    }
+    ocr_push_i32(mut out, line.seq_len_total)
+    match line.quad {
+        .Some(q) => {
+            ocr_push_u8(mut out, 1u8)
+            ocr_push_f32(mut out, q.cx)
+            ocr_push_f32(mut out, q.cy)
+            ocr_push_f32(mut out, q.w)
+            ocr_push_f32(mut out, q.h)
+            ocr_push_f32(mut out, q.angle)
+            ocr_push_f32(mut out, q.confidence)
+        }
+        .None => ocr_push_u8(mut out, 0u8),
+    }
+    ocr_push_u8(mut out, if line.from_screen_text { 1u8 } else { 0u8 })
+    ocr_push_f32(mut out, line.glyph_scale)
+    match line.char_scales {
+        .Some(v) => {
+            ocr_push_u8(mut out, 1u8)
+            ocr_push_u32(mut out, v.len().to_u32())
+            for c in v { ocr_push_f32(mut out, c) }
+        }
+        .None => ocr_push_u8(mut out, 0u8),
+    }
+}
+
+priv fn ocr_take_str(blob: [u8], at: u64) -> (str, u64) {
+    if at + 4u64 > blob.len { return ("".clone(), blob.len) }
+    let len = std.bytes.load_u32_le(blob, at).to_u64()
+    let start = at + 4u64
+    let end = start + len
+    if end > blob.len { return ("".clone(), blob.len) }
+    let out: Option<str> = try {
+        .Some(std.text.from_utf8_slice(blob[start..end])?)
+    } catch {
+        _ => .None
+    }
+    match out {
+        .Some(s) => (s, end),
+        .None => ("".clone(), end),
+    }
+}
+
+priv fn ocr_take_bbox(blob: [u8], at: u64) -> (jp.core.BoundingBox, u64) {
+    let x = std.bytes.load_u32_le(blob, at).to_i32()
+    let y = std.bytes.load_u32_le(blob, at + 4u64).to_i32()
+    let w = std.bytes.load_u32_le(blob, at + 8u64).to_i32()
+    let h = std.bytes.load_u32_le(blob, at + 12u64).to_i32()
+    let conf = std.f32.from_bits(std.bytes.load_u32_le(blob, at + 16u64))
+    (jp.core.BoundingBox { x, y, w, h, confidence: conf }, at + 20u64)
+}
+
+priv fn ocr_take_alts(blob: [u8], at_in: u64) -> (Vec<Vec<(u32, f32)>>, u64) {
+    let at = at_in
+    let out: Vec<Vec<(u32, f32)>> = []
+    if at + 4u64 > blob.len { return (out, blob.len) }
+    let n = std.bytes.load_u32_le(blob, at).to_u64()
+    at += 4u64
+    let i: u64 = 0u64
+    while i < n && at + 4u64 <= blob.len {
+        let m = std.bytes.load_u32_le(blob, at).to_u64()
+        at += 4u64
+        let inner: Vec<(u32, f32)> = []
+        let j: u64 = 0u64
+        while j < m && at + 8u64 <= blob.len {
+            let ch = std.bytes.load_u32_le(blob, at)
+            let p = std.f32.from_bits(std.bytes.load_u32_le(blob, at + 4u64))
+            inner.push((ch, p))
+            at += 8u64
+            j += 1u64
+        }
+        out.push(inner)
+        i += 1u64
+    }
+    (out, at)
+}
+
+priv fn ocr_take_line(blob: [u8], at_in: u64) -> (jp.core.LineResult, u64) {
+    let at = at_in
+    let line = jp.core.LineResult {}
+    let (text, a1) = ocr_take_str(blob, at)
+    line.text = text
+    at = a1
+    if at + 4u64 > blob.len { return (line, blob.len) }
+    let cb_n = std.bytes.load_u32_le(blob, at).to_u64()
+    at += 4u64
+    let cbs: Vec<jp.core.BoundingBox> = []
+    let i: u64 = 0u64
+    while i < cb_n && at + 20u64 <= blob.len {
+        let (b, na) = ocr_take_bbox(blob, at)
+        cbs.push(b)
+        at = na
+        i += 1u64
+    }
+    line.char_boxes = cbs
+    let (alts, a2) = ocr_take_alts(blob, at)
+    line.alternatives = alts
+    at = a2
+    let (raw, a3) = ocr_take_alts(blob, at)
+    line.raw_alternatives = raw
+    at = a3
+    if at >= blob.len { return (line, blob.len) }
+    line.is_vertical = blob[at] != 0u8
+    at += 1u64
+    if at + 4u64 > blob.len { return (line, blob.len) }
+    let ch_n = std.bytes.load_u32_le(blob, at).to_u64()
+    at += 4u64
+    let chunks: Vec<jp.core.BoundingBox> = []
+    let ci: u64 = 0u64
+    while ci < ch_n && at + 20u64 <= blob.len {
+        let (b, na) = ocr_take_bbox(blob, at)
+        chunks.push(b)
+        at = na
+        ci += 1u64
+    }
+    line.chunk_boxes = chunks
+    if at + 4u64 > blob.len { return (line, blob.len) }
+    let col_n = std.bytes.load_u32_le(blob, at).to_u64()
+    at += 4u64
+    let cols: Vec<f32> = []
+    let co: u64 = 0u64
+    while co < col_n && at + 4u64 <= blob.len {
+        cols.push(std.f32.from_bits(std.bytes.load_u32_le(blob, at)))
+        at += 4u64
+        co += 1u64
+    }
+    line.char_cols = cols
+    if at + 16u64 > blob.len { return (line, blob.len) }
+    line.crop_w = std.bytes.load_u32_le(blob, at).to_i32()
+    line.crop_h = std.bytes.load_u32_le(blob, at + 4u64).to_i32()
+    line.crop_x = std.bytes.load_u32_le(blob, at + 8u64).to_i32()
+    line.crop_y = std.bytes.load_u32_le(blob, at + 12u64).to_i32()
+    at += 16u64
+    if at + 4u64 > blob.len { return (line, blob.len) }
+    let ov_n = std.bytes.load_u32_le(blob, at).to_u64()
+    at += 4u64
+    let ov: std.Map<i32, (u32, f32)> = std.Map.new<i32, (u32, f32)>()
+    let oi: u64 = 0u64
+    while oi < ov_n && at + 12u64 <= blob.len {
+        let key = std.bytes.load_u32_le(blob, at).to_i32()
+        let ch = std.bytes.load_u32_le(blob, at + 4u64)
+        let prob = std.f32.from_bits(std.bytes.load_u32_le(blob, at + 8u64))
+        ov.insert(key, (ch, prob))
+        at += 12u64
+        oi += 1u64
+    }
+    line.overrides = ov
+    if at + 4u64 > blob.len { return (line, blob.len) }
+    line.seq_len_total = std.bytes.load_u32_le(blob, at).to_i32()
+    at += 4u64
+    if at >= blob.len { return (line, blob.len) }
+    let has_quad = blob[at] != 0u8
+    at += 1u64
+    if has_quad {
+        if at + 24u64 <= blob.len {
+            line.quad = .Some(jp.core.RotatedBox {
+                cx: std.f32.from_bits(std.bytes.load_u32_le(blob, at)),
+                cy: std.f32.from_bits(std.bytes.load_u32_le(blob, at + 4u64)),
+                w: std.f32.from_bits(std.bytes.load_u32_le(blob, at + 8u64)),
+                h: std.f32.from_bits(std.bytes.load_u32_le(blob, at + 12u64)),
+                angle: std.f32.from_bits(std.bytes.load_u32_le(blob, at + 16u64)),
+                confidence: std.f32.from_bits(std.bytes.load_u32_le(blob, at + 20u64)),
+            })
+            at += 24u64
+        } else {
+            return (line, blob.len)
+        }
+    }
+    if at + 5u64 > blob.len { return (line, blob.len) }
+    line.from_screen_text = blob[at] != 0u8
+    at += 1u64
+    line.glyph_scale = std.f32.from_bits(std.bytes.load_u32_le(blob, at))
+    at += 4u64
+    if at >= blob.len { return (line, blob.len) }
+    let has_scales = blob[at] != 0u8
+    at += 1u64
+    if has_scales {
+        if at + 4u64 > blob.len { return (line, blob.len) }
+        let sn = std.bytes.load_u32_le(blob, at).to_u64()
+        at += 4u64
+        let scales: Vec<f32> = []
+        let si: u64 = 0u64
+        while si < sn && at + 4u64 <= blob.len {
+            scales.push(std.f32.from_bits(std.bytes.load_u32_le(blob, at)))
+            at += 4u64
+            si += 1u64
+        }
+        line.char_scales = .Some(scales)
+    }
+    (line, at)
+}
+
+priv fn apply_ocr_result(mut state: AndroidHostState, handle: u64, blob: [u8]) {
+    if blob.len < 36u64 { return }
+    let host = std.bytes.load_u64_le(blob, 0u64)
+    let token = std.bytes.load_u64_le(blob, 8u64)
+    if host != handle || token != state.overlay.ocr_token { return }
+    state.overlay.ocr_in_flight = false
+    let elapsed_ms = std.bytes.load_u64_le(blob, 16u64)
+    let err = blob[24u64]
+    if err != 0u8 {
+        let msg = if err == 1u8 { "OCR models unavailable".clone() } else { "No screenshot".clone() }
+        state.overlay.controller = jp.app.overlay_controller_set_status(
+            state.overlay.controller,
+            msg,
+            -1.0,
+            false,
+        )
+        state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+        sync_overlay_editor(mut state.overlay)
+        state.overlay.dirty = true
+        return
+    }
+    let box_count = std.bytes.load_u32_le(blob, 28u64).to_u64()
+    let line_count = std.bytes.load_u32_le(blob, 32u64).to_u64()
+    let at = 36u64
+    let boxes: Vec<jp.core.BoundingBox> = []
+    let bi: u64 = 0u64
+    while bi < box_count && at + 20u64 <= blob.len {
+        let (b, na) = ocr_take_bbox(blob, at)
+        boxes.push(b)
+        at = na
+        bi += 1u64
+    }
+    let results: Vec<jp.core.LineResult> = []
+    let li: u64 = 0u64
+    while li < line_count && at < blob.len {
+        let (line, na) = ocr_take_line(blob, at)
+        results.push(line)
+        at = na
+        li += 1u64
+    }
+    state.overlay.controller = jp.app.overlay_controller_set_lines(
+        state.overlay.controller,
+        results.view_of(),
+        boxes.view_of(),
+    )
+    let total_chars: u64 = 0u64
+    for l in results { total_chars += std.text.char_count(l.text) }
+    let st = if results.len() == 0u64 {
+        "No text found".clone()
+    } else {
+        "${results.len()} ln | ${total_chars} chr | ${elapsed_ms}ms"
+    }
+    state.overlay.controller = jp.app.overlay_controller_set_status(
+        state.overlay.controller,
+        st,
+        -1.0,
+        false,
+    )
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
     sync_overlay_editor(mut state.overlay)
-    if state.overlay.blood_wave_pending {
-        state.overlay.blood_wave_pending = false
-        state.overlay.layout.blood_wave_active = true
-        state.overlay.layout.blood_wave_start_ns = 0u64
-    }
     state.overlay.dirty = true
+}
+
+@export("blood_android_ocr_run")
+pub fn android_ocr_run(payload: [u8], host_handle: u64, token: u64) -> i32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative } {
+        let started = std.sys.Clock.now()
+        let frame_opt = ab_decode_frame(payload)
+        let base_dir = jp.app.AppPlatform.asset_dir()
+        let dir = jp.app.AppPlatform.data_dir()
+        let settings = jp.data.AppSettings.load(dir.clone())
+        let results: Vec<jp.core.LineResult> = []
+        let boxes: Vec<jp.core.BoundingBox> = []
+        let err: u8 = 0u8
+        match frame_opt {
+            .Some(frame) => {
+                let models_opt = jp.ocr.OcrModels.load(base_dir)
+                match models_opt {
+                    .Some(models) => {
+                        let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
+                        let pairs = jp.ocr.ocr_detect_lines(
+                            models.det,
+                            img,
+                            settings.ocr_tuning.det_thresh,
+                            settings.ocr_tuning.det_unclip,
+                            settings.furigana_filter_camera,
+                        )
+                        let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
+                        models.close()
+                        for dl in lines {
+                            boxes.push(dl.bbox)
+                            match dl.line.clone() {
+                                .Some(lr) => {
+                                    if settings.blank_gaps {
+                                        results.push(jp.ocr.apply_blank_gaps(lr.clone()))
+                                    } else {
+                                        results.push(lr.clone())
+                                    }
+                                }
+                                .None => (),
+                            }
+                        }
+                    }
+                    .None => { err = 1u8 }
+                }
+            }
+            .None => { err = 2u8 }
+        }
+        let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+        // header: host(8) token(8) elapsed(8) err(1) pad(3) box_count(4) line_count(4)
+        let header: Vec<u8> = []
+        ocr_push_u64(mut header, host_handle)
+        ocr_push_u64(mut header, token)
+        ocr_push_u64(mut header, elapsed_ms)
+        ocr_push_u8(mut header, err)
+        ocr_push_u8(mut header, 0u8)
+        ocr_push_u8(mut header, 0u8)
+        ocr_push_u8(mut header, 0u8)
+        ocr_push_u32(mut header, boxes.len().to_u32())
+        ocr_push_u32(mut header, results.len().to_u32())
+        let full: Vec<u8> = Vec.with_capacity<u8>(header.len() + boxes.len() * 20u64 + results.len() * 128u64)
+        for b in header { full.push(b) }
+        for b in boxes { ocr_push_bbox(mut full, b) }
+        for l in results { ocr_push_line(mut full, l) }
+        let ok = AndroidBridge.ocr_done(full.view_of())
+        if ok != 0 { 1i32 } else { 0i32 }
+    }
 }
 
 @export("blood_android_event")
@@ -1577,7 +1921,8 @@ priv fn overlay_requests(
 }
 
 priv fn overlay_animating(state: AndroidHostState) -> bool {
-    state.overlay.layout.blood_wave_active || state.overlay.layout.bloody_ui
+    state.overlay.ocr_in_flight
+        || state.overlay.layout.bloody_ui
 }
 
 priv fn update_overlay_animation(mut state: AndroidHostState, now_ns: u64) {
@@ -1710,6 +2055,10 @@ priv fn handle_overlay_event(
     if kind == ui.android.EV_EXTERNAL {
         if a == 101 {
             apply_screenshot(mut state, text)
+            start_overlay_ocr(mut state, handle, text)
+        }
+        if a == 108 {
+            apply_ocr_result(mut state, handle, text)
         }
         if a == 102 && text.len >= 8u64 {
             let x = std.bytes.load_u32_le(text, 0u64).to_i32().to_f32() / 16.0
@@ -1849,10 +2198,6 @@ priv fn handle_overlay_event(
         }
         state.overlay.editor_active = has_editor
         surface.show(handle)
-        if state.overlay.pending_ocr {
-            state.overlay.pending_ocr = false
-            run_overlay_ocr(mut state)
-        }
     }
     let base = overlay_requests(surface, state.overlay.editor_active, state.overlay.dirty, overlay_animating(state))
     let req = if kind == ui.engine.EV_DOWN && !overlay_panel_hit(state, a.to_f32() / 16.0, b.to_f32() / 16.0) {
@@ -2069,4 +2414,45 @@ pub fn android_reader(handle: u64, mut out: [u8]) -> u64 {
         }
     }
     n
+}
+
+test "android OCR result encoding round-trips line fields" {
+    let line = jp.core.LineResult {}
+    line.text = "食べる".clone()
+    line.char_boxes = [jp.core.BoundingBox.new(1i32, 2i32, 30i32, 40i32, 0.75f32)]
+    line.is_vertical = true
+    line.chunk_boxes = [jp.core.BoundingBox.new(4i32, 5i32, 60i32, 70i32, 0.5f32)]
+    line.char_cols = [10.0f32, 20.5f32]
+    line.crop_w = 33i32
+    line.crop_h = 44i32
+    line.crop_x = 55i32
+    line.crop_y = 66i32
+    line.overrides.insert(1i32, (0x3042u32, 0.9f32))
+    line.seq_len_total = 7i32
+    line.quad = .Some(jp.core.RotatedBox { cx: 1.0f32, cy: 2.0f32, w: 3.0f32, h: 4.0f32, angle: 0.25f32, confidence: 0.8f32 })
+    line.from_screen_text = true
+    line.glyph_scale = 1.25f32
+    line.char_scales = .Some([0.5f32, 1.5f32])
+    let out: Vec<u8> = []
+    ocr_push_line(mut out, line.clone())
+    let blob: [u8] = out.view_of()
+    let (got, at) = ocr_take_line(blob, 0u64)
+    assert at == blob.len
+    assert got.text == "食べる"
+    assert got.char_boxes.len() == 1u64 && got.char_boxes[0u64].x == 1i32 && got.char_boxes[0u64].w == 30i32
+    assert got.is_vertical
+    assert got.chunk_boxes.len() == 1u64 && got.chunk_boxes[0u64].h == 70i32
+    assert got.char_cols.len() == 2u64 && got.char_cols[1u64] == 20.5f32
+    assert got.crop_w == 33i32 && got.crop_h == 44i32 && got.crop_x == 55i32 && got.crop_y == 66i32
+    assert (got.overrides.lookup(1i32) ?? (0u32, 0.0f32)) == (0x3042u32, 0.9f32)
+    assert got.seq_len_total == 7i32
+    match got.quad {
+        .Some(q) => assert q.cx == 1.0f32 && q.h == 4.0f32 && q.angle == 0.25f32 && q.confidence == 0.8f32,
+        .None => assert false,
+    }
+    assert got.from_screen_text && got.glyph_scale == 1.25f32
+    match got.char_scales {
+        .Some(v) => assert v.len() == 2u64 && v[0u64] == 0.5f32 && v[1u64] == 1.5f32,
+        .None => assert false,
+    }
 }

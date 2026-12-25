@@ -381,9 +381,9 @@ priv fn au_node_view(
                 }
             })
             if is_switch {
-                switch_control(mut v, "switch", n.checked, theme, accent, bloody)
+                switch_control(mut v, "switch", key.clone(), n.checked, theme, accent, bloody)
             } else if is_radio {
-                radio_control(mut v, "radio", n.selected, theme, accent, bloody)
+                radio_control(mut v, "radio", key.clone(), n.selected, theme, accent, bloody)
             } else if n.trailing == "chevron" {
                 au_label_text(mut v, "chevron", "›", TypeStyle { size: 22.0, weight: 500 }, theme.text_secondary)
             } else if n.trailing.len() > 0u64 {
@@ -588,7 +588,7 @@ priv fn au_dictionary_row(
             justify: .Center,
             style: enabled_st,
         }, |mut v| {
-            checkbox_control(mut v, "checkbox", n.checked, theme, accent, bloody)
+            checkbox_control(mut v, "checkbox", key.clone(), n.checked, theme, accent, bloody)
         })
         if !row_disabled {
             v.on_click(AppAction.Click { id: enabled_id.clone() })

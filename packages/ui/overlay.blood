@@ -148,7 +148,6 @@ pub fn paint_blood_wave(mut c: ui.canvas.Ctx, w: f32, h: f32, progress: f32, acc
     let rows: u64 = 40u64
     let row_h = h / rows.to_f32()
     let ink = ui.Color.srgb(0x8fu8, 0x0au8, 0x18u8, 0.94)
-    let deep = ui.Color.srgb(0x62u8, 0x05u8, 0x10u8, 0.96)
     let edge = ui.Color.srgb(0xb8u8, 0x12u8, 0x24u8, 0.98)
     let highlight = ui.Color.with_alpha(accent, 0.95)
     let row: u64 = 0u64
@@ -161,14 +160,6 @@ pub fn paint_blood_wave(mut c: ui.canvas.Ctx, w: f32, h: f32, progress: f32, acc
         if xf > xt + 0.5 {
             c.tri_solid(ui.canvas.Pt.new(xt, y0), ui.canvas.Pt.new(xf, y0), ui.canvas.Pt.new(xf, y1), ink, 0u32)
             c.tri_solid(ui.canvas.Pt.new(xt, y0), ui.canvas.Pt.new(xf, y1), ui.canvas.Pt.new(xt, y1), ink, 0u32)
-            let band = (xt + xf) * 0.5
-            let bx0 = if band > xt { band } else { xt }
-            let bx1 = if band + 18.0 < xf { band + 18.0 } else { xf }
-            if bx1 > bx0 + 0.5 {
-                let shade = ui.Color.scale_alpha(deep, 0.35)
-                c.tri_solid(ui.canvas.Pt.new(bx0, y0), ui.canvas.Pt.new(bx1, y0), ui.canvas.Pt.new(bx1, y1), shade, 0u32)
-                c.tri_solid(ui.canvas.Pt.new(bx0, y0), ui.canvas.Pt.new(bx1, y1), ui.canvas.Pt.new(bx0, y1), shade, 0u32)
-            }
         }
         row += 1u64
     }
@@ -856,8 +847,8 @@ pub fn overlay_view(
             })
         }
 
-        // Accessibility-button blood wave/wipe.
-        if layout.blood_wave_active && layout.blood_wave_start_ns > 0u64 && v.now_ns >= layout.blood_wave_start_ns {
+        // Accessibility-button blood wave/wipe (Bloody UI only).
+        if layout.bloody_ui && layout.blood_wave_active && layout.blood_wave_start_ns > 0u64 && v.now_ns >= layout.blood_wave_start_ns {
             let elapsed = v.now_ns - layout.blood_wave_start_ns
             if elapsed < BLOOD_WAVE_DURATION_NS {
                 let progress = (elapsed.to_f64() / BLOOD_WAVE_DURATION_NS.to_f64()).to_f32()

@@ -19,6 +19,7 @@
 extern int32_t blood_android_register_view(uint64_t java_vm);
 extern int32_t blood_android_catalog_import(const uint8_t *id, size_t id_len);
 extern int32_t blood_android_catalog_remove(const uint8_t *id, size_t id_len);
+extern int32_t blood_android_ocr_run(const uint8_t *payload, size_t len, uint64_t host, uint64_t token);
 
 static JavaVM *g_vm = NULL;
 static pthread_mutex_t g_vm_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -153,6 +154,18 @@ static jboolean jni_catalog_remove(JNIEnv *env, jclass cls, jstring jid) {
     return ok != 0 ? JNI_TRUE : JNI_FALSE;
 }
 
+static jint jni_ocr_run(JNIEnv *env, jclass cls, jbyteArray payload, jlong host, jlong token) {
+    (void)cls;
+    if (payload == NULL) return 0;
+    jsize len = (*env)->GetArrayLength(env, payload);
+    if (len <= 0) return 0;
+    jbyte *bytes = (*env)->GetByteArrayElements(env, payload, NULL);
+    if (bytes == NULL) return 0;
+    jint result = blood_android_ocr_run((const uint8_t *)bytes, (size_t)len, (uint64_t)host, (uint64_t)token);
+    (*env)->ReleaseByteArrayElements(env, payload, bytes, JNI_ABORT);
+    return result;
+}
+
 static void register_host_bridge(void) {
     bool attached = false;
     JNIEnv *env = bridge_env(&attached);
@@ -164,6 +177,7 @@ static void register_host_bridge(void) {
         const JNINativeMethod methods[] = {
             {"nativeCatalogVerifyImport", "(Ljava/lang/String;)Z", (void *)jni_catalog_verify_import},
             {"nativeCatalogRemove", "(Ljava/lang/String;)Z", (void *)jni_catalog_remove},
+            {"nativeOcrRun", "([BJJ)I", (void *)jni_ocr_run},
         };
         if (!clear_exc(env)) {
             (*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0]));
@@ -651,6 +665,62 @@ int32_t bj_android_commit_save(const uint8_t *path, size_t path_len) {
             ok = (*env)->CallStaticBooleanMethod(env, cls, mid, jp);
             (*env)->DeleteLocalRef(env, jp);
             if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_start_ocr(const uint8_t *payload, size_t len, uint64_t host, uint64_t token) {
+    if (payload == NULL || len == 0u || len > (size_t)INT32_MAX) return 0;
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "startOcr", "([BJJ)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+            if (!clear_exc(env) && arr != NULL) {
+                (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)payload);
+                if (!clear_exc(env)) {
+                    ok = (*env)->CallStaticBooleanMethod(env, cls, mid, arr, (jlong)host, (jlong)token);
+                    if (clear_exc(env)) ok = 0;
+                }
+                (*env)->DeleteLocalRef(env, arr);
+            }
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_ocr_done(const uint8_t *payload, size_t len) {
+    if (payload == NULL || len == 0u || len > (size_t)INT32_MAX) return 0;
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "ocrDone", "([B)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+            if (!clear_exc(env) && arr != NULL) {
+                (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)payload);
+                if (!clear_exc(env)) {
+                    ok = (*env)->CallStaticBooleanMethod(env, cls, mid, arr);
+                    if (clear_exc(env)) ok = 0;
+                }
+                (*env)->DeleteLocalRef(env, arr);
+            }
         }
         (*env)->DeleteGlobalRef(env, cls);
     }
