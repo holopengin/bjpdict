@@ -116,6 +116,9 @@ pub struct OverlayLayout {
     pub fit_mode: GlyphFitMode = GlyphFitMode.Mobile
     pub screenshot_alpha: Option<f32> = .None
     pub side_column_width: f32 = SHEET_SIDE_COLUMN_WIDTH
+    /// Accessibility-service overlays render on a translucent Android surface
+    /// over the live app, rather than an opaque backdrop.
+    pub translucent: bool = false
 }
 
 // ---------------------------------------------------------------------------
@@ -346,15 +349,29 @@ pub fn overlay_view(
     let left_safe = if safe[3] > 0.0 { safe[3] } else { 0.0 }
     let right_safe = if safe[1] > 0.0 { safe[1] } else { 0.0 }
 
-    let root_st = v.style(ui.Style {
-        bg: .Some(theme.bg),
-        clip_children: true,
-    })
+    let root_st = if layout.translucent {
+        v.style(ui.Style { clip_children: true })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(theme.bg),
+            clip_children: true,
+        })
+    }
     v.stack("overlay-root", ui.Box {
         w: .Fixed { pt: vp_w },
         h: .Fixed { pt: vp_h },
         style: root_st,
     }, |mut v| {
+        if layout.translucent {
+            let scrim_st = v.style(ui.Style {
+                bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 140.0 / 255.0)),
+            })
+            v.rect("overlay-scrim", ui.Box {
+                w: .Fixed { pt: vp_w },
+                h: .Fixed { pt: vp_h },
+                style: scrim_st,
+            })
+        }
         // Background image / diff image.
         let bg_img: Option<ui.ImageId> = if model.diff {
             match resources.diff_image {

@@ -78,6 +78,13 @@ class OcrAccessibilityService : AccessibilityService() {
                 return true
             }
         }
+        val view = overlay
+        if (view != null && event.keyCode == KeyEvent.KEYCODE_BACK) {
+            // Accessibility overlay windows do not receive Back through the
+            // Activity dispatcher; route it into the overlay's own layer stack.
+            view.dispatchKeyEvent(event)
+            return true
+        }
         return super.onKeyEvent(event)
     }
 
@@ -93,9 +100,9 @@ class OcrAccessibilityService : AccessibilityService() {
         if (overlay != null) return
         HostBridge.init(applicationContext)
         HostBridge.attachService(this)
-        HostBridge.setLaunch(1, "")
+        HostBridge.setLaunch(3, "")
         System.loadLibrary("bjpdict")
-        val view = BloodView(this)
+        val view = BloodView(this, BloodView.Blending.LINEAR, BloodView.SurfaceMode.TRANSLUCENT)
         view.setId(R.id.blood)
         val params = WindowManager.LayoutParams().apply {
             type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -126,11 +133,14 @@ class OcrAccessibilityService : AccessibilityService() {
     fun removeOverlay() {
         val view = overlay ?: return
         overlay = null
-        try {
-            wm.removeViewImmediate(view)
-        } catch (t: Throwable) {
-            Log.w(TAG, "overlay removal failed", t)
+        val remove = Runnable {
+            try {
+                if (view.isAttachedToWindow) wm.removeViewImmediate(view)
+            } catch (t: Throwable) {
+                Log.w(TAG, "overlay removal failed", t)
+            }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) remove.run() else main.post(remove)
     }
 
     fun captureFrameBlocking(): ByteArray? {
