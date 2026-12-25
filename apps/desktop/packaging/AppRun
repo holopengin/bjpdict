@@ -7,7 +7,7 @@ export APPDIR="$HERE"
 BIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/instantjpdict/bin"
 BIN="$BIN_DIR/instantjpdict"
 mkdir -p "$BIN_DIR"
-if [ ! -x "$BIN" ] || [ "$HERE/instantjpdict" -nt "$BIN" ]; then
+if [ ! -x "$BIN" ] || ! cmp -s "$HERE/instantjpdict" "$BIN"; then
 	NEW="$BIN.new.$$"
 	cp "$HERE/instantjpdict" "$NEW"
 	chmod +x "$NEW"
