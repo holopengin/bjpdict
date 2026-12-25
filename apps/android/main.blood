@@ -515,6 +515,7 @@ pub struct OverlayState {
         line_height: 22.0,
     },
     pub editor_active: bool = false,
+    pub pending_ocr: bool = false,
 }
 
 pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
@@ -631,7 +632,16 @@ pub fn android_open(snapshot: [u8]) -> u64 {
     provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, ui.WindowHost } {
         let kind = AndroidBridge.launch_kind()
         if kind == 1 || kind == 3 {
+            let loading_ctl = jp.app.overlay_controller_set_status(
+                jp.app.overlay_controller_new(1u32, 1u32, 411.0, 914.0),
+                "Recognising…".clone(),
+                -1.0,
+                true,
+            )
+            loading_ctl.session.show_back = true
             let overlay = OverlayState {
+                controller: loading_ctl,
+                model: jp.app.overlay_controller_model(loading_ctl),
                 dirty: true,
                 layout: jp.ui.OverlayLayout { translucent: kind == 3, ..jp.ui.OverlayLayout {} },
                 ..OverlayState {}
@@ -1181,12 +1191,10 @@ priv fn apply_pinch(mut state: AndroidHostState, mods: u32, a: i32, b: i32, text
 priv fn apply_screenshot(
     mut state: AndroidHostState,
     payload: [u8],
-) needs { std.sys.Fs, std.sys.Clock, jp.ocr.OcrNative, jp.app.AppPlatform } {
+) needs { std.sys.Fs, jp.app.AppPlatform } {
     let Some(frame) = ab_decode_frame(payload) else { return }
     let dir = jp.app.AppPlatform.data_dir()
     let settings = jp.data.AppSettings.load(dir.clone())
-    let db_path = "${dir}/dictionary.sqlite"
-    let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
     let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
         .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
             .Some(d) => d,
@@ -1194,9 +1202,6 @@ priv fn apply_screenshot(
         },
         .None => jp.core.Deinflector.empty(),
     }
-    let base_dir = jp.app.AppPlatform.asset_dir()
-    let models_opt = jp.ocr.OcrModels.load(base_dir)
-    let started = std.sys.Clock.now()
     state.overlay.controller = jp.app.overlay_controller_new(
         frame.width,
         frame.height,
@@ -1212,69 +1217,94 @@ priv fn apply_screenshot(
     )
     state.overlay.controller = jp.app.overlay_controller_set_status(state.overlay.controller, "Recognising…".clone(), -1.0, true)
     state.overlay.controller.session.install_deinflector(.Some(deinflector))
-    match db_opt {
-        .Some(db) => {
-            jp.data.DictionaryDatabase.close(move db)
-        }
-        .None => (),
-    }
-    match models_opt {
-        .Some(models) => {
-            let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
-            let pairs = jp.ocr.ocr_detect_lines(
-                models.det,
-                img,
-                settings.ocr_tuning.det_thresh,
-                settings.ocr_tuning.det_unclip,
-                settings.furigana_filter_camera,
-            )
-            let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
-            models.close()
-            let results: Vec<jp.core.LineResult> = []
-            let boxes: Vec<jp.core.BoundingBox> = []
-            for dl in lines {
-                boxes.push(dl.bbox)
-                match dl.line.clone() {
-                    .Some(lr) => {
-                        if settings.blank_gaps {
-                            results.push(jp.ocr.apply_blank_gaps(lr.clone()))
-                        } else {
-                            results.push(lr.clone())
+    state.overlay_source = .Some(frame)
+    state.overlay.pending_ocr = true
+    state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+    sync_overlay_editor(mut state.overlay)
+    state.overlay.dirty = true
+}
+
+priv fn run_overlay_ocr(mut state: AndroidHostState) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.ocr.OcrNative,
+    jp.app.AppPlatform,
+} {
+    let dir = jp.app.AppPlatform.data_dir()
+    let settings = jp.data.AppSettings.load(dir.clone())
+    let base_dir = jp.app.AppPlatform.asset_dir()
+    let started = std.sys.Clock.now()
+    let models_opt = jp.ocr.OcrModels.load(base_dir)
+    let source = state.overlay_source.take()
+    match source {
+        .Some(frame) => {
+            match models_opt {
+                .Some(models) => {
+                    let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
+                    let pairs = jp.ocr.ocr_detect_lines(
+                        models.det,
+                        img,
+                        settings.ocr_tuning.det_thresh,
+                        settings.ocr_tuning.det_unclip,
+                        settings.furigana_filter_camera,
+                    )
+                    let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
+                    models.close()
+                    let results: Vec<jp.core.LineResult> = []
+                    let boxes: Vec<jp.core.BoundingBox> = []
+                    for dl in lines {
+                        boxes.push(dl.bbox)
+                        match dl.line.clone() {
+                            .Some(lr) => {
+                                if settings.blank_gaps {
+                                    results.push(jp.ocr.apply_blank_gaps(lr.clone()))
+                                } else {
+                                    results.push(lr.clone())
+                                }
+                            }
+                            .None => (),
                         }
                     }
-                    .None => (),
+                    state.overlay.controller = jp.app.overlay_controller_set_lines(
+                        state.overlay.controller,
+                        results.view_of(),
+                        boxes.view_of(),
+                    )
+                    let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+                    let line_count = results.len()
+                    let total_chars: u64 = 0u64
+                    for l in results { total_chars += std.text.char_count(l.text) }
+                    let st = if line_count == 0u64 {
+                        "No text found".clone()
+                    } else {
+                        "${line_count} ln | ${total_chars} chr | ${elapsed_ms}ms"
+                    }
+                    state.overlay.controller = jp.app.overlay_controller_set_status(state.overlay.controller, st, -1.0, false)
+                }
+                .None => {
+                    state.overlay.controller = jp.app.overlay_controller_set_status(
+                        state.overlay.controller,
+                        "OCR models unavailable".clone(),
+                        -1.0,
+                        false,
+                    )
                 }
             }
-            state.overlay.controller = jp.app.overlay_controller_set_lines(
-                state.overlay.controller,
-                results.view_of(),
-                boxes.view_of(),
-            )
-            let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
-            let line_count = results.len()
-            let total_chars: u64 = 0u64
-            for l in results { total_chars += std.text.char_count(l.text) }
-            let st = if line_count == 0u64 {
-                "No text found".clone()
-            } else {
-                "${line_count} ln | ${total_chars} chr | ${elapsed_ms}ms"
-            }
-            state.overlay.controller = jp.app.overlay_controller_set_status(state.overlay.controller, st, -1.0, false)
+            state.overlay_source = .Some(frame)
         }
         .None => {
             state.overlay.controller = jp.app.overlay_controller_set_status(
                 state.overlay.controller,
-                "OCR models unavailable".clone(),
+                "No screenshot".clone(),
                 -1.0,
                 false,
             )
         }
     }
-    state.overlay_source = .Some(frame)
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
     sync_overlay_editor(mut state.overlay)
     state.overlay.dirty = true
-    }
+}
 
 @export("blood_android_event")
 pub fn android_event(
@@ -1683,6 +1713,10 @@ priv fn handle_overlay_event(
         }
         state.overlay.editor_active = has_editor
         surface.show(handle)
+        if state.overlay.pending_ocr {
+            state.overlay.pending_ocr = false
+            run_overlay_ocr(mut state)
+        }
     }
     let base = overlay_requests(surface, state.overlay.editor_active, state.overlay.dirty)
     let req = if kind == ui.engine.EV_DOWN && !overlay_panel_hit(state, a.to_f32() / 16.0, b.to_f32() / 16.0) {

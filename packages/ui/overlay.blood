@@ -362,16 +362,6 @@ pub fn overlay_view(
         h: .Fixed { pt: vp_h },
         style: root_st,
     }, |mut v| {
-        if layout.translucent {
-            let scrim_st = v.style(ui.Style {
-                bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 140.0 / 255.0)),
-            })
-            v.rect("overlay-scrim", ui.Box {
-                w: .Fixed { pt: vp_w },
-                h: .Fixed { pt: vp_h },
-                style: scrim_st,
-            })
-        }
         // Background image / diff image.
         let bg_img: Option<ui.ImageId> = if model.diff {
             match resources.diff_image {
@@ -383,6 +373,17 @@ pub fn overlay_view(
                 .Some(id) => .Some(id),
                 .None => .None,
             }
+        }
+        let has_bg = match bg_img { .Some(_) => true, .None => false }
+        if layout.translucent && has_bg && !model.diff {
+            let scrim_st = v.style(ui.Style {
+                bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 140.0 / 255.0)),
+            })
+            v.rect("overlay-scrim", ui.Box {
+                w: .Fixed { pt: vp_w },
+                h: .Fixed { pt: vp_h },
+                style: scrim_st,
+            })
         }
         match bg_img {
             .Some(id) => {
@@ -412,7 +413,7 @@ pub fn overlay_view(
                 if model.diff {
                     let white_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
                     v.rect("overlay-diff-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: white_st })
-                } else {
+                } else if !layout.translucent {
                     let empty_st = v.style(ui.Style { bg: .Some(empty_backdrop()) })
                     v.rect("overlay-empty-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: empty_st })
                 }
@@ -442,6 +443,7 @@ pub fn overlay_view(
             guard_active,
             guard_top,
             guard_bottom,
+            translucent: layout.translucent,
         }
         glyph_layer(mut v, glyph_model, theme, glyph_opts)
 

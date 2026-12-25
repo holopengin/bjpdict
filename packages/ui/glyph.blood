@@ -115,6 +115,7 @@ pub struct GlyphLayerOptions {
     pub guard_active: bool = false
     pub guard_top: f32 = 0.0
     pub guard_bottom: f32 = 0.0
+    pub translucent: bool = false
 }
 
 /// Parse a glyph element's key, `glyph-{line}-{char}`.
@@ -333,7 +334,7 @@ pub fn glyph_layer(
                     fill: ui.Color.srgb(255u8, 255u8, 255u8, 1.0),
                 })
             }
-        } else if !has_image {
+        } else if !has_image && !options.translucent {
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(0.0, 0.0, vw, vh),
                 fill: empty_backdrop(),
