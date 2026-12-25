@@ -16,6 +16,7 @@ pub struct AppNode {
     pub disabled: bool = false
     pub built_in: bool = false
     pub index: u64 = 0u64
+    pub image: Option<ui.ImageId> = .None
     pub selected: bool = false
     pub trailing: str = ""
     pub style: str = ""
@@ -68,6 +69,7 @@ pub struct AppUiModel {
     pub toast: Option<str> = .None
     pub dark: bool = false
     pub mobile: bool = false
+    pub bloody_ui: bool = false
     pub fab: Option<AppNode> = .None
     pub nodes: Vec<AppNode> = []
     pub modal: Option<AppNode> = .None
@@ -123,6 +125,8 @@ pub fn app_view(
     let bottom = if safe[2] > 0.0 { safe[2] } else { 0.0 }
     let left_pad = 14.0 + if safe[3] > 0.0 { safe[3] } else { 0.0 }
     let right_pad = 14.0 + if safe[1] > 0.0 { safe[1] } else { 0.0 }
+    let content_w = v.width() - left_pad - right_pad
+    let bloody = model.bloody_ui
     let fab_pad: f32 = match model.fab {
         .Some(_) => 78.0,
         .None => 10.0,
@@ -162,7 +166,7 @@ pub fn app_view(
                 gap: 10.0,
             }, |mut v| {
                 for i in 0..model.nodes.len() {
-                    au_node_view(mut v, model.nodes[i].clone(), theme, accent)
+                    au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, content_w)
                 }
             })
         })
@@ -190,6 +194,7 @@ pub fn app_view(
                         theme,
                         accent,
                         .Fixed { pt: 176.0 },
+                        bloody,
                         AppAction.Click { id: fab.id.clone() },
                     )
                 })
@@ -219,7 +224,7 @@ pub fn app_view(
         }
 
         match model.modal {
-            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe, model.mobile),
+            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe, model.mobile, bloody),
             .None => (),
         }
     })
@@ -230,6 +235,8 @@ priv fn au_node_view(
     n: AppNode,
     theme: Theme,
     accent: ui.Color,
+    bloody: bool,
+    avail_w: f32,
 ) {
     let key = au_node_key(n.clone())
     if n.kind == "section" || n.kind == "card" {
@@ -253,8 +260,9 @@ priv fn au_node_view(
                 }
                 .None => (),
             }
+            let child_w = if avail_w > SPACE_LG * 2.0 { avail_w - SPACE_LG * 2.0 } else { 8.0 }
             for i in 0..n.children.len() {
-                au_node_view(mut v, n.children[i].clone(), theme, accent)
+                au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
             }
         })
         return
@@ -266,7 +274,27 @@ priv fn au_node_view(
         return
     }
     if n.kind == "dictionary" {
-        au_dictionary_row(mut v, n, theme, accent)
+        au_dictionary_row(mut v, n, theme, accent, bloody)
+        return
+    }
+    if n.kind == "blood_logo" {
+        let logo_w = if avail_w > 40.0 && avail_w < 280.0 { avail_w } else { 280.0 }
+        let logo_h: f32 = logo_w * 371.0 / 1307.0
+        v.row("blood-logo-row", ui.Box { w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+            match n.image {
+                .Some(id) => v.image("blood-logo", ui.Size { w: logo_w, h: logo_h }, id),
+                .None => {
+                    let lst = v.style(ui.Style {
+                        font: type_font_pt(32.0, 700),
+                        color: .Some(accent),
+                        text_align: .Some(.Center),
+                        text_trim: ui.TextTrim.Cap,
+                    })
+                    v.text_box("blood-logo-fallback", "Blood", .Fill, .Fixed { pt: logo_h }, lst)
+                }
+            }
+        })
+        v.on_click(AppAction.Click { id: n.id.clone() })
         return
     }
     if n.kind == "button" {
@@ -303,6 +331,22 @@ priv fn au_node_view(
                 let ts = v.style(ui.Style { font: type_font(TYPE_BUTTON), color: .Some(label_color) })
                 v.text("label", display.clone(), ts)
             })
+        } else if bloody && (filled || outlined) && avail_w > 2.0 {
+            let outer = "${key}-blood".clone()
+            let g = v.open_stack(outer, ui.Box {
+                w: .Fixed { pt: avail_w },
+                h: .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+            })
+            blood_drips(mut v, "drip", avail_w, CONTROL_BUTTON_MIN_HEIGHT, accent, blood_seed(key.clone()))
+            v.button_box(
+                key.clone(),
+                display.clone(),
+                .Fill,
+                .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                st,
+                AppAction.Click { id: n.id.clone() },
+            )
+            v.end(move g)
         } else {
             v.button_box(
                 key,
@@ -337,9 +381,9 @@ priv fn au_node_view(
                 }
             })
             if is_switch {
-                switch_control(mut v, "switch", n.checked, theme, accent)
+                switch_control(mut v, "switch", n.checked, theme, accent, bloody)
             } else if is_radio {
-                radio_control(mut v, "radio", n.selected, theme, accent)
+                radio_control(mut v, "radio", n.selected, theme, accent, bloody)
             } else if n.trailing == "chevron" {
                 au_label_text(mut v, "chevron", "›", TypeStyle { size: 22.0, weight: 500 }, theme.text_secondary)
             } else if n.trailing.len() > 0u64 {
@@ -370,32 +414,53 @@ priv fn au_node_view(
             width,
             theme,
             accent,
+            bloody,
             |vval: f32| -> AppAction { AppAction.ClickValue { id: sid.clone(), value: vval } },
         )
         return
     }
     if n.kind == "chip" {
+        let selected = n.selected
+        let chars = std.text.char_count(n.value.clone()).to_f32()
+        let chip_w = if chars > 0.0 { 14.0 + chars * 7.0 } else { 28.0 }
         let st = v.style(ui.Style {
-            bg: .Some(if n.selected { accent } else { theme.control_off }),
+            bg: .Some(if selected { accent } else { theme.control_off }),
             radius: RADIUS_CHIP,
             pad: ui.Insets.all(6.0),
             font: type_font(TYPE_SECTION),
-            color: .Some(if n.selected { theme.knob } else { theme.text }),
+            color: .Some(if selected { theme.knob } else { theme.text }),
         })
-        v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }, |mut v| {
-            let ts = v.style(ui.Style {
-                font: type_font(TYPE_SECTION),
-                color: .Some(if n.selected { theme.knob } else { theme.text }),
+        if selected && bloody {
+            let outer = "${key}-blood".clone()
+            let g = v.open_stack(outer, ui.Box {
+                w: .Fixed { pt: chip_w },
+                h: .Fixed { pt: 27.0 },
             })
-            v.text("label", n.value.clone(), ts)
-        })
+            blood_drips(mut v, "drip", chip_w, 27.0, accent, blood_seed(key.clone()))
+            v.row(key.clone(), ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }, |mut v| {
+                let ts = v.style(ui.Style {
+                    font: type_font(TYPE_SECTION),
+                    color: .Some(theme.knob),
+                })
+                v.text("label", n.value.clone(), ts)
+            })
+            v.end(move g)
+        } else {
+            v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }, |mut v| {
+                let ts = v.style(ui.Style {
+                    font: type_font(TYPE_SECTION),
+                    color: .Some(if selected { theme.knob } else { theme.text }),
+                })
+                v.text("label", n.value.clone(), ts)
+            })
+        }
         return
     }
     if n.kind == "progress" {
         let title: Option<str> = if n.title.len() > 0u64 { .Some(n.title.clone()) } else { .None }
         let w = v.width() - 28.0
         let width = if w > 1.0 { w } else { 1.0 }
-        progress_bar(mut v, key, title, n.progress, width, theme, accent)
+        progress_bar(mut v, key, title, n.progress, width, theme, accent, bloody)
         return
     }
     if n.kind == "spacer" {
@@ -417,8 +482,9 @@ priv fn au_node_view(
             })
             v.text("header", n.title.clone(), hst)
             if n.checked {
+                let child_w = if avail_w > SPACE_XS * 2.0 { avail_w - SPACE_XS * 2.0 } else { 8.0 }
                 for i in 0..n.children.len() {
-                    au_node_view(mut v, n.children[i].clone(), theme, accent)
+                    au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
                 }
             }
         })
@@ -448,6 +514,7 @@ priv fn au_dictionary_row(
     n: AppNode,
     theme: Theme,
     accent: ui.Color,
+    bloody: bool,
 ) {
     let key = au_node_key(n.clone())
     let dict_id = n.value.clone()
@@ -519,7 +586,7 @@ priv fn au_dictionary_row(
             justify: .Center,
             style: enabled_st,
         }, |mut v| {
-            checkbox_control(mut v, "checkbox", n.checked, theme, accent)
+            checkbox_control(mut v, "checkbox", n.checked, theme, accent, bloody)
         })
         if !row_disabled {
             v.on_click(AppAction.Click { id: enabled_id.clone() })
@@ -555,6 +622,7 @@ priv fn au_modal_view(
     accent: ui.Color,
     safe: [f32; 4],
     mobile: bool,
+    bloody: bool,
 ) {
     let top = if safe[0] > 0.0 { safe[0] } else { 0.0 }
     let bottom = if safe[2] > 0.0 { safe[2] } else { 0.0 }
@@ -619,9 +687,10 @@ priv fn au_modal_view(
                     )
                 }
             })
+            let child_w = if modal_w > 32.0 { modal_w - 32.0 } else { 8.0 }
             if n.compact {
                 for i in 0..n.children.len() {
-                    au_node_view(mut v, n.children[i].clone(), theme, accent)
+                    au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
                 }
             } else {
                 v.scroll("modal-scroll", ui.Box {
@@ -631,7 +700,7 @@ priv fn au_modal_view(
                     gap: MANAGER_ROW_GAP,
                 }, |mut v| {
                     for i in 0..n.children.len() {
-                        au_node_view(mut v, n.children[i].clone(), theme, accent)
+                        au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
                     }
                 })
             }
@@ -664,6 +733,8 @@ priv fn au_manual_view(
     let bottom = if safe[2] > kb { safe[2] } else { kb }
     let left_pad = 14.0 + if safe[3] > 0.0 { safe[3] } else { 0.0 }
     let right_pad = 14.0 + if safe[1] > 0.0 { safe[1] } else { 0.0 }
+    let bloody = model.bloody_ui
+    let body_w = v.width() - left_pad - right_pad
     let root_st = v.style(ui.Style {
         bg: .Some(theme.bg),
         pad: ui.Insets {
@@ -716,16 +787,34 @@ priv fn au_manual_view(
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            v.button_box(
-                "manual-submit",
-                "Go",
-                .Fixed { pt: 58.0 },
-                .Fixed { pt: CONTROL_FIELD_HEIGHT },
-                gst,
-                AppAction.Click { id: "manual:submit".clone() },
-            )
+            if bloody {
+                let g = v.open_stack("manual-submit-blood".clone(), ui.Box {
+                    w: .Fixed { pt: 58.0 },
+                    h: .Fixed { pt: CONTROL_FIELD_HEIGHT },
+                })
+                blood_drips(mut v, "drip", 58.0, CONTROL_FIELD_HEIGHT, accent, blood_seed("manual-submit".clone()))
+                v.button_box(
+                    "manual-submit",
+                    "Go",
+                    .Fixed { pt: 58.0 },
+                    .Fixed { pt: CONTROL_FIELD_HEIGHT },
+                    gst,
+                    AppAction.Click { id: "manual:submit".clone() },
+                )
+                v.end(move g)
+            } else {
+                v.button_box(
+                    "manual-submit",
+                    "Go",
+                    .Fixed { pt: 58.0 },
+                    .Fixed { pt: CONTROL_FIELD_HEIGHT },
+                    gst,
+                    AppAction.Click { id: "manual:submit".clone() },
+                )
+            }
         })
 
+        let mode_w = if body_w > SPACE_SM { (body_w - SPACE_SM) * 0.5 } else { 1.0 }
         v.row("manual-modes", ui.Box { w: .Fill, h: .Hug, gap: SPACE_SM }, |mut v| {
             let jp_selected = !manual.en_to_jp
             let jp_st = v.style(ui.Style {
@@ -736,14 +825,31 @@ priv fn au_manual_view(
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            v.button_box(
-                "manual-mode-jp",
-                "JP → EN",
-                .Fill,
-                .Fixed { pt: 40.0 },
-                jp_st,
-                AppAction.Click { id: "manual:mode:jp".clone() },
-            )
+            if bloody && jp_selected {
+                let g = v.open_stack("manual-mode-jp-blood".clone(), ui.Box {
+                    w: .Fixed { pt: mode_w },
+                    h: .Fixed { pt: 40.0 },
+                })
+                blood_drips(mut v, "drip", mode_w, 40.0, accent, blood_seed("manual-mode-jp".clone()))
+                v.button_box(
+                    "manual-mode-jp",
+                    "JP → EN",
+                    .Fill,
+                    .Fixed { pt: 40.0 },
+                    jp_st,
+                    AppAction.Click { id: "manual:mode:jp".clone() },
+                )
+                v.end(move g)
+            } else {
+                v.button_box(
+                    "manual-mode-jp",
+                    "JP → EN",
+                    .Fill,
+                    .Fixed { pt: 40.0 },
+                    jp_st,
+                    AppAction.Click { id: "manual:mode:jp".clone() },
+                )
+            }
             let en_st = v.style(ui.Style {
                 bg: .Some(if manual.en_to_jp { accent } else { theme.control_off }),
                 radius: RADIUS_FIELD,
@@ -752,14 +858,31 @@ priv fn au_manual_view(
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            v.button_box(
-                "manual-mode-en",
-                "EN → JP",
-                .Fill,
-                .Fixed { pt: 40.0 },
-                en_st,
-                AppAction.Click { id: "manual:mode:en".clone() },
-            )
+            if bloody && manual.en_to_jp {
+                let g = v.open_stack("manual-mode-en-blood".clone(), ui.Box {
+                    w: .Fixed { pt: mode_w },
+                    h: .Fixed { pt: 40.0 },
+                })
+                blood_drips(mut v, "drip", mode_w, 40.0, accent, blood_seed("manual-mode-en".clone()))
+                v.button_box(
+                    "manual-mode-en",
+                    "EN → JP",
+                    .Fill,
+                    .Fixed { pt: 40.0 },
+                    en_st,
+                    AppAction.Click { id: "manual:mode:en".clone() },
+                )
+                v.end(move g)
+            } else {
+                v.button_box(
+                    "manual-mode-en",
+                    "EN → JP",
+                    .Fill,
+                    .Fixed { pt: 40.0 },
+                    en_st,
+                    AppAction.Click { id: "manual:mode:en".clone() },
+                )
+            }
         })
 
         if model.status.len() > 0u64 {
@@ -775,7 +898,7 @@ priv fn au_manual_view(
         if manual.loading {
             let w = v.width() - 28.0
             let width = if w > 1.0 { w } else { 1.0 }
-            progress_bar(mut v, "manual-loading", .None, 0.5, width, theme, accent)
+            progress_bar(mut v, "manual-loading", .None, 0.5, width, theme, accent, bloody)
         }
         v.scroll("manual-results", ui.Box {
             w: .Fill,
@@ -784,7 +907,7 @@ priv fn au_manual_view(
             gap: 10.0,
         }, |mut v| {
             for i in 0..model.nodes.len() {
-                au_node_view(mut v, model.nodes[i].clone(), theme, accent)
+                au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, body_w)
             }
         })
         match model.toast {
@@ -876,6 +999,49 @@ test "app view renders all node kinds and emits clicks" {
     w.input_with(mut state, .Activate { id: btn }, au_test_draw, au_test_on)
     w.input_with(mut state, .Activate { id: fab }, au_test_draw, au_test_on)
     assert state.clicks == 2u64 && state.last_id == "fab-add"
+}
+
+priv fn au_bloody_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
+    let filled = AppNode {
+        style: "filled".clone(),
+        ..app_node("btn-filled", "button").with_title("Filled").with_value("Go")
+    }
+    let sw = AppNode {
+        checked: true,
+        ..app_node("sw", "switch").with_title("Pitch")
+    }
+    let radio = AppNode {
+        selected: true,
+        ..app_node("radio", "radio").with_title("Radio")
+    }
+    let prog = app_node("prog", "progress").with_title("Loading")
+    let sec = AppNode {
+        children: [filled, sw, radio, prog],
+        ..app_node("sec", "section").with_title("Section")
+    }
+    let model = AppUiModel { bloody_ui: true, nodes: [sec], ..AppUiModel {} }
+    app_view(mut v, model, AppUiEnv {})
+}
+
+test "bloody ui attaches animated drip canvases to accent controls" {
+    let app = AuTestState {}
+    let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_bloody_draw)
+    let sec = ui.key("app-root").child("app-content").child("app-scroll").child("sec")
+    let btn = sec.child("btn-filled-blood")
+    assert w.slab.v.decl.find(btn) is Option.Some(_)
+    assert w.slab.v.decl.find(btn.child("drip")) is Option.Some(_)
+    assert w.slab.v.decl.find(btn.child("btn-filled")) is Option.Some(_)
+    let sw = sec.child("sw").child("switch-blood")
+    assert w.slab.v.decl.find(sw) is Option.Some(_)
+    assert w.slab.v.decl.find(sw.child("drip")) is Option.Some(_)
+    let radio = sec.child("radio").child("radio-blood")
+    assert w.slab.v.decl.find(radio) is Option.Some(_)
+    assert w.slab.v.decl.find(radio.child("drip")) is Option.Some(_)
+    let prog = sec.child("prog").child("prog-track-blood")
+    assert w.slab.v.decl.find(prog) is Option.Some(_)
+    assert w.slab.v.decl.find(prog.child("drip")) is Option.Some(_)
 }
 
 priv fn au_modal_draw(_s: AuTestState, mut v: ui.View<AppAction>) {

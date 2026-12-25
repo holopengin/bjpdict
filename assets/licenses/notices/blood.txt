@@ -7,6 +7,8 @@ Bundled as   : the Blood compiler toolchain and Blood packages fetched at tag v0
 Upstream     : https://github.com/anomalyco/blood
 Licence      : MIT License — Copyright (c) 2026 Anomaly
 Licence text : licenses/texts/mit.txt; full upstream notice in LICENSE.
+Logo         : licenses/blood.svg — Blood wordmark from docs/assets/blood.svg at the
+               pinned tag (rendered as licenses/blood.png for the attribution screen).
 
 Third-party works incorporated by or derived from Blood are listed in
 licenses/notices/blood-third-party.md (Unicode License V3, Apache-2.0 and

@@ -105,6 +105,10 @@ pub struct AppSettings {
     pub ocr_tuning: OcrTuning = OcrTuning.default()
     /// Gamepad and key-repeat preferences.
     pub gamepad: GamepadSettings = GamepadSettings.default()
+    /// Whether the hidden Bloody UI easter egg has been unlocked.
+    pub bloody_ui_unlocked: bool = false
+    /// Accent-coloured UI elements drip blood.
+    pub bloody_ui: bool = false
 }
 
 pub fn AppSettings.default() -> AppSettings {
@@ -122,6 +126,8 @@ pub fn AppSettings.default() -> AppSettings {
         manual_lookup_mode: "jp_to_en",
         ocr_tuning: OcrTuning.default(),
         gamepad: GamepadSettings.default(),
+        bloody_ui_unlocked: false,
+        bloody_ui: false,
     }
 }
 
@@ -142,6 +148,8 @@ priv struct SettingsWire {
     manual_lookup_mode: str = "jp_to_en"
     ocr_tuning: OcrTuning = OcrTuning.default()
     gamepad: GamepadSettings = GamepadSettings.default()
+    bloody_ui_unlocked: bool = false
+    bloody_ui: bool = false
 }
 
 priv fn settings_path(data_dir: str) -> str {
@@ -165,6 +173,8 @@ priv fn settings_to_wire(s: AppSettings) -> SettingsWire {
         manual_lookup_mode: s.manual_lookup_mode.clone(),
         ocr_tuning: s.ocr_tuning,
         gamepad: s.gamepad,
+        bloody_ui_unlocked: s.bloody_ui_unlocked,
+        bloody_ui: s.bloody_ui,
     }
 }
 
@@ -183,6 +193,8 @@ priv fn settings_from_wire(move w: SettingsWire) -> AppSettings {
         manual_lookup_mode: w.manual_lookup_mode,
         ocr_tuning: w.ocr_tuning,
         gamepad: w.gamepad,
+        bloody_ui_unlocked: w.bloody_ui_unlocked,
+        bloody_ui: w.bloody_ui,
     }
 }
 
@@ -244,6 +256,8 @@ test "missing file reads defaults with shipped mobile values" {
         assert settings.ocr_tuning.crosshair_gap == 0.02
 
         assert settings.gamepad == GamepadSettings.default()
+        assert !settings.bloody_ui_unlocked
+        assert !settings.bloody_ui
         assert !settings.gamepad.layout_swap
         assert !settings.gamepad.global_shortcut_enabled
         assert settings.gamepad.delay_ms == 500
@@ -328,6 +342,8 @@ test "face selection and every extended setting round-trip" {
                 delay_ms: 250,
                 rate_hz: 30,
             },
+            bloody_ui_unlocked: true,
+            bloody_ui: true,
         }
         settings.save("/data")?
         assert AppSettings.load("/data") == settings

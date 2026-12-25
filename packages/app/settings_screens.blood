@@ -224,6 +224,15 @@ pub fn tuning_row(key: str) -> Option<TuningRow> {
 
 pub fn debug_modal_node(s: AppState) -> jp.ui.AppNode {
     let children: Vec<jp.ui.AppNode> = []
+    if s.settings.bloody_ui_unlocked {
+        children.push(switch_node_sub(
+            "debug:feat:bloody_ui",
+            "Bloody UI",
+            "Make accent-coloured UI elements drip blood",
+            s.settings.bloody_ui,
+            false,
+        ))
+    }
     children.push(text_node_style("debug-overlay-label", "Overlay behaviour", "label"))
     children.push(switch_node_sub(
         "debug:feat:double_tap",
@@ -381,6 +390,8 @@ pub fn app_debug_click(
         else if sub == "furigana_camera" { settings.furigana_filter_camera = !settings.furigana_filter_camera }
         else if sub == "cap" {
             settings.ocr_tuning.box_placement_cap = !settings.ocr_tuning.box_placement_cap
+        } else if sub == "bloody_ui" {
+            settings.bloody_ui = !settings.bloody_ui
         }
         return (AppState { settings, ..cur }, effects)
     }
@@ -522,6 +533,14 @@ pub fn licenses_modal_node(s: AppState) -> jp.ui.AppNode {
                 if index < entries.len() {
                     let entry = entries[index].clone()
                     children.push(button_node("license:back", "← Back", "outlined"))
+                    if entry.name.starts_with("Blood") {
+                        children.push(jp.ui.AppNode {
+                            id: "license:blood-logo".clone(),
+                            kind: "blood_logo".clone(),
+                            image: s.license_logo,
+                            ..jp.ui.AppNode {}
+                        })
+                    }
                     children.push(text_node_style("license-summary", entry.summary(), "caption"))
                     children.push(text_node_style(
                         "license-selected-text",
@@ -560,6 +579,21 @@ pub fn licenses_modal_node(s: AppState) -> jp.ui.AppNode {
 pub fn app_licenses_click(s: AppState, id: str) -> AppState needs { AppPlatform } {
     if id == "license:close" || id == "modal:close" {
         return AppState { screen: .Home, ..s.clone() }
+    }
+    if id == "license:blood-logo" {
+        let clicks = s.blood_logo_clicks + 1u64
+        let newly = clicks >= 10u64 && !s.settings.bloody_ui_unlocked
+        let settings = if newly {
+            jp.data.AppSettings { bloody_ui_unlocked: true, ..s.settings.clone() }
+        } else {
+            s.settings.clone()
+        }
+        return AppState {
+            settings,
+            blood_logo_clicks: if clicks > 10u64 { 10u64 } else { clicks },
+            toast: if newly { .Some("Bloody UI unlocked".clone()) } else { s.toast.clone() },
+            ..s.clone()
+        }
     }
     if id == "license:back" {
         return AppState {
@@ -614,6 +648,39 @@ test "app toast expires after its three-second deadline" {
     assert app_toast_sync(armed.clone(), armed.toast_expires_ns - 1u64).toast == .Some("hello".clone())
     let gone = app_toast_sync(armed, armed.toast_expires_ns)
     assert gone.toast is .None && gone.toast_expires_ns == 0u64
+}
+
+test "blood logo ten clicks unlock the hidden Bloody UI debug option" {
+    provide { std.sys.MemFs, Host.Memory } {
+        MemoryHostCtrl.reset()
+        MemoryHostCtrl.set_asset(
+            "licenses/INDEX.txt",
+            "Blood compiler and packages\tMIT\t0.0.23\tlicenses/texts/mit.txt\tlicenses/notices/blood.txt\turl\n",
+        )
+        MemoryHostCtrl.set_asset("licenses/texts/mit.txt", "MIT")
+        MemoryHostCtrl.set_asset("licenses/notices/blood.txt", "Blood notice")
+        let s = app_licenses_open(AppState.new(jp.data.AppSettings.default(), true))
+        let s = app_licenses_click(s, "license:select:0".clone())
+        let modal = licenses_modal_node(s.clone())
+        let logo = find_node(modal.children.view_of(), "license:blood-logo")
+        assert match logo.clone() {
+            .Some(n) => n.kind == "blood_logo",
+            .None => false,
+        }
+        assert find_node(debug_modal_node(s.clone()).children.view_of(), "debug:feat:bloody_ui") is .None
+        let i: u64 = 0u64
+        while i < 9u64 {
+            s = app_licenses_click(s, "license:blood-logo".clone())
+            i += 1u64
+        }
+        assert s.blood_logo_clicks == 9u64 && !s.settings.bloody_ui_unlocked
+        assert find_node(debug_modal_node(s.clone()).children.view_of(), "debug:feat:bloody_ui") is .None
+        let s = app_licenses_click(s, "license:blood-logo".clone())
+        assert s.settings.bloody_ui_unlocked
+        assert find_node(debug_modal_node(s.clone()).children.view_of(), "debug:feat:bloody_ui") is .Some(_)
+        let (s, _) = app_debug_click(s, "debug:feat:bloody_ui".clone(), false, 0.0)
+        assert s.settings.bloody_ui
+    }
 }
 
 test "gamepad and debug actions clamp and reset settings" {

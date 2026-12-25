@@ -88,6 +88,10 @@ pub struct AppState {
     pub toast: Option<str> = .None
     /// Host-monotonic deadline for clearing `toast`; 0 means unset.
     pub toast_expires_ns: u64 = 0u64
+    /// Uploaded Blood logo for the attribution screen (host-owned texture).
+    pub license_logo: Option<ui.ImageId> = .None
+    /// Consecutive clicks on the Blood logo in attribution.
+    pub blood_logo_clicks: u64 = 0u64
     pub denial_shown: bool = false
     pub catalog: CatalogUiState = CatalogUiState {}
     pub manager: ManagerUiState = ManagerUiState {}
@@ -289,6 +293,7 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
         toast: s.toast.clone(),
         dark: s.dark,
         mobile: s.mobile,
+        bloody_ui: s.settings.bloody_ui,
         fab: if s.mobile { .Some(app_fab()) } else { .None },
         nodes: home_nodes(s),
         modal,

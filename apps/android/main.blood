@@ -93,6 +93,24 @@ priv fn ab_read_asset(path: str) -> Option<str> needs { AndroidBridge } {
     .Some(ab_str_from(buf, got))
 }
 
+priv fn ab_read_asset_bytes(path: str) -> Option<Vec<u8>> needs { AndroidBridge } {
+    let p = ab_bytes(path.clone())
+    let empty: [u8; 0] = []
+    let n = AndroidBridge.read_asset(p.view_of(), mut empty)
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = AndroidBridge.read_asset(p.view_of(), mut dst)
+    if got == 0u64 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < got {
+        out.push(buf[i])
+        i += 1u64
+    }
+    .Some(out)
+}
+
 priv fn ab_pick_string(fn_id: u8, a: str, b: str) -> Option<str> needs { AndroidBridge } {
     let ab = ab_bytes(a.clone())
     let bb = ab_bytes(b.clone())
@@ -298,6 +316,7 @@ pub struct HomeModel {
 pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
     let theme = jp.ui.app_theme(s.app.dark)
     let accent = jp.ui.app_accent(0u64, s.app.dark)
+    let bloody = s.app.settings.bloody_ui
     let root_st = v.style(ui.Style {
         bg: .Some(theme.bg),
         pad: ui.Insets {
@@ -339,7 +358,17 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
+            if bloody {
+                let g = v.open_stack("manual-submit-blood".clone(), ui.Box {
+                    w: .Fixed { pt: 72.0 },
+                    h: .Fixed { pt: 44.0 },
+                })
+                jp.ui.blood_drips(mut v, "drip", 72.0, 44.0, accent, jp.ui.blood_seed("manual-submit".clone()))
+                v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
+                v.end(move g)
+            } else {
+                v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
+            }
             let jp_st = v.style(ui.Style {
                 bg: .Some(if !s.app.manual.en_to_jp { accent } else { theme.control_off }),
                 radius: jp.ui.RADIUS_FIELD,
@@ -348,7 +377,18 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            v.button_box("manual-mode-jp", "JP → EN", .Fill, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
+            let mode_w = if v.width() > 360.0 { (v.width() - 32.0 - 16.0 - 72.0) * 0.5 } else { 110.0 }
+            if bloody && !s.app.manual.en_to_jp {
+                let g = v.open_stack("manual-mode-jp-blood".clone(), ui.Box {
+                    w: .Fixed { pt: mode_w },
+                    h: .Fixed { pt: 44.0 },
+                })
+                jp.ui.blood_drips(mut v, "drip", mode_w, 44.0, accent, jp.ui.blood_seed("manual-mode-jp".clone()))
+                v.button_box("manual-mode-jp", "JP → EN", .Fill, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
+                v.end(move g)
+            } else {
+                v.button_box("manual-mode-jp", "JP → EN", .Fill, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
+            }
             let en_st = v.style(ui.Style {
                 bg: .Some(if s.app.manual.en_to_jp { accent } else { theme.control_off }),
                 radius: jp.ui.RADIUS_FIELD,
@@ -357,7 +397,17 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            v.button_box("manual-mode-en", "EN → JP", .Fill, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
+            if bloody && s.app.manual.en_to_jp {
+                let g = v.open_stack("manual-mode-en-blood".clone(), ui.Box {
+                    w: .Fixed { pt: mode_w },
+                    h: .Fixed { pt: 44.0 },
+                })
+                jp.ui.blood_drips(mut v, "drip", mode_w, 44.0, accent, jp.ui.blood_seed("manual-mode-en".clone()))
+                v.button_box("manual-mode-en", "EN → JP", .Fill, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
+                v.end(move g)
+            } else {
+                v.button_box("manual-mode-en", "EN → JP", .Fill, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
+            }
         })
         if s.app.manual.status.len() > 0u64 {
             let sst = v.style(ui.Style {
@@ -938,6 +988,24 @@ priv fn android_start_catalog_remove(mut state: AndroidHostState, id: str) -> bo
     true
 }
 
+priv fn ensure_license_logo(mut state: AndroidHostState, handle: u64) needs { AndroidBridge, ui.WindowHost } {
+    if state.home.app.screen != .Licenses || state.home.app.license_logo is .Some(_) { return }
+    let Some(bytes) = ab_read_asset_bytes("licenses/blood.png".clone()) else { return }
+    match jp.ocr.ocr_decode_image(bytes.view_of()) {
+        .Some(img) => {
+            let wsh = ui.Window.adopt(handle, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+            if wsh.is_open() {
+                let id = wsh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                if !id.is_none() {
+                    state.home.app.license_logo = .Some(id)
+                    state.home.dirty = true
+                }
+            }
+        }
+        .None => (),
+    }
+}
+
 priv fn process_home_pending(
     mut state: AndroidHostState,
     handle: u64,
@@ -1209,6 +1277,7 @@ priv fn apply_screenshot(
     let Some(frame) = ab_decode_frame(payload) else { return }
     let dir = jp.app.AppPlatform.data_dir()
     let settings = jp.data.AppSettings.load(dir.clone())
+    state.overlay.layout.bloody_ui = settings.bloody_ui
     let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
         .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
             .Some(d) => d,
@@ -1379,6 +1448,7 @@ priv fn handle_home_event(
         state.home.pending.push(jp.ui.AppAction.Click { id: "modal:close".clone() })
     }
     sync_home_toast(mut state, now_ns)
+    ensure_license_logo(mut state, handle)
     if kind == ui.android.EV_EDGES {
         apply_edges(mut state, text, a)
         let req = match state.surface_app.take() {
@@ -1393,6 +1463,7 @@ priv fn handle_home_event(
     }
     process_home_pending(mut state, handle)
     sync_home_toast(mut state, now_ns)
+    ensure_license_logo(mut state, handle)
     state.home = sync_manual_editor(state.home.clone())
     let surface = match state.surface_app.take() {
         .Some(s) => s,
@@ -1436,6 +1507,7 @@ priv fn handle_home_event(
             }
         }
         sync_home_toast(mut state, now_ns)
+        ensure_license_logo(mut state, handle)
         let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_))
         state.surface_app = .Some(surface)
         return req
@@ -1443,6 +1515,7 @@ priv fn handle_home_event(
     ui.android.route_with(mut surface.inner.window, mut state.home, ev, home_draw, home_on)
     process_home_pending(mut state, handle)
     sync_home_toast(mut state, now_ns)
+    ensure_license_logo(mut state, handle)
     state.home = sync_manual_editor(state.home.clone())
     let wants_paint = surface.inner.window.wants_frame()
     if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint) {

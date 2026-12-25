@@ -119,6 +119,8 @@ pub struct OverlayLayout {
     /// Accessibility-service overlays render on a translucent Android surface
     /// over the live app, rather than an opaque backdrop.
     pub translucent: bool = false
+    /// Bloody UI easter egg: accent controls drip blood.
+    pub bloody_ui: bool = false
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +525,7 @@ pub fn overlay_view(
                                 pad: ui.Insets.all(6.0),
                             })
                             v.col("status-progress", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug, style: pst }, |mut v| {
-                                progress_bar(mut v, "bar", .None, p, 128.0, theme, app_accent(0u64, true))
+                                progress_bar(mut v, "bar", .None, p, 128.0, theme, app_accent(0u64, true), layout.bloody_ui)
                             })
                         }
                         .None => {
@@ -534,7 +536,7 @@ pub fn overlay_view(
                                     pad: ui.Insets.all(6.0),
                                 })
                                 v.col("status-progress", ui.Box { w: .Fixed { pt: 140.0 }, h: .Hug, style: pst }, |mut v| {
-                                    progress_bar(mut v, "bar", .None, 0.35, 128.0, theme, app_accent(0u64, true))
+                                    progress_bar(mut v, "bar", .None, 0.35, 128.0, theme, app_accent(0u64, true), layout.bloody_ui)
                                 })
                             }
                         }

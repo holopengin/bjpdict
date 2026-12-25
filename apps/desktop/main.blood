@@ -471,6 +471,22 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
             if had_toast && mut_state.app.toast is .None {
                 r.invalidate(ui.app.MAIN)
             }
+            if mut_state.app.screen == .Licenses && mut_state.app.license_logo is .None {
+                let path = "${jp.app.AppPlatform.asset_dir()}/licenses/blood.png"
+                match jp.app.ImageDecode.decode_file(path) {
+                    .Some(frame) => {
+                        let uploaded: Option<ui.ImageId> = .None
+                        let _ = r.with_window(ui.app.MAIN, |mut sh| {
+                            uploaded = .Some(sh.upload_image(frame.rgba.view_of(), frame.width.to_u64(), frame.height.to_u64()))
+                        })
+                        if uploaded is .Some(_) {
+                            mut_state.app.license_logo = uploaded
+                            r.invalidate(ui.app.MAIN)
+                        }
+                    }
+                    .None => (),
+                }
+            }
             let busy = mut_state.app.catalog.busy.len() > 0u64
             let toast_active = mut_state.app.toast is .Some(_)
             r.set_idle_wait_ms(if busy || toast_active { 30u64 } else { 60_000u64 })
@@ -742,6 +758,7 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
             zoom_mode: jp.ui.ZoomMode.Relayout,
             sheet_style: jp.ui.SheetStyle.SideColumn { right: false },
             ui_scale: 1.0,
+            bloody_ui: settings.bloody_ui,
             ..jp.ui.OverlayLayout {}
         },
         frame: .Some(frame.clone()),
