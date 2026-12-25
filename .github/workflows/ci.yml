@@ -32,15 +32,6 @@ jobs:
       - name: Build host OCR native bridge
         run: tools/build_ocr_native.sh host
 
-      - name: OCR environment diagnostics
-        run: |
-          lscpu | grep -E 'Vendor ID|Model name|Flags' | head -3
-          sha256sum native/ncnn/lib/x86_64-linux/libncnn.a packages/ocr/native/lib/host/libncnn.a
-          for i in 1 2; do
-            echo "recognition run $i"
-            blood test 'jp.ocr.ocr conformance: recognition' --engine native || true
-          done
-
       - name: Check and test Blood workspace
         run: |
           blood check

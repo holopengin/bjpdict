@@ -237,9 +237,11 @@ lookup paths are ported).
   current Rust `recognition_cases`) were refreshed and their
   `tests/conformance/SHA256SUMS` entries updated.
 - Host ncnn applies `patches/ncnn/0001-deterministic-intel-rcp.patch` so
-  `RCPPS` uses a pinned software table matching Intel's approximation and
-  `RSQRTPS` uses exact IEEE sqrt/div instead of CPU-specific hardware low
-  bits; Linux CI recognition is byte-identical on Intel and AMD runners.
+  every fast-math division lowering uses a pinned software table matching
+  Intel's `RCPPS` approximation (and scalar sqrt/rsqrt is exact or table-based)
+  instead of CPU-specific hardware low bits; the resulting archive has zero
+  hardware `RCPPS`/`RSQRTPS` instructions and Linux CI recognition is
+  byte-identical on Intel and AMD runners.
 - `packages/ocr/conformance_ocr_tests.blood` runs 27 OCR conformance cases
   (18 pure/stand-in + 9 hosted recognition); **48 / 48** conformance cases now
   pass in Blood. `blood test` workspace: 323 tests passing; Android arm64

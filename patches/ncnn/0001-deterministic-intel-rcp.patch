@@ -1,5 +1,5 @@
 diff --git a/src/cpu.cpp b/src/cpu.cpp
-index e693947..2469983 100644
+index e693947c..24699835 100644
 --- a/src/cpu.cpp
 +++ b/src/cpu.cpp
 @@ -4,6 +4,7 @@
@@ -208,8 +208,710 @@ index e693947..2469983 100644
  namespace ncnn {
  
  #if defined _WIN32
+diff --git a/src/layer/binaryop.cpp b/src/layer/binaryop.cpp
+index e1dac804..3bad26a0 100644
+--- a/src/layer/binaryop.cpp
++++ b/src/layer/binaryop.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "binaryop.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -163,7 +164,7 @@ struct binary_op_div
+ {
+     float operator()(const float& x, const float& y) const
+     {
+-        return x / y;
++        return det_div_scalar(x, y);
+     }
+ };
+ 
+@@ -203,7 +204,7 @@ struct binary_op_rdiv
+ {
+     float operator()(const float& x, const float& y) const
+     {
+-        return y / x;
++        return det_div_scalar(y, x);
+     }
+ };
+ 
+diff --git a/src/layer/fused_activation.h b/src/layer/fused_activation.h
+index 505c144f..fdfe66a5 100644
+--- a/src/layer/fused_activation.h
++++ b/src/layer/fused_activation.h
+@@ -6,6 +6,7 @@
+ 
+ #include "mat.h"
+ #include "layer_type.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ static NCNN_FORCEINLINE float activation_ss(float v, int activation_type, const ncnn::Mat& activation_params)
+ {
+@@ -36,7 +37,7 @@ static NCNN_FORCEINLINE float activation_ss(float v, int activation_type, const
+     {
+         v = std::min(v, 88.3762626647949f);
+         v = std::max(v, -88.3762626647949f);
+-        v = 1.f / (1.f + expf(-v));
++        v = det_div_scalar(1.f, 1.f + expf(-v));
+         break;
+     }
+     case 5:
+diff --git a/src/layer/glu.cpp b/src/layer/glu.cpp
+index d488532a..80969a21 100644
+--- a/src/layer/glu.cpp
++++ b/src/layer/glu.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "glu.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -77,7 +78,7 @@ int GLU::forward(const Mat& bottom_blob, Mat& top_blob,
+         #pragma omp parallel for num_threads(opt.num_threads)
+         for (int i = 0; i < size; ++i)
+         {
+-            float sigmoid = 1.f / (1.f + expf(-in_ptr[i + offset]));
++            float sigmoid = det_div_scalar(1.f, 1.f + expf(-in_ptr[i + offset]));
+             out_ptr[i] = in_ptr[i] * sigmoid;
+         }
+ #endif
+@@ -133,7 +134,7 @@ int GLU::forward(const Mat& bottom_blob, Mat& top_blob,
+ 
+             for (int i = 0; i < size; ++i)
+             {
+-                float sigmoid = 1.f / (1.f + expf(-in_ptr[i + offset]));
++                float sigmoid = det_div_scalar(1.f, 1.f + expf(-in_ptr[i + offset]));
+                 out_ptr[i] = in_ptr[i] * sigmoid;
+             }
+         }
+@@ -163,7 +164,7 @@ int GLU::forward(const Mat& bottom_blob, Mat& top_blob,
+ 
+             for (int i = 0; i < size; ++i)
+             {
+-                float sigmoid = 1.f / (1.f + expf(-in_ptr[i + offset]));
++                float sigmoid = det_div_scalar(1.f, 1.f + expf(-in_ptr[i + offset]));
+                 out_ptr[i] = in_ptr[i] * sigmoid;
+             }
+         }
+@@ -226,7 +227,7 @@ int GLU::forward(const Mat& bottom_blob, Mat& top_blob,
+ 
+             for (int i = 0; i < size; ++i)
+             {
+-                float sigmoid = 1.f / (1.f + expf(-in_ptr[i + offset]));
++                float sigmoid = det_div_scalar(1.f, 1.f + expf(-in_ptr[i + offset]));
+                 out_ptr[i] = in_ptr[i] * sigmoid;
+             }
+         }
+@@ -258,7 +259,7 @@ int GLU::forward(const Mat& bottom_blob, Mat& top_blob,
+ 
+             for (int i = 0; i < size; ++i)
+             {
+-                float sigmoid = 1.f / (1.f + expf(-in_ptr[i + offset]));
++                float sigmoid = det_div_scalar(1.f, 1.f + expf(-in_ptr[i + offset]));
+                 out_ptr[i] = in_ptr[i] * sigmoid;
+             }
+         }
+@@ -292,7 +293,7 @@ int GLU::forward(const Mat& bottom_blob, Mat& top_blob,
+ 
+                 for (int i = 0; i < size; ++i)
+                 {
+-                    float sigmoid = 1.f / (1.f + expf(-in_ptr[i + offset]));
++                    float sigmoid = det_div_scalar(1.f, 1.f + expf(-in_ptr[i + offset]));
+                     out_ptr[i] = in_ptr[i] * sigmoid;
+                 }
+             }
+diff --git a/src/layer/groupnorm.cpp b/src/layer/groupnorm.cpp
+index 0f572575..b50f999d 100644
+--- a/src/layer/groupnorm.cpp
++++ b/src/layer/groupnorm.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "groupnorm.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -72,7 +73,7 @@ static void groupnorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+ 
+     float var = sqsum / (channels * size);
+ 
+-    float a = 1.f / sqrtf(var + eps);
++    float a = det_rsqrt_scalar(var + eps);
+     float b = -mean * a;
+ 
+     if (gamma_ptr && beta_ptr)
+diff --git a/src/layer/instancenorm.cpp b/src/layer/instancenorm.cpp
+index 563cba76..fccf48fa 100644
+--- a/src/layer/instancenorm.cpp
++++ b/src/layer/instancenorm.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "instancenorm.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -77,12 +78,12 @@ int InstanceNorm::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+             float gamma = gamma_data[q];
+             float beta = beta_data[q];
+ 
+-            a = gamma / (sqrtf(var + eps));
++            a = det_div_scalar(gamma, det_sqrt_scalar(var + eps));
+             b = -mean * a + beta;
+         }
+         else
+         {
+-            a = 1.f / (sqrtf(var + eps));
++            a = det_rsqrt_scalar(var + eps);
+             b = -mean * a;
+         }
+ 
+diff --git a/src/layer/layernorm.cpp b/src/layer/layernorm.cpp
+index 39faba58..aa244705 100644
+--- a/src/layer/layernorm.cpp
++++ b/src/layer/layernorm.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "layernorm.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -55,7 +56,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+ 
+     float var = sqsum / size;
+ 
+-    float a = 1.f / sqrtf(var + eps);
++    float a = det_rsqrt_scalar(var + eps);
+     float b = -mean * a;
+ 
+     if (gamma_ptr && beta_ptr)
+diff --git a/src/layer/multiheadattention.cpp b/src/layer/multiheadattention.cpp
+index f44974b4..0c72cb0d 100644
+--- a/src/layer/multiheadattention.cpp
++++ b/src/layer/multiheadattention.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <float.h>
+ #include <limits.h>
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -67,7 +68,7 @@ int MultiHeadAttention::load_param(const ParamDict& pd)
+         return -1;
+ #endif // NCNN_VALIDATION
+ 
+-    scale = pd.get(6, 1.f / sqrtf(embed_dim / num_heads));
++    scale = pd.get(6, det_div_scalar(1.f, det_sqrt_scalar((float)(embed_dim / num_heads))));
+ 
+ #if NCNN_VALIDATION
+     if (weight_data_size <= 0 || weight_data_size % embed_dim != 0 || kdim <= 0 || vdim <= 0 || kdim > INT_MAX / embed_dim || vdim > INT_MAX / embed_dim)
+@@ -1357,7 +1358,7 @@ static void dynamic_quantize_2d_per_w(const Mat& blob, Mat& blob_int8, Mat& scal
+     }
+     for (int i = 0; i < blob_int8.w; i++)
+     {
+-        scales[i] = scales[i] == 0.f ? 1.f : 127.f / scales[i];
++        scales[i] = scales[i] == 0.f ? 1.f : det_div_scalar(127.f, scales[i]);
+     }
+ 
+     for (int i = 0; i < blob_int8.h; i++)
+diff --git a/src/layer/normalize.cpp b/src/layer/normalize.cpp
+index 17405316..9158d776 100644
+--- a/src/layer/normalize.cpp
++++ b/src/layer/normalize.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "normalize.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -72,7 +73,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+         float a;
+         if (eps_mode == 0) // caffe/mxnet
+         {
+-            a = 1.f / sqrtf(ssum + eps);
++            a = det_rsqrt_scalar(ssum + eps);
+         }
+         else if (eps_mode == 1) // pytorch
+         {
+@@ -80,7 +81,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+         }
+         else //if (eps_mode == 2) // tensorflow
+         {
+-            a = 1.f / sqrt(std::max(ssum, eps));
++            a = det_div_scalar(1.f, det_sqrt_scalar(std::max(ssum, eps)));
+         }
+ 
+         if (channel_shared)
+@@ -132,7 +133,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+             float a;
+             if (eps_mode == 0) // caffe/mxnet
+             {
+-                a = 1.f / sqrtf(ssum + eps);
++                a = det_rsqrt_scalar(ssum + eps);
+             }
+             else if (eps_mode == 1) // pytorch
+             {
+@@ -140,7 +141,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+             }
+             else //if (eps_mode == 2) // tensorflow
+             {
+-                a = 1.f / sqrtf(std::max(ssum, eps));
++                a = det_rsqrt_scalar(std::max(ssum, eps));
+             }
+ 
+             float scale = a * (channel_shared ? scale_data[0] : scale_data[q]);
+@@ -179,7 +180,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+                 float a;
+                 if (eps_mode == 0) // caffe/mxnet
+                 {
+-                    a = 1.f / sqrtf(ssum + eps);
++                    a = det_rsqrt_scalar(ssum + eps);
+                 }
+                 else if (eps_mode == 1) // pytorch
+                 {
+@@ -187,7 +188,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+                 }
+                 else //if (eps_mode == 2) // tensorflow
+                 {
+-                    a = 1.f / sqrtf(std::max(ssum, eps));
++                    a = det_rsqrt_scalar(std::max(ssum, eps));
+                 }
+ 
+                 square_sum_blob[i] = a * scale;
+@@ -219,7 +220,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+                 float a;
+                 if (eps_mode == 0) // caffe/mxnet
+                 {
+-                    a = 1.f / sqrtf(ssum + eps);
++                    a = det_rsqrt_scalar(ssum + eps);
+                 }
+                 else if (eps_mode == 1) // pytorch
+                 {
+@@ -227,7 +228,7 @@ int Normalize::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+                 }
+                 else //if (eps_mode == 2) // tensorflow
+                 {
+-                    a = 1.f / sqrtf(std::max(ssum, eps));
++                    a = det_rsqrt_scalar(std::max(ssum, eps));
+                 }
+ 
+                 square_sum_blob[i] = a;
+diff --git a/src/layer/priorbox.cpp b/src/layer/priorbox.cpp
+index ba1ba693..a926ae64 100644
+--- a/src/layer/priorbox.cpp
++++ b/src/layer/priorbox.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "priorbox.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -153,9 +154,9 @@ int PriorBox::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
+                 float size = min_sizes[0];
+                 for (int p = 1; p < num_ratios; p++)
+                 {
+-                    float ratio = sqrtf(aspect_ratios[p]);
++                    float ratio = det_sqrt_scalar(aspect_ratios[p]);
+                     float cw = size * h / w * ratio / 2;
+-                    float ch = size / ratio / 2;
++                    float ch = det_div_scalar(det_div_scalar(size, ratio), 2.f);
+ 
+                     box[0] = center_x - cw;
+                     box[1] = center_y - ch;
+@@ -240,10 +241,10 @@ int PriorBox::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
+                 // min size box
+                 box_w = box_h = min_size;
+ 
+-                box[0] = (center_x - box_w * 0.5f) / image_w;
+-                box[1] = (center_y - box_h * 0.5f) / image_h;
+-                box[2] = (center_x + box_w * 0.5f) / image_w;
+-                box[3] = (center_y + box_h * 0.5f) / image_h;
++                box[0] = det_div_scalar((center_x - box_w * 0.5f), image_w);
++                box[1] = det_div_scalar((center_y - box_h * 0.5f), image_h);
++                box[2] = det_div_scalar((center_x + box_w * 0.5f), image_w);
++                box[3] = det_div_scalar((center_y + box_h * 0.5f), image_h);
+ 
+                 box += 4;
+ 
+@@ -254,10 +255,10 @@ int PriorBox::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
+                     // max size box
+                     box_w = box_h = sqrtf(min_size * max_size);
+ 
+-                    box[0] = (center_x - box_w * 0.5f) / image_w;
+-                    box[1] = (center_y - box_h * 0.5f) / image_h;
+-                    box[2] = (center_x + box_w * 0.5f) / image_w;
+-                    box[3] = (center_y + box_h * 0.5f) / image_h;
++                    box[0] = det_div_scalar((center_x - box_w * 0.5f), image_w);
++                    box[1] = det_div_scalar((center_y - box_h * 0.5f), image_h);
++                    box[2] = det_div_scalar((center_x + box_w * 0.5f), image_w);
++                    box[3] = det_div_scalar((center_y + box_h * 0.5f), image_h);
+ 
+                     box += 4;
+                 }
+@@ -267,22 +268,22 @@ int PriorBox::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
+                 {
+                     float ar = aspect_ratios[p];
+ 
+-                    box_w = min_size * sqrtf(ar);
+-                    box_h = min_size / sqrtf(ar);
++                    box_w = min_size * det_sqrt_scalar(ar);
++                    box_h = det_div_scalar(min_size, det_sqrt_scalar(ar));
+ 
+-                    box[0] = (center_x - box_w * 0.5f) / image_w;
+-                    box[1] = (center_y - box_h * 0.5f) / image_h;
+-                    box[2] = (center_x + box_w * 0.5f) / image_w;
+-                    box[3] = (center_y + box_h * 0.5f) / image_h;
++                    box[0] = det_div_scalar((center_x - box_w * 0.5f), image_w);
++                    box[1] = det_div_scalar((center_y - box_h * 0.5f), image_h);
++                    box[2] = det_div_scalar((center_x + box_w * 0.5f), image_w);
++                    box[3] = det_div_scalar((center_y + box_h * 0.5f), image_h);
+ 
+                     box += 4;
+ 
+                     if (flip)
+                     {
+-                        box[0] = (center_x - box_h * 0.5f) / image_w;
+-                        box[1] = (center_y - box_w * 0.5f) / image_h;
+-                        box[2] = (center_x + box_h * 0.5f) / image_w;
+-                        box[3] = (center_y + box_w * 0.5f) / image_h;
++                        box[0] = det_div_scalar((center_x - box_h * 0.5f), image_w);
++                        box[1] = det_div_scalar((center_y - box_w * 0.5f), image_h);
++                        box[2] = det_div_scalar((center_x + box_h * 0.5f), image_w);
++                        box[3] = det_div_scalar((center_y + box_w * 0.5f), image_h);
+ 
+                         box += 4;
+                     }
+diff --git a/src/layer/proposal.cpp b/src/layer/proposal.cpp
+index 588337ef..39e51fdd 100644
+--- a/src/layer/proposal.cpp
++++ b/src/layer/proposal.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "proposal.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -37,7 +38,7 @@ static Mat generate_anchors(int base_size, const Mat& ratios, const Mat& scales)
+     {
+         float ar = ratios[i];
+ 
+-        int r_w = static_cast<int>(round(base_size / sqrtf(ar)));
++        int r_w = static_cast<int>(round(det_div_scalar(base_size, det_sqrt_scalar(ar))));
+         int r_h = static_cast<int>(round(r_w * ar)); //round(base_size * sqrt(ar));
+ 
+         for (int j = 0; j < num_scale; j++)
+diff --git a/src/layer/reduction.cpp b/src/layer/reduction.cpp
+index f1d1ffb9..872dccbc 100644
+--- a/src/layer/reduction.cpp
++++ b/src/layer/reduction.cpp
+@@ -4,6 +4,7 @@
+ #include "reduction.h"
+ 
+ #include <float.h>
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -711,7 +712,7 @@ static int reduction_op(const Mat& a, Mat& b, bool reduce_w, bool reduce_h, bool
+             // that produce -inf on sse with subnormal input
+             // flush subnormal input to zero as a workaround
+             // TODO explicit use simd sqrt like unaryop     --- nihui
+-            b[i] = sqrtf(b[i] < FLT_MIN ? 0.f : b[i]);
++            b[i] = det_sqrt_scalar(b[i] < FLT_MIN ? 0.f : b[i]);
+         }
+     }
+ 
+diff --git a/src/layer/rmsnorm.cpp b/src/layer/rmsnorm.cpp
+index 89efadbb..fd42d611 100644
+--- a/src/layer/rmsnorm.cpp
++++ b/src/layer/rmsnorm.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "rmsnorm.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -42,7 +43,7 @@ static void rmsnorm(float* ptr, const float* gamma_ptr, float eps, int size)
+ 
+     float rms = sqsum / size;
+ 
+-    float a = 1.f / sqrtf(rms + eps);
++    float a = det_rsqrt_scalar(rms + eps);
+ 
+     if (gamma_ptr)
+     {
+diff --git a/src/layer/roipooling.cpp b/src/layer/roipooling.cpp
+index 1bea3e57..eb3abf9c 100644
+--- a/src/layer/roipooling.cpp
++++ b/src/layer/roipooling.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "roipooling.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -44,7 +45,7 @@ int ROIPooling::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>&
+     int roi_w = std::max(roi_x2 - roi_x1 + 1, 1);
+     int roi_h = std::max(roi_y2 - roi_y1 + 1, 1);
+ 
+-    float bin_size_w = (float)roi_w / (float)pooled_width;
++    float bin_size_w = det_div_scalar((float)roi_w, (float)pooled_width);
+     float bin_size_h = (float)roi_h / (float)pooled_height;
+ 
+     #pragma omp parallel for num_threads(opt.num_threads)
+diff --git a/src/layer/sigmoid.cpp b/src/layer/sigmoid.cpp
+index fd800c6c..6df9fb69 100644
+--- a/src/layer/sigmoid.cpp
++++ b/src/layer/sigmoid.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "sigmoid.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -29,7 +30,7 @@ int Sigmoid::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+             float v = ptr[i];
+             v = std::min(v, 88.3762626647949f);
+             v = std::max(v, -88.3762626647949f);
+-            ptr[i] = 1.f / (1.f + expf(-v));
++            ptr[i] = det_div_scalar(1.f, 1.f + expf(-v));
+         }
+     }
+ 
+diff --git a/src/layer/spectrogram.cpp b/src/layer/spectrogram.cpp
+index 68bb0898..b2748566 100644
+--- a/src/layer/spectrogram.cpp
++++ b/src/layer/spectrogram.cpp
+@@ -4,6 +4,7 @@
+ #include "spectrogram.h"
+ 
+ #include <limits.h>
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -91,7 +92,7 @@ int Spectrogram::load_param(const ParamDict& pd)
+             {
+                 sqsum += window_data[i] * window_data[i];
+             }
+-            window_data[n_fft] = 1.f / sqrt(sqsum);
++            window_data[n_fft] = det_div_scalar(1.f, det_sqrt_scalar((float)sqsum));
+         }
+     }
+ 
+diff --git a/src/layer/swish.cpp b/src/layer/swish.cpp
+index 25e7ebb8..72abcc30 100644
+--- a/src/layer/swish.cpp
++++ b/src/layer/swish.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "swish.h"
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -27,7 +28,7 @@ int Swish::forward_inplace(Mat& bottom_top_blob, const Option& opt) const
+         for (int i = 0; i < size; i++)
+         {
+             float x = ptr[i];
+-            ptr[i] = x / (1.f + expf(-x));
++            ptr[i] = det_div_scalar(x, 1.f + expf(-x));
+         }
+     }
+ 
+diff --git a/src/layer/unaryop.cpp b/src/layer/unaryop.cpp
+index 9331a956..fe473e64 100644
+--- a/src/layer/unaryop.cpp
++++ b/src/layer/unaryop.cpp
+@@ -5,6 +5,7 @@
+ 
+ // #include <fenv.h>
+ #include <float.h>
++#include "x86/intel_rcp_ps_table.h"
+ 
+ namespace ncnn {
+ 
+@@ -86,7 +87,7 @@ struct unary_op_sqrt
+ {
+     float operator()(const float& x) const
+     {
+-        return (float)sqrtf(x);
++        return det_sqrt_scalar(x);
+     }
+ };
+ 
+@@ -94,7 +95,7 @@ struct unary_op_rsqrt
+ {
+     float operator()(const float& x) const
+     {
+-        return 1.f / sqrtf(x);
++        return det_rsqrt_scalar(x);
+     }
+ };
+ 
+@@ -166,7 +167,7 @@ struct unary_op_reciprocal
+ {
+     float operator()(const float& x) const
+     {
+-        return 1.f / x;
++        return det_div_scalar(1.f, x);
+     }
+ };
+ 
+diff --git a/src/layer/x86/avx_mathfun.h b/src/layer/x86/avx_mathfun.h
+index 8bfcadb3..1de91b42 100644
+--- a/src/layer/x86/avx_mathfun.h
++++ b/src/layer/x86/avx_mathfun.h
+@@ -337,7 +337,7 @@ static NCNN_FORCEINLINE __m256 tanh256_ps(const __m256& x)
+     q = _mm256_comp_fmadd_ps(q, value_squared, *(__m256*)_ps256_cephes_tanh_p9);
+     q = _mm256_comp_fmadd_ps(q, value_squared, *(__m256*)_ps256_cephes_tanh_p6);
+ 
+-    __m256 dst = _mm256_div_ps(p, q);
++    __m256 dst = det_div256_ps(p, q);
+     return dst;
+ }
+ 
+@@ -801,7 +801,7 @@ static NCNN_FORCEINLINE __m256 tan256_ps(const __m256& x)
+     __m256 mask = _mm256_cmp_ps(ycos, _mm256_setzero_ps(), _CMP_EQ_OS);
+     __m256 _tmp = _mm256_and_ps(eps, mask);
+     ycos = _mm256_add_ps(ycos, _tmp);
+-    __m256 ytan = _mm256_div_ps(ysin, ycos);
++    __m256 ytan = det_div256_ps(ysin, ycos);
+     return ytan;
+ }
+ 
+@@ -1013,7 +1013,7 @@ static NCNN_FORCEINLINE __m256 atan256_ps(const __m256& x)
+     // x1 = (is_small_input ? -1.0f : absolute);
+     // x2 = (is_small_input ? absolute : 1.0f)
+     // input_approx = x1 / x2;
+-    __m256 input_approx = _mm256_div_ps(
++    __m256 input_approx = det_div256_ps(
+                               _mm256_or_ps(
+                                   _mm256_and_ps(is_small_input, magic_negative_one),
+                                   _mm256_andnot_ps(is_small_input, absolute)),
+@@ -1110,7 +1110,7 @@ static NCNN_FORCEINLINE __m256 atan2256_ps(const __m256& y, const __m256& x)
+ 
+     // normal_result = (atan(y / x) + pi_additions);
+     __m256 normal_result = _mm256_add_ps(
+-                               atan256_ps(_mm256_div_ps(y, x)),
++                               atan256_ps(det_div256_ps(y, x)),
+                                pi_additions);
+ 
+     // negative_mask_full_x = ((negative_mask_x | PI) < 0.0f);
+@@ -1152,7 +1152,7 @@ static NCNN_FORCEINLINE __m256 trunc256_ps(const __m256& x)
+ 
+ static NCNN_FORCEINLINE __m256 fmod256_ps(const __m256& x, const __m256& y)
+ {
+-    __m256 q = _mm256_div_ps(x, y);
++    __m256 q = det_div256_ps(x, y);
+     __m256 tq = trunc256_ps(q);
+     return _mm256_sub_ps(x, _mm256_mul_ps(tq, y));
+ }
+@@ -1236,13 +1236,13 @@ static NCNN_FORCEINLINE __m256 atanh256_ps(const __m256& x)
+ 
+ static NCNN_FORCEINLINE __m256 floor_divide256_ps(const __m256& x, const __m256& y)
+ {
+-    __m256 q = _mm256_div_ps(x, y);
++    __m256 q = det_div256_ps(x, y);
+     return _mm256_floor_ps(q);
+ }
+ 
+ static NCNN_FORCEINLINE __m256 remainder256_ps(const __m256& x, const __m256& y)
+ {
+-    __m256 q = _mm256_div_ps(x, y);
++    __m256 q = det_div256_ps(x, y);
+     __m256 rq = round256_ps(q);
+     return _mm256_sub_ps(x, _mm256_mul_ps(rq, y));
+ }
+diff --git a/src/layer/x86/binaryop_functor.h b/src/layer/x86/binaryop_functor.h
+index 729b13ed..a548a43e 100644
+--- a/src/layer/x86/binaryop_functor.h
++++ b/src/layer/x86/binaryop_functor.h
+@@ -83,17 +83,17 @@ struct binary_op_div
+ {
+     NCNN_FORCEINLINE float func(const float& x, const float& y) const
+     {
+-        return x / y;
++        return det_div_scalar(x, y);
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x, const __m128& y) const
+     {
+-        return _mm_div_ps(x, y);
++        return det_div_ps(x, y);
+     }
+ #if __AVX__
+     NCNN_FORCEINLINE __m256 func_pack8(const __m256& x, const __m256& y) const
+     {
+-        return _mm256_div_ps(x, y);
++        return det_div256_ps(x, y);
+     }
+ #if __AVX512F__
+     NCNN_FORCEINLINE __m512 func_pack16(const __m512& x, const __m512& y) const
+@@ -213,17 +213,17 @@ struct binary_op_rdiv
+ {
+     NCNN_FORCEINLINE float func(const float& x, const float& y) const
+     {
+-        return y / x;
++        return det_div_scalar(y, x);
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x, const __m128& y) const
+     {
+-        return _mm_div_ps(y, x);
++        return det_div_ps(y, x);
+     }
+ #if __AVX__
+     NCNN_FORCEINLINE __m256 func_pack8(const __m256& x, const __m256& y) const
+     {
+-        return _mm256_div_ps(y, x);
++        return det_div256_ps(y, x);
+     }
+ #if __AVX512F__
+     NCNN_FORCEINLINE __m512 func_pack16(const __m512& x, const __m512& y) const
+@@ -397,7 +397,7 @@ struct binary_op_floor_divide
+ {
+     NCNN_FORCEINLINE float func(const float& x, const float& y) const
+     {
+-        return (float)floorf(x / y);
++        return (float)floorf(det_div_scalar(x, y));
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x, const __m128& y) const
+@@ -423,7 +423,7 @@ struct binary_op_rfloor_divide
+ {
+     NCNN_FORCEINLINE float func(const float& x, const float& y) const
+     {
+-        return (float)floorf(y / x);
++        return (float)floorf(det_div_scalar(y, x));
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x, const __m128& y) const
 diff --git a/src/layer/x86/convolutiondepthwise_x86.cpp b/src/layer/x86/convolutiondepthwise_x86.cpp
-index ae06418..c33cdda 100644
+index ae06418c..c33cdda4 100644
 --- a/src/layer/x86/convolutiondepthwise_x86.cpp
 +++ b/src/layer/x86/convolutiondepthwise_x86.cpp
 @@ -942,8 +942,8 @@ int ConvolutionDepthWise_x86::forward_int8_x86(const Mat& bottom_blob, Mat& top_
@@ -223,31 +925,1806 @@ index ae06418..c33cdda 100644
  
                                  __m128 _m0 = _mm_cmpneq_ps(_weight_data_int8_scales0, _mm_setzero_ps());
                                  __m128 _m1 = _mm_cmpneq_ps(_weight_data_int8_scales1, _mm_setzero_ps());
+diff --git a/src/layer/x86/gemm_int8.h b/src/layer/x86/gemm_int8.h
+index 86df3033..82e6e277 100644
+--- a/src/layer/x86/gemm_int8.h
++++ b/src/layer/x86/gemm_int8.h
+@@ -1406,8 +1406,8 @@ static void compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales, float B_s
+             }
+ #endif // __AVX512F__
+ 
+-            __m256 _scale = _mm256_div_ps(_v127_avx, _absmax_avx);
+-            __m256 _out_descale = _mm256_div_ps(_absmax_avx, _v127_B_scale_avx);
++            __m256 _scale = det_div256_ps(_v127_avx, _absmax_avx);
++            __m256 _out_descale = det_div256_ps(_absmax_avx, _v127_B_scale_avx);
+             _mm256_store_ps(ps, _scale);
+             _mm256_store_ps(pods, _out_descale);
+             ps += 8;
+@@ -1433,8 +1433,8 @@ static void compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales, float B_s
+             }
+ #endif // __AVX__
+ 
+-            __m128 _scale = _mm_div_ps(_v127, _absmax);
+-            __m128 _out_descale = _mm_div_ps(_absmax, _v127_B_scale);
++            __m128 _scale = det_div_ps(_v127, _absmax);
++            __m128 _out_descale = det_div_ps(_absmax, _v127_B_scale);
+             _mm_store_ps(ps, _scale);
+             _mm_store_ps(pods, _out_descale);
+             ps += 4;
+@@ -2547,8 +2547,8 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             __m128 _absmax0 = _mm256_extractf128_ps(_absmax_avx, 0);
+             __m128 _absmax1 = _mm256_extractf128_ps(_absmax_avx, 1);
+             __m128 _absmax = _mm_max_ps(_absmax0, _absmax1);
+-            __m128 _scale0 = _mm_div_ps(_v127, _absmax);
+-            __m128 _out_descale0 = _mm_div_ps(_absmax, _v127_B_scale);
++            __m128 _scale0 = det_div_ps(_v127, _absmax);
++            __m128 _out_descale0 = det_div_ps(_absmax, _v127_B_scale);
+             _mm_store_ps(ps, _scale0);
+             _mm_store_ps(pods, _out_descale0);
+             ps += 4;
+@@ -2569,8 +2569,8 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             __m256 _absmax0_avx = _mm512_extractf32x8_ps(_absmax_avx512, 0);
+             __m256 _absmax1_avx = _mm512_extractf32x8_ps(_absmax_avx512, 1);
+             __m256 _absmax_avx = _mm256_max_ps(_absmax0_avx, _absmax1_avx);
+-            __m256 _scale = _mm256_div_ps(_v127_avx, _absmax_avx);
+-            __m256 _out_descale = _mm256_div_ps(_absmax_avx, _v127_B_scale_avx);
++            __m256 _scale = det_div256_ps(_v127_avx, _absmax_avx);
++            __m256 _out_descale = det_div256_ps(_absmax_avx, _v127_B_scale_avx);
+             _mm256_store_ps(ps, _scale);
+             _mm256_store_ps(pods, _out_descale);
+             ps += 8;
+@@ -2676,7 +2676,7 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+         {
+             float absmax0 = _mm512_reduce_max_ps(_absmax0_avx512);
+             float absmax1 = _mm512_reduce_max_ps(_absmax1_avx512);
+-            ps[0] = 127.f / absmax0;
++            ps[0] = det_div_scalar(127.f, absmax0);
+             ps[1] = 127.f / absmax1;
+             pods[0] = absmax0 / v127_B_scale;
+             pods[1] = absmax1 / v127_B_scale;
+@@ -2706,8 +2706,8 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             __m128 _absmax0 = _mm256_extractf128_ps(_t0, 0);
+             __m128 _absmax1 = _mm256_extractf128_ps(_t0, 1);
+             __m128 _absmax = _mm_max_ps(_absmax0, _absmax1);
+-            __m128 _scale0 = _mm_div_ps(_v127, _absmax);
+-            __m128 _out_descale0 = _mm_div_ps(_absmax, _v127_B_scale);
++            __m128 _scale0 = det_div_ps(_v127, _absmax);
++            __m128 _out_descale0 = det_div_ps(_absmax, _v127_B_scale);
+             _mm_store_ps(ps, _scale0);
+             _mm_store_ps(pods, _out_descale0);
+             ps += 4;
+@@ -2737,8 +2737,8 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             __m128 _absmax0 = _mm_unpacklo_ps(_tt0, _tt1);
+             __m128 _absmax1 = _mm_unpackhi_ps(_tt0, _tt1);
+             _absmax_avx = combine4x2_ps(_absmax0, _absmax1);
+-            __m256 _scale = _mm256_div_ps(_v127_avx, _absmax_avx);
+-            __m256 _out_descale = _mm256_div_ps(_absmax_avx, _v127_B_scale_avx);
++            __m256 _scale = det_div256_ps(_v127_avx, _absmax_avx);
++            __m256 _out_descale = det_div256_ps(_absmax_avx, _v127_B_scale_avx);
+             _mm256_store_ps(ps, _scale);
+             _mm256_store_ps(pods, _out_descale);
+             ps += 8;
+@@ -2756,14 +2756,14 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             _mm512_store_ps(pods, _out_descale0);
+             _mm512_store_ps(pods + 16, _out_descale1);
+ #else
+-            __m256 _scale0 = _mm256_div_ps(_v127_avx, _absmax0_avx);
+-            __m256 _scale1 = _mm256_div_ps(_v127_avx, _absmax1_avx);
+-            __m256 _scale2 = _mm256_div_ps(_v127_avx, _absmax2_avx);
+-            __m256 _scale3 = _mm256_div_ps(_v127_avx, _absmax3_avx);
+-            __m256 _out_descale0 = _mm256_div_ps(_absmax0_avx, _v127_B_scale_avx);
+-            __m256 _out_descale1 = _mm256_div_ps(_absmax1_avx, _v127_B_scale_avx);
+-            __m256 _out_descale2 = _mm256_div_ps(_absmax2_avx, _v127_B_scale_avx);
+-            __m256 _out_descale3 = _mm256_div_ps(_absmax3_avx, _v127_B_scale_avx);
++            __m256 _scale0 = det_div256_ps(_v127_avx, _absmax0_avx);
++            __m256 _scale1 = det_div256_ps(_v127_avx, _absmax1_avx);
++            __m256 _scale2 = det_div256_ps(_v127_avx, _absmax2_avx);
++            __m256 _scale3 = det_div256_ps(_v127_avx, _absmax3_avx);
++            __m256 _out_descale0 = det_div256_ps(_absmax0_avx, _v127_B_scale_avx);
++            __m256 _out_descale1 = det_div256_ps(_absmax1_avx, _v127_B_scale_avx);
++            __m256 _out_descale2 = det_div256_ps(_absmax2_avx, _v127_B_scale_avx);
++            __m256 _out_descale3 = det_div256_ps(_absmax3_avx, _v127_B_scale_avx);
+             _mm256_store_ps(ps, _scale0);
+             _mm256_store_ps(ps + 8, _scale1);
+             _mm256_store_ps(ps + 16, _scale2);
+@@ -2885,7 +2885,7 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+ #endif
+             float absmax0 = _mm256_reduce_max_ps(_absmax0_avx);
+             float absmax1 = _mm256_reduce_max_ps(_absmax1_avx);
+-            ps[0] = 127.f / absmax0;
++            ps[0] = det_div_scalar(127.f, absmax0);
+             ps[1] = 127.f / absmax1;
+             pods[0] = absmax0 / v127_B_scale;
+             pods[1] = absmax1 / v127_B_scale;
+@@ -2916,8 +2916,8 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             __m128 _t0 = _mm_unpacklo_ps(_absmax0, _absmax1);
+             __m128 _t1 = _mm_unpackhi_ps(_absmax0, _absmax1);
+             __m128 _absmax = _mm_max_ps(_t0, _t1);
+-            __m128 _scale0 = _mm_div_ps(_v127, _absmax);
+-            __m128 _out_descale0 = _mm_div_ps(_absmax, _v127_B_scale);
++            __m128 _scale0 = det_div_ps(_v127, _absmax);
++            __m128 _out_descale0 = det_div_ps(_absmax, _v127_B_scale);
+             _mm_store_ps(ps, _scale0);
+             _mm_store_ps(pods, _out_descale0);
+             ps += 4;
+@@ -2931,23 +2931,23 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             _mm512_store_ps(ps, _scale);
+             _mm512_store_ps(pods, _out_descale);
+ #elif __AVX__
+-            __m256 _scale0 = _mm256_div_ps(_v127_avx, _absmax0_avx);
+-            __m256 _scale1 = _mm256_div_ps(_v127_avx, _absmax1_avx);
+-            __m256 _out_descale0 = _mm256_div_ps(_absmax0_avx, _v127_B_scale_avx);
+-            __m256 _out_descale1 = _mm256_div_ps(_absmax1_avx, _v127_B_scale_avx);
++            __m256 _scale0 = det_div256_ps(_v127_avx, _absmax0_avx);
++            __m256 _scale1 = det_div256_ps(_v127_avx, _absmax1_avx);
++            __m256 _out_descale0 = det_div256_ps(_absmax0_avx, _v127_B_scale_avx);
++            __m256 _out_descale1 = det_div256_ps(_absmax1_avx, _v127_B_scale_avx);
+             _mm256_store_ps(ps, _scale0);
+             _mm256_store_ps(ps + 8, _scale1);
+             _mm256_store_ps(pods, _out_descale0);
+             _mm256_store_ps(pods + 8, _out_descale1);
+ #else
+-            __m128 _scale0 = _mm_div_ps(_v127, _absmax0);
+-            __m128 _scale1 = _mm_div_ps(_v127, _absmax1);
+-            __m128 _scale2 = _mm_div_ps(_v127, _absmax2);
+-            __m128 _scale3 = _mm_div_ps(_v127, _absmax3);
+-            __m128 _out_descale0 = _mm_div_ps(_absmax0, _v127_B_scale);
+-            __m128 _out_descale1 = _mm_div_ps(_absmax1, _v127_B_scale);
+-            __m128 _out_descale2 = _mm_div_ps(_absmax2, _v127_B_scale);
+-            __m128 _out_descale3 = _mm_div_ps(_absmax3, _v127_B_scale);
++            __m128 _scale0 = det_div_ps(_v127, _absmax0);
++            __m128 _scale1 = det_div_ps(_v127, _absmax1);
++            __m128 _scale2 = det_div_ps(_v127, _absmax2);
++            __m128 _scale3 = det_div_ps(_v127, _absmax3);
++            __m128 _out_descale0 = det_div_ps(_absmax0, _v127_B_scale);
++            __m128 _out_descale1 = det_div_ps(_absmax1, _v127_B_scale);
++            __m128 _out_descale2 = det_div_ps(_absmax2, _v127_B_scale);
++            __m128 _out_descale3 = det_div_ps(_absmax3, _v127_B_scale);
+             _mm_store_ps(ps, _scale0);
+             _mm_store_ps(ps + 4, _scale1);
+             _mm_store_ps(ps + 8, _scale2);
+@@ -3051,7 +3051,7 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+ #endif
+             float absmax0 = _mm_reduce_max_ps(_absmax0);
+             float absmax1 = _mm_reduce_max_ps(_absmax1);
+-            ps[0] = 127.f / absmax0;
++            ps[0] = det_div_scalar(127.f, absmax0);
+             ps[1] = 127.f / absmax1;
+             pods[0] = absmax0 / v127_B_scale;
+             pods[1] = absmax1 / v127_B_scale;
+@@ -3061,15 +3061,15 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+         if (elempack == 1)
+         {
+ #if __AVX__
+-            __m256 _scale = _mm256_div_ps(_v127_avx, _absmax_avx);
+-            __m256 _out_descale = _mm256_div_ps(_absmax_avx, _v127_B_scale_avx);
++            __m256 _scale = det_div256_ps(_v127_avx, _absmax_avx);
++            __m256 _out_descale = det_div256_ps(_absmax_avx, _v127_B_scale_avx);
+             _mm256_store_ps(ps, _scale);
+             _mm256_store_ps(pods, _out_descale);
+ #else
+-            __m128 _scale0 = _mm_div_ps(_v127, _absmax0);
+-            __m128 _scale1 = _mm_div_ps(_v127, _absmax1);
+-            __m128 _out_descale0 = _mm_div_ps(_absmax0, _v127_B_scale);
+-            __m128 _out_descale1 = _mm_div_ps(_absmax1, _v127_B_scale);
++            __m128 _scale0 = det_div_ps(_v127, _absmax0);
++            __m128 _scale1 = det_div_ps(_v127, _absmax1);
++            __m128 _out_descale0 = det_div_ps(_absmax0, _v127_B_scale);
++            __m128 _out_descale1 = det_div_ps(_absmax1, _v127_B_scale);
+             _mm_store_ps(ps, _scale0);
+             _mm_store_ps(ps + 4, _scale1);
+             _mm_store_ps(pods, _out_descale0);
+@@ -3149,12 +3149,12 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+         if (elempack == 1)
+         {
+ #if __SSE2__
+-            __m128 _scale = _mm_div_ps(_v127, _absmax);
+-            __m128 _out_descale = _mm_div_ps(_absmax, _v127_B_scale);
++            __m128 _scale = det_div_ps(_v127, _absmax);
++            __m128 _out_descale = det_div_ps(_absmax, _v127_B_scale);
+             _mm_store_ps(ps, _scale);
+             _mm_store_ps(pods, _out_descale);
+ #else
+-            ps[0] = 127.f / absmax0;
++            ps[0] = det_div_scalar(127.f, absmax0);
+             ps[1] = 127.f / absmax1;
+             ps[2] = 127.f / absmax2;
+             ps[3] = 127.f / absmax3;
+@@ -3199,7 +3199,7 @@ static void transpose_compute_A_tile_fp32_int8_scales(const Mat& A, Mat& scales,
+             ptr += A_hstep;
+         }
+ 
+-        ps[0] = 127.f / absmax0;
++        ps[0] = det_div_scalar(127.f, absmax0);
+         ps[1] = 127.f / absmax1;
+         pods[0] = absmax0 / v127_B_scale;
+         pods[1] = absmax1 / v127_B_scale;
+diff --git a/src/layer/x86/gemm_wq_int8.h b/src/layer/x86/gemm_wq_int8.h
+index ebff42ac..6d659c0f 100644
+--- a/src/layer/x86/gemm_wq_int8.h
++++ b/src/layer/x86/gemm_wq_int8.h
+@@ -141,7 +141,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
+             }
+ 
+             __m256 _scale = _mm256_i32gather_ps(ps, _sindex, sizeof(float));
+-            _mm256_storeu_ps(pd, _mm256_div_ps(_mm256_set1_ps(1.f), _scale));
++            _mm256_storeu_ps(pd, det_div256_ps(_mm256_set1_ps(1.f), _scale));
+             pd += 8;
+             ps++;
+         }
+@@ -253,7 +253,7 @@ static void pack_B_tile_wq_int8(const Mat& B, const Mat& B_scales, Mat& BT_tile,
+ 
+ #if __AVX2__
+             __m128 _scale = _mm_i32gather_ps(ps0, _sindex, sizeof(float));
+-            _mm_storeu_ps(pd, _mm_div_ps(_mm_set1_ps(1.f), _scale));
++            _mm_storeu_ps(pd, det_div_ps(_mm_set1_ps(1.f), _scale));
+             ps0++;
+ #else
+             pd[0] = 1.f / *ps0++;
+@@ -881,10 +881,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                         p0a += 8;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -976,10 +976,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                     }
+ 
+                     __m256 _absmax = combine4x2_ps(_absmax0, _absmax1);
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -1106,10 +1106,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                         p0a++;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -1244,10 +1244,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                         p0a += 4;
+                     }
+ 
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     int kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -1332,10 +1332,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                         p0a++;
+                     }
+ 
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -2085,10 +2085,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -2191,10 +2191,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                 }
+ 
+                 __m256 _absmax = combine4x2_ps(_absmax0, _absmax1);
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -2331,10 +2331,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -2479,10 +2479,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                     psa++;
+                 }
+ 
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 int kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -2566,10 +2566,10 @@ static void quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& AT_descales
+                     psa++;
+                 }
+ 
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -3500,10 +3500,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     _absmax0_256 = _mm256_max_ps(_absmax0_256, _absmax2_256);
+                     _absmax4_256 = _mm256_max_ps(_absmax4_256, _absmax6_256);
+                     __m256 _absmax = _mm256_max_ps(_absmax0_256, _absmax4_256);
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm256_storeu_ps(pd, _descale);
+                     __m512 _scale512 = _mm512_castps256_ps512(_scale);
+                     for (int kk = 0; kk < max_kk0; kk += 16)
+@@ -3587,10 +3587,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     _absmax0 = _mm256_max_ps(_absmax0, _absmax2);
+                     _absmax4 = _mm256_max_ps(_absmax4, _absmax6);
+                     __m256 _absmax = _mm256_max_ps(_absmax0, _absmax4);
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -3701,10 +3701,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     _absmax0 = _mm_max_ps(_mm_max_ps(_absmax0, _absmax1), _mm_max_ps(_absmax2, _absmax3));
+                     _absmax4 = _mm_max_ps(_mm_max_ps(_absmax4, _absmax5), _mm_max_ps(_absmax6, _absmax7));
+                     __m256 _absmax = combine4x2_ps(_absmax0, _absmax4);
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -3772,10 +3772,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                         p0a += A_hstep;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -3920,10 +3920,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     _absmax0_128 = _mm_max_ps(_absmax0_128, _absmax1_128);
+                     _absmax2_128 = _mm_max_ps(_absmax2_128, _absmax3_128);
+                     __m128 _absmax = _mm_max_ps(_absmax0_128, _absmax2_128);
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+ 
+ #if defined(_MSC_VER) && _MSC_VER < 1920
+@@ -3997,10 +3997,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     _absmax0_128 = _mm_max_ps(_absmax0_128, _absmax1_128);
+                     _absmax2_128 = _mm_max_ps(_absmax2_128, _absmax3_128);
+                     __m128 _absmax = _mm_max_ps(_absmax0_128, _absmax2_128);
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     __m256 _scale0 = combine4x2_ps(_mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0)), _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0)));
+                     __m256 _scale1 = combine4x2_ps(_mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)), _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)));
+@@ -4057,10 +4057,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     _absmax0 = _mm_max_ps(_absmax0, _absmax1);
+                     _absmax2 = _mm_max_ps(_absmax2, _absmax3);
+                     __m128 _absmax = _mm_max_ps(_absmax0, _absmax2);
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     __m128 _scale0 = _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0));
+                     __m128 _scale1 = _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1));
+@@ -4105,10 +4105,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                         p0a += A_hstep;
+                     }
+ 
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     int kk = 0;
+                     for (; kk + 3 < max_kk0; kk += 4)
+@@ -5287,10 +5287,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                 _absmax0_256 = _mm256_max_ps(_absmax0_256, _absmax2_256);
+                 _absmax4_256 = _mm256_max_ps(_absmax4_256, _absmax6_256);
+                 __m256 _absmax = _mm256_max_ps(_absmax0_256, _absmax4_256);
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm256_storeu_ps(pd, _descale);
+                 __m512 _scale512 = _mm512_castps256_ps512(_scale);
+                 for (int kk = 0; kk < max_kk0; kk += 16)
+@@ -5376,10 +5376,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                 _absmax0 = _mm256_max_ps(_absmax0, _absmax2);
+                 _absmax4 = _mm256_max_ps(_absmax4, _absmax6);
+                 __m256 _absmax = _mm256_max_ps(_absmax0, _absmax4);
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -5494,10 +5494,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                 _absmax0 = _mm_max_ps(_mm_max_ps(_absmax0, _absmax1), _mm_max_ps(_absmax2, _absmax3));
+                 _absmax4 = _mm_max_ps(_mm_max_ps(_absmax4, _absmax5), _mm_max_ps(_absmax6, _absmax7));
+                 __m256 _absmax = combine4x2_ps(_absmax0, _absmax4);
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -5569,10 +5569,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -5731,10 +5731,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                 _absmax0_128 = _mm_max_ps(_absmax0_128, _absmax1_128);
+                 _absmax2_128 = _mm_max_ps(_absmax2_128, _absmax3_128);
+                 __m128 _absmax = _mm_max_ps(_absmax0_128, _absmax2_128);
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+ 
+ #if defined(_MSC_VER) && _MSC_VER < 1920
+@@ -5810,10 +5810,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                 _absmax0_128 = _mm_max_ps(_absmax0_128, _absmax1_128);
+                 _absmax2_128 = _mm_max_ps(_absmax2_128, _absmax3_128);
+                 __m128 _absmax = _mm_max_ps(_absmax0_128, _absmax2_128);
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 __m256 _scale0 = combine4x2_ps(_mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0)), _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0)));
+                 __m256 _scale1 = combine4x2_ps(_mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)), _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)));
+@@ -5872,10 +5872,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                 _absmax0 = _mm_max_ps(_absmax0, _absmax1);
+                 _absmax2 = _mm_max_ps(_absmax2, _absmax3);
+                 __m128 _absmax = _mm_max_ps(_absmax0, _absmax2);
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 __m128 _scale0 = _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0));
+                 __m128 _scale1 = _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1));
+@@ -5924,10 +5924,10 @@ static void transpose_quantize_A_tile_wq_int8(const Mat& A, Mat& AT_tile, Mat& A
+                     psa++;
+                 }
+ 
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 int kk = 0;
+                 for (; kk + 3 < max_kk0; kk += 4)
+diff --git a/src/layer/x86/gemm_wq_int8_bf16s.h b/src/layer/x86/gemm_wq_int8_bf16s.h
+index 9cd5806c..40165394 100644
+--- a/src/layer/x86/gemm_wq_int8_bf16s.h
++++ b/src/layer/x86/gemm_wq_int8_bf16s.h
+@@ -548,10 +548,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                         p0a += 16;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm256_storeu_ps(pd, _descale);
+                     int kk = 0;
+                     for (; kk + 3 < max_kk0; kk += 4)
+@@ -610,10 +610,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                         p0a += 8;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -707,10 +707,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                         p0a += 4;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -843,10 +843,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                         p0a++;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -996,10 +996,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                         p0a += 4;
+                     }
+ 
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     int kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -1085,10 +1085,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                         p0a++;
+                     }
+ 
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     kk = 0;
+                     for (; kk + 3 < max_kk0; kk += 4)
+@@ -1960,10 +1960,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm256_storeu_ps(pd, _descale);
+                 int kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -2025,10 +2025,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -2133,10 +2133,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -2280,10 +2280,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -2450,10 +2450,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                     p0a += 4;
+                     psa++;
+                 }
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 int kk = 0;
+ #if __AVX512VNNI__ || __AVXVNNI__
+@@ -2539,10 +2539,10 @@ static void quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile, Mat& AT_de
+                     psa++;
+                 }
+ 
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 kk = 0;
+                 for (; kk + 3 < max_kk0; kk += 4)
+@@ -3418,10 +3418,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                     _absmax0_256 = _mm256_max_ps(_absmax0_256, _absmax2_256);
+                     _absmax4_256 = _mm256_max_ps(_absmax4_256, _absmax6_256);
+                     __m256 _absmax = _mm256_max_ps(_absmax0_256, _absmax4_256);
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm256_storeu_ps(pd, _descale);
+                     __m512 _scale512 = _mm512_castps256_ps512(_scale);
+                     for (int kk = 0; kk < max_kk0; kk += 16)
+@@ -3488,10 +3488,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                         _absmax = _mm256_max_ps(_absmax, abs256_ps(_p7));
+                         p0a += A_hstep * 8;
+                     }
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -3654,10 +3654,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                     _absmax0 = _mm_max_ps(_absmax0, _absmax2);
+                     _absmax4 = _mm_max_ps(_absmax4, _absmax6);
+                     __m256 _absmax = combine4x2_ps(_absmax0, _absmax4);
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -3726,10 +3726,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                         p0a += A_hstep;
+                     }
+ 
+-                    __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                    __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                     __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                     __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                    __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                     _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -3921,10 +3921,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                         }
+                         p0a += A_hstep * 16;
+                     }
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     for (int kk = 0; kk < max_kk0; kk += 16)
+                     {
+@@ -4096,10 +4096,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                         _absmax = _mm_max_ps(_absmax, abs_ps(bfloat2float_sse(_mm_unpackhi_epi64(_r1, _r1))));
+                         p0a += A_hstep * 8;
+                     }
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     for (int kk = 0; kk < max_kk0; kk += 8)
+                     {
+@@ -4180,10 +4180,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                         _absmax = _mm_max_ps(_absmax, abs_ps(bfloat2float_sse(_mm_unpackhi_epi64(_r1, _r1))));
+                         p0a += A_hstep * 4;
+                     }
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     for (int kk = 0; kk < max_kk0; kk += 4)
+                     {
+@@ -4232,10 +4232,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                         p0a += A_hstep;
+                     }
+ 
+-                    __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                    __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                     __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                     __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                    __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                    __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                     _mm_storeu_ps(pd, _descale);
+                     int kk = 0;
+                     for (; kk + 3 < max_kk0; kk += 4)
+@@ -5477,10 +5477,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                 _absmax0_256 = _mm256_max_ps(_absmax0_256, _absmax2_256);
+                 _absmax4_256 = _mm256_max_ps(_absmax4_256, _absmax6_256);
+                 __m256 _absmax = _mm256_max_ps(_absmax0_256, _absmax4_256);
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm256_storeu_ps(pd, _descale);
+                 __m512 _scale512 = _mm512_castps256_ps512(_scale);
+                 for (int kk = 0; kk < max_kk0; kk += 16)
+@@ -5543,10 +5543,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                     p0a += A_hstep * 8;
+                     psa += 8;
+                 }
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -5665,10 +5665,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                 _absmax0 = _mm_max_ps(_absmax0, _absmax2);
+                 _absmax4 = _mm_max_ps(_absmax4, _absmax6);
+                 __m256 _absmax = combine4x2_ps(_absmax0, _absmax4);
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -5741,10 +5741,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                     psa++;
+                 }
+ 
+-                __m256 _descale = _mm256_div_ps(_absmax, _mm256_set1_ps(127.f));
++                __m256 _descale = det_div256_ps(_absmax, _mm256_set1_ps(127.f));
+                 __m256 _nonzero = _mm256_cmp_ps(_absmax, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+                 __m256 _absmax_nonzero = _mm256_blendv_ps(_mm256_set1_ps(1.f), _absmax, _nonzero);
+-                __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(127.f), _absmax_nonzero), _nonzero);
+ #if __AVX2__
+                 _mm256_storeu_ps(pd, _descale);
+ #else
+@@ -5888,10 +5888,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                 }
+ 
+                 __m128 _absmax = _mm_setr_ps(_mm256_reduce_max_ps(_absmax0), _mm256_reduce_max_ps(_absmax1), _mm256_reduce_max_ps(_absmax2), _mm256_reduce_max_ps(_absmax3));
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 __m128 _scale0_128 = _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0));
+                 __m128 _scale1_128 = _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1));
+@@ -5956,10 +5956,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                 _absmax0_128 = _mm_max_ps(_absmax0_128, _absmax1_128);
+                 _absmax2_128 = _mm_max_ps(_absmax2_128, _absmax3_128);
+                 __m128 _absmax = _mm_max_ps(_absmax0_128, _absmax2_128);
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 __m256 _scale0 = combine4x2_ps(_mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0)), _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(0, 0, 0, 0)));
+                 __m256 _scale1 = combine4x2_ps(_mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)), _mm_shuffle_ps(_scale, _scale, _MM_SHUFFLE(1, 1, 1, 1)));
+@@ -6022,10 +6022,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                     p0a += A_hstep * 4;
+                     psa += 4;
+                 }
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 for (int kk = 0; kk < max_kk0; kk += 4)
+                 {
+@@ -6075,10 +6075,10 @@ static void transpose_quantize_A_tile_wq_int8_bf16s(const Mat& A, Mat& AT_tile,
+                     psa++;
+                 }
+ 
+-                __m128 _descale = _mm_div_ps(_absmax, _mm_set1_ps(127.f));
++                __m128 _descale = det_div_ps(_absmax, _mm_set1_ps(127.f));
+                 __m128 _nonzero = _mm_cmpneq_ps(_absmax, _mm_setzero_ps());
+                 __m128 _absmax_nonzero = _mm_or_ps(_mm_and_ps(_absmax, _nonzero), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-                __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
++                __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(127.f), _absmax_nonzero), _nonzero);
+                 _mm_storeu_ps(pd, _descale);
+                 int kk = 0;
+                 for (; kk + 3 < max_kk0; kk += 4)
+diff --git a/src/layer/x86/gemm_x86.cpp b/src/layer/x86/gemm_x86.cpp
+index f50f4970..c60535f5 100644
+--- a/src/layer/x86/gemm_x86.cpp
++++ b/src/layer/x86/gemm_x86.cpp
+@@ -4266,7 +4266,7 @@ static int gemm_AT_x86_int8(const Mat& AT, const Mat& A_int8_scales, const Mat&
+ 
+     for (int i = 0; i < M; i++)
+     {
+-        output_descales[i] = 1.f / (A_int8_scales[i] * B_int8_scale);
++        output_descales[i] = det_div_scalar(1.f, A_int8_scales[i] * B_int8_scale);
+     }
+ 
+     // pack B
+@@ -4593,7 +4593,7 @@ static int gemm_AT_BT_x86_int8(const Mat& AT, const Mat& A_int8_scales, const Ma
+ 
+     for (int i = 0; i < M; i++)
+     {
+-        output_descales[i] = 1.f / (A_int8_scales[i] * B_int8_scale);
++        output_descales[i] = det_div_scalar(1.f, A_int8_scales[i] * B_int8_scale);
+     }
+ 
+     Mat topT(TILE_N * TILE_M, 1, nT, 4u, opt.workspace_allocator);
+diff --git a/src/layer/x86/gridsample_compute_blob.h b/src/layer/x86/gridsample_compute_blob.h
+index 63ddce7e..02578f5c 100644
+--- a/src/layer/x86/gridsample_compute_blob.h
++++ b/src/layer/x86/gridsample_compute_blob.h
+@@ -12,7 +12,7 @@ struct grid_sample_unormalize</*align_corner*/ true>
+ #if __AVX__
+     __m256 operator()(__m256 length, __m256 coord)
+     {
+-        return _mm256_mul_ps(_mm256_div_ps(_mm256_add_ps(coord, _mm256_set1_ps(1)), _mm256_set1_ps(2)), _mm256_sub_ps(length, _mm256_set1_ps(1)));
++        return _mm256_mul_ps(det_div256_ps(_mm256_add_ps(coord, _mm256_set1_ps(1)), _mm256_set1_ps(2)), _mm256_sub_ps(length, _mm256_set1_ps(1)));
+     }
+ #endif // __AVX__
+     float operator()(int length, float coord)
+@@ -27,7 +27,7 @@ struct grid_sample_unormalize</*align_corner*/ false>
+ #if __AVX__
+     __m256 operator()(__m256 length, __m256 coord)
+     {
+-        return _mm256_div_ps(_mm256_comp_fmsub_ps(_mm256_add_ps(coord, _mm256_set1_ps(1)), length, _mm256_set1_ps(1)), _mm256_set1_ps(2));
++        return det_div256_ps(_mm256_comp_fmsub_ps(_mm256_add_ps(coord, _mm256_set1_ps(1)), length, _mm256_set1_ps(1)), _mm256_set1_ps(2));
+     }
+ #endif // __AVX__
+     float operator()(int length, float coord)
+diff --git a/src/layer/x86/groupnorm_bf16s.h b/src/layer/x86/groupnorm_bf16s.h
+index a8bcbe01..75779e8c 100644
+--- a/src/layer/x86/groupnorm_bf16s.h
++++ b/src/layer/x86/groupnorm_bf16s.h
+@@ -190,7 +190,7 @@ static void groupnorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const f
+         var += _mm_reduce_add_ps(_var);
+ #endif // __SSE2__
+ 
+-        var = 1.f / sqrtf(var / (channels * size) + eps);
++        var = det_rsqrt_scalar(det_div_scalar(var, (float)(channels * size)) + eps);
+         mean = mean * var;
+ #if __SSE2__
+         _var = _mm_set1_ps(var);
+diff --git a/src/layer/x86/groupnorm_fp32.h b/src/layer/x86/groupnorm_fp32.h
+index 0f57fbaa..15820341 100644
+--- a/src/layer/x86/groupnorm_fp32.h
++++ b/src/layer/x86/groupnorm_fp32.h
+@@ -155,7 +155,7 @@ static void groupnorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+         var += _mm_reduce_add_ps(_var);
+ #endif // __SSE2__
+ 
+-        var = 1.f / sqrtf(var / (channels * size) + eps);
++        var = det_rsqrt_scalar(det_div_scalar(var, (float)(channels * size)) + eps);
+         mean = mean * var;
+ #if __SSE2__
+         _var = _mm_set1_ps(var);
+diff --git a/src/layer/x86/instancenorm_fp32.h b/src/layer/x86/instancenorm_fp32.h
+index 009e96fc..cb3b75b0 100644
+--- a/src/layer/x86/instancenorm_fp32.h
++++ b/src/layer/x86/instancenorm_fp32.h
+@@ -137,12 +137,12 @@ static void instancenorm_fp32(Mat& bottom_top_blob, float eps, int affine, const
+             float gamma = gamma_data[q];
+             float beta = beta_data[q];
+ 
+-            a = gamma / (sqrtf(var + eps));
++            a = det_div_scalar(gamma, det_sqrt_scalar(var + eps));
+             b = -mean * a + beta;
+         }
+         else
+         {
+-            a = 1.f / (sqrtf(var + eps));
++            a = det_rsqrt_scalar(var + eps);
+             b = -mean * a;
+         }
+ 
+diff --git a/src/layer/x86/instancenorm_x86.cpp b/src/layer/x86/instancenorm_x86.cpp
+index 3adb50e1..12a5763b 100644
+--- a/src/layer/x86/instancenorm_x86.cpp
++++ b/src/layer/x86/instancenorm_x86.cpp
+@@ -67,12 +67,12 @@ int InstanceNorm_x86::forward_inplace_bf16s(Mat& bottom_top_blob, const Option&
+             float gamma = gamma_data[q];
+             float beta = beta_data[q];
+ 
+-            a = gamma / (sqrtf(var + eps));
++            a = det_div_scalar(gamma, det_sqrt_scalar(var + eps));
+             b = -mean * a + beta;
+         }
+         else
+         {
+-            a = 1.f / (sqrtf(var + eps));
++            a = det_rsqrt_scalar(var + eps);
+             b = -mean * a;
+         }
+ 
 diff --git a/src/layer/x86/intel_rcp_ps_table.h b/src/layer/x86/intel_rcp_ps_table.h
 new file mode 100644
-index 0000000..ce738be
+index 00000000..583bf51c
 --- /dev/null
 +++ b/src/layer/x86/intel_rcp_ps_table.h
-@@ -0,0 +1,17 @@
-+// Deterministic software emulation of the x86 RCPPS approximation.
+@@ -0,0 +1,118 @@
++// Deterministic software emulation of the x86 RCPPS approximation and
++// fast-math division lowering.
 +//
 +// Intel's RCPPS result for a finite normal input depends only on the sign,
 +// exponent and the top 11 mantissa bits; it returns a 12-bit-mantissa result
 +// from a fixed 2048-entry table. AMD implements the same architectural
 +// instruction with different low bits, which flips borderline CTC tokens
 +// against the pinned Rust/ncnn recognition baseline. Reproducing the Intel
-+// table in cpu.cpp makes host OCR byte-identical on every x86 CPU.
++// table in cpu.cpp and using it for GCC's fast-math reciprocal/division
++// lowering makes host OCR byte-identical on every x86 CPU.
 +
 +#ifndef NCNN_INTEL_RCP_PS_TABLE_H
 +#define NCNN_INTEL_RCP_PS_TABLE_H
 +
 +#include <stdint.h>
 +
++#if defined(__SSE2__)
++#include <emmintrin.h>
++#if defined(__AVX__)
++#include <immintrin.h>
++#endif
++#endif
++
 +uint32_t ncnn_det_intel_rcp_bits(uint32_t b);
 +
++#if defined(__GNUC__) || defined(__clang__)
++#define NCNN_DET_FORCEINLINE static inline __attribute__((always_inline))
++#else
++#define NCNN_DET_FORCEINLINE static inline
++#endif
++
++#if defined(__SSE2__)
++NCNN_DET_FORCEINLINE __m128 _det_intel_rcp_ps(const __m128& x)
++{
++    uint32_t in[4];
++    uint32_t out[4];
++    _mm_storeu_si128((__m128i*)in, _mm_castps_si128(x));
++    for (int k = 0; k < 4; k++)
++        out[k] = ncnn_det_intel_rcp_bits(in[k]);
++    return _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)out));
++}
++
++NCNN_DET_FORCEINLINE __m128 det_div_ps(const __m128& a, const __m128& b)
++{
++    __m128 y = _det_intel_rcp_ps(b);
++    __m128 t = b;
++    __m128 s = y;
++#if defined(__AVX__)
++    __asm__("vmulps %[y], %[t], %[t]\n\t"
++            "vmulps %[y], %[t], %[t]\n\t"
++            "vaddps %[y], %[s], %[s]\n\t"
++            "vsubps %[t], %[s], %[s]\n\t"
++            "vmulps %[a], %[s], %[s]"
++            : [t] "+v"(t), [s] "+v"(s)
++            : [a] "v"(a), [y] "v"(y));
++#else
++    __asm__("mulps %[y], %[t]\n\t"
++            "mulps %[y], %[t]\n\t"
++            "addps %[y], %[s]\n\t"
++            "subps %[t], %[s]\n\t"
++            "mulps %[a], %[s]"
++            : [t] "+x"(t), [s] "+x"(s)
++            : [a] "x"(a), [y] "x"(y));
++#endif
++    return s;
++}
++
++NCNN_DET_FORCEINLINE float det_div_scalar(float a, float b)
++{
++    __m128 r = det_div_ps(_mm_set_ss(a), _mm_set_ss(b));
++    return _mm_cvtss_f32(r);
++}
++
++NCNN_DET_FORCEINLINE float det_sqrt_scalar(float x)
++{
++    __m128 v = _mm_set_ss(x);
++#if defined(__AVX__)
++    __asm__("vsqrtss %[v], %[v], %[v]" : [v] "+v"(v));
++#else
++    __asm__("sqrtss %[v], %[v]" : [v] "+x"(v));
++#endif
++    return _mm_cvtss_f32(v);
++}
++
++NCNN_DET_FORCEINLINE float det_rsqrt_scalar(float x)
++{
++    return det_div_scalar(1.f, det_sqrt_scalar(x));
++}
++#endif // __SSE2__
++
++#if defined(__AVX__)
++NCNN_DET_FORCEINLINE __m256 _det_intel_rcp256_ps(const __m256& x)
++{
++    __m128 lo = _mm256_castps256_ps128(x);
++    __m128 hi = _mm256_extractf128_ps(x, 1);
++    return _mm256_insertf128_ps(_mm256_castps128_ps256(_det_intel_rcp_ps(lo)), _det_intel_rcp_ps(hi), 1);
++}
++
++NCNN_DET_FORCEINLINE __m256 det_div256_ps(const __m256& a, const __m256& b)
++{
++    __m256 y = _det_intel_rcp256_ps(b);
++    __m256 t = b;
++    __m256 s = y;
++    __asm__("vmulps %[y], %[t], %[t]\n\t"
++            "vmulps %[y], %[t], %[t]\n\t"
++            "vaddps %[y], %[s], %[s]\n\t"
++            "vsubps %[t], %[s], %[s]\n\t"
++            "vmulps %[a], %[s], %[s]"
++            : [t] "+v"(t), [s] "+v"(s)
++            : [a] "v"(a), [y] "v"(y));
++    return s;
++}
++
++#endif // __AVX__
++
++#undef NCNN_DET_FORCEINLINE
++
 +#endif // NCNN_INTEL_RCP_PS_TABLE_H
+diff --git a/src/layer/x86/layernorm_bf16s.h b/src/layer/x86/layernorm_bf16s.h
+index d59e1f33..165712bd 100644
+--- a/src/layer/x86/layernorm_bf16s.h
++++ b/src/layer/x86/layernorm_bf16s.h
+@@ -127,7 +127,7 @@ static void layernorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const f
+         }
+ #endif // __AVX512F__
+         __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+-        _mean_avx = _mm256_div_ps(_mean_avx, _elemcount);
++        _mean_avx = det_div256_ps(_mean_avx, _elemcount);
+ #if __AVX512F__
+         _mean_avx512 = combine8x2_ps(_mean_avx, _mean_avx);
+ #endif // __AVX512F__
+@@ -152,7 +152,7 @@ static void layernorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const f
+         }
+ #endif // __AVX__
+         __m128 _elemcount = _mm_set1_ps((float)elemcount);
+-        _mean = _mm_div_ps(_mean, _elemcount);
++        _mean = det_div_ps(_mean, _elemcount);
+ #if __AVX__
+         _mean_avx = combine4x2_ps(_mean, _mean);
+ #if __AVX512F__
+@@ -258,7 +258,7 @@ static void layernorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const f
+ #endif // __AVX512F__
+         __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+         __m256 _eps = _mm256_set1_ps(eps);
+-        _var_avx = _mm256_div_ps(_var_avx, _elemcount);
++        _var_avx = det_div256_ps(_var_avx, _elemcount);
+         _var_avx = _mm256_add_ps(_var_avx, _eps);
+         _var_avx = _mm256_comp_rsqrt_ps(_var_avx);
+         _mean_avx = _mm256_mul_ps(_mean_avx, _var_avx);
+@@ -288,7 +288,7 @@ static void layernorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const f
+ #endif // __AVX__
+         __m128 _elemcount = _mm_set1_ps((float)elemcount);
+         __m128 _eps = _mm_set1_ps(eps);
+-        _var = _mm_div_ps(_var, _elemcount);
++        _var = det_div_ps(_var, _elemcount);
+         _var = _mm_add_ps(_var, _eps);
+         _var = _mm_comp_rsqrt_ps(_var);
+         _mean = _mm_mul_ps(_mean, _var);
+@@ -313,7 +313,7 @@ static void layernorm_bf16s(unsigned short* ptr, const float* gamma_ptr, const f
+ #endif // __AVX__
+         var += _mm_reduce_add_ps(_var);
+ #endif // __SSE2__
+-        var = 1.f / sqrtf(var / elemcount + eps);
++        var = det_div_scalar(1.f, _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(var / elemcount + eps))));
+         mean = mean * var;
+ #if __SSE2__
+         _var = _mm_set1_ps(var);
+diff --git a/src/layer/x86/layernorm_fp32.h b/src/layer/x86/layernorm_fp32.h
+index 07ec7495..2fe14cbc 100644
+--- a/src/layer/x86/layernorm_fp32.h
++++ b/src/layer/x86/layernorm_fp32.h
+@@ -93,7 +93,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+ #endif // __AVX512F__
+ 
+         __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+-        _mean_avx = _mm256_div_ps(_mean_avx, _elemcount);
++        _mean_avx = det_div256_ps(_mean_avx, _elemcount);
+ #if __AVX512F__
+         _mean_avx512 = combine8x2_ps(_mean_avx, _mean_avx);
+ #endif // __AVX512F__
+@@ -119,7 +119,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+ #endif // __AVX__
+ 
+         __m128 _elemcount = _mm_set1_ps((float)elemcount);
+-        _mean = _mm_div_ps(_mean, _elemcount);
++        _mean = det_div_ps(_mean, _elemcount);
+ #if __AVX__
+         _mean_avx = combine4x2_ps(_mean, _mean);
+ #if __AVX512F__
+@@ -227,7 +227,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+ 
+         __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+         __m256 _eps = _mm256_set1_ps(eps);
+-        _var_avx = _mm256_div_ps(_var_avx, _elemcount);
++        _var_avx = det_div256_ps(_var_avx, _elemcount);
+         _var_avx = _mm256_add_ps(_var_avx, _eps);
+         _var_avx = _mm256_comp_rsqrt_ps(_var_avx);
+         _mean_avx = _mm256_mul_ps(_mean_avx, _var_avx);
+@@ -258,7 +258,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+ 
+         __m128 _elemcount = _mm_set1_ps((float)elemcount);
+         __m128 _eps = _mm_set1_ps(eps);
+-        _var = _mm_div_ps(_var, _elemcount);
++        _var = det_div_ps(_var, _elemcount);
+         _var = _mm_add_ps(_var, _eps);
+         _var = _mm_comp_rsqrt_ps(_var);
+         _mean = _mm_mul_ps(_mean, _var);
+@@ -284,7 +284,7 @@ static void layernorm(float* ptr, const float* gamma_ptr, const float* beta_ptr,
+         var += _mm_reduce_add_ps(_var);
+ #endif // __SSE2__
+ 
+-        var = 1.f / sqrtf(var / elemcount + eps);
++        var = det_div_scalar(1.f, _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(var / elemcount + eps))));
+         mean = mean * var;
+ #if __SSE2__
+         _var = _mm_set1_ps(var);
+diff --git a/src/layer/x86/normalize_fp32.h b/src/layer/x86/normalize_fp32.h
+index 135fceca..e798218b 100644
+--- a/src/layer/x86/normalize_fp32.h
++++ b/src/layer/x86/normalize_fp32.h
+@@ -47,7 +47,7 @@ static void normalize_coeffs(float* square_sum, int size, float eps, int eps_mod
+         for (; i < size; i++)
+         {
+             float ssum = ptr[0];
+-            ssum = 1.f / sqrtf(ssum + eps);
++            ssum = det_rsqrt_scalar(ssum + eps);
+             ptr[0] = ssum;
+             ptr++;
+         }
+@@ -89,7 +89,7 @@ static void normalize_coeffs(float* square_sum, int size, float eps, int eps_mod
+         for (; i < size; i++)
+         {
+             float ssum = ptr[0];
+-            ssum = 1.f / std::max(sqrtf(ssum), eps);
++            ssum = det_div_scalar(1.f, std::max(det_sqrt_scalar(ssum), eps));
+             ptr[0] = ssum;
+             ptr++;
+         }
+@@ -131,7 +131,7 @@ static void normalize_coeffs(float* square_sum, int size, float eps, int eps_mod
+         for (; i < size; i++)
+         {
+             float ssum = ptr[0];
+-            ssum = 1.f / sqrtf(std::max(ssum, eps));
++            ssum = det_rsqrt_scalar(std::max(ssum, eps));
+             ptr[0] = ssum;
+             ptr++;
+         }
+@@ -223,11 +223,11 @@ static int normalize_fp32(Mat& bottom_top_blob, const Mat& scale_data, int acros
+         }
+ 
+         if (eps_mode == 0) // caffe/mxnet
+-            a = 1.f / sqrtf(a + eps);
++            a = det_rsqrt_scalar(a + eps);
+         else if (eps_mode == 1) // pytorch
+-            a = 1.f / std::max(sqrtf(a), eps);
++            a = det_div_scalar(1.f, std::max(det_sqrt_scalar(a), eps));
+         else // if (eps_mode == 2) // tensorflow
+-            a = 1.f / sqrtf(std::max(a, eps));
++            a = det_rsqrt_scalar(std::max(a, eps));
+ 
+         #pragma omp parallel for num_threads(opt.num_threads)
+         for (int q = 0; q < channels; q++)
+@@ -390,11 +390,11 @@ static int normalize_fp32(Mat& bottom_top_blob, const Mat& scale_data, int acros
+                     __m256 _one = _mm256_set1_ps(1.f);
+ 
+                     if (eps_mode == 0) // caffe/mxnet
+-                        _ssum_avx = _mm256_div_ps(_one, _mm256_sqrt_ps(_mm256_add_ps(_ssum_avx, _eps)));
++                        _ssum_avx = det_div256_ps(_one, _mm256_sqrt_ps(_mm256_add_ps(_ssum_avx, _eps)));
+                     else if (eps_mode == 1) // pytorch
+-                        _ssum_avx = _mm256_div_ps(_one, _mm256_max_ps(_eps, _mm256_sqrt_ps(_ssum_avx)));
++                        _ssum_avx = det_div256_ps(_one, _mm256_max_ps(_eps, _mm256_sqrt_ps(_ssum_avx)));
+                     else // if (eps_mode == 2) // tensorflow
+-                        _ssum_avx = _mm256_div_ps(_one, _mm256_sqrt_ps(_mm256_max_ps(_eps, _ssum_avx)));
++                        _ssum_avx = det_div256_ps(_one, _mm256_sqrt_ps(_mm256_max_ps(_eps, _ssum_avx)));
+ 
+                     __m256 _scale = channel_shared ? _mm256_set1_ps(scale_ptr[0]) : _mm256_loadu_ps(scale_ptr);
+                     _ssum_avx = _mm256_mul_ps(_ssum_avx, _scale);
+@@ -409,11 +409,11 @@ static int normalize_fp32(Mat& bottom_top_blob, const Mat& scale_data, int acros
+                     __m128 _one = _mm_set1_ps(1.f);
+ 
+                     if (eps_mode == 0) // caffe/mxnet
+-                        _ssum = _mm_div_ps(_one, _mm_sqrt_ps(_mm_add_ps(_ssum, _eps)));
++                        _ssum = det_div_ps(_one, _mm_sqrt_ps(_mm_add_ps(_ssum, _eps)));
+                     else if (eps_mode == 1) // pytorch
+-                        _ssum = _mm_div_ps(_one, _mm_max_ps(_eps, _mm_sqrt_ps(_ssum)));
++                        _ssum = det_div_ps(_one, _mm_max_ps(_eps, _mm_sqrt_ps(_ssum)));
+                     else // if (eps_mode == 2) // tensorflow
+-                        _ssum = _mm_div_ps(_one, _mm_sqrt_ps(_mm_max_ps(_eps, _ssum)));
++                        _ssum = det_div_ps(_one, _mm_sqrt_ps(_mm_max_ps(_eps, _ssum)));
+ 
+                     __m128 _scale = channel_shared ? _mm_set1_ps(scale_ptr[0]) : _mm_loadu_ps(scale_ptr);
+                     _ssum = _mm_mul_ps(_ssum, _scale);
+@@ -432,11 +432,11 @@ static int normalize_fp32(Mat& bottom_top_blob, const Mat& scale_data, int acros
+ #endif // __SSE2__
+ 
+                     if (eps_mode == 0) // caffe/mxnet
+-                        ssum = 1.f / sqrtf(ssum + eps);
++                        ssum = det_rsqrt_scalar(ssum + eps);
+                     else if (eps_mode == 1) // pytorch
+-                        ssum = 1.f / std::max(sqrtf(ssum), eps);
++                        ssum = det_div_scalar(1.f, std::max(det_sqrt_scalar(ssum), eps));
+                     else // if (eps_mode == 2) // tensorflow
+-                        ssum = 1.f / sqrtf(std::max(ssum, eps));
++                        ssum = det_rsqrt_scalar(std::max(ssum, eps));
+                     ssum *= scale_ptr[0];
+ #if __SSE2__
+                     _ssum = _mm_set1_ps(ssum);
+diff --git a/src/layer/x86/reduction_x86.cpp b/src/layer/x86/reduction_x86.cpp
+index f8e6d46e..7f5730db 100644
+--- a/src/layer/x86/reduction_x86.cpp
++++ b/src/layer/x86/reduction_x86.cpp
+@@ -79,7 +79,7 @@ int Reduction_x86::forward(const Mat& bottom_blob, Mat& top_blob, const Option&
+         {
+             float* ptr = top_blob.channel(q);
+             for (int i = 0; i < size; i++)
+-                ptr[i] = sqrtf(ptr[i] < FLT_MIN ? 0.f : ptr[i]);
++                ptr[i] = det_sqrt_scalar(ptr[i] < FLT_MIN ? 0.f : ptr[i]);
+         }
+     }
+ 
+diff --git a/src/layer/x86/rmsnorm_bf16s.h b/src/layer/x86/rmsnorm_bf16s.h
+index 3d878ac6..96822ddc 100644
+--- a/src/layer/x86/rmsnorm_bf16s.h
++++ b/src/layer/x86/rmsnorm_bf16s.h
+@@ -132,7 +132,7 @@ static void rmsnorm_bf16s(unsigned short* ptr, const float* gamma_ptr, float eps
+ #endif // __AVX512F__
+         __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+         __m256 _eps = _mm256_set1_ps(eps);
+-        _rms_avx = _mm256_div_ps(_rms_avx, _elemcount);
++        _rms_avx = det_div256_ps(_rms_avx, _elemcount);
+         _rms_avx = _mm256_add_ps(_rms_avx, _eps);
+         _rms_avx = _mm256_comp_rsqrt_ps(_rms_avx);
+ #if __AVX512F__
+@@ -160,7 +160,7 @@ static void rmsnorm_bf16s(unsigned short* ptr, const float* gamma_ptr, float eps
+ #endif // __AVX__
+         __m128 _elemcount = _mm_set1_ps((float)elemcount);
+         __m128 _eps = _mm_set1_ps(eps);
+-        _rms = _mm_div_ps(_rms, _elemcount);
++        _rms = det_div_ps(_rms, _elemcount);
+         _rms = _mm_add_ps(_rms, _eps);
+         _rms = _mm_comp_rsqrt_ps(_rms);
+ #if __AVX__
+@@ -182,7 +182,7 @@ static void rmsnorm_bf16s(unsigned short* ptr, const float* gamma_ptr, float eps
+ #endif // __AVX__
+         rms += _mm_reduce_add_ps(_rms);
+ #endif // __SSE2__
+-        rms = 1.f / sqrtf(rms / elemcount + eps);
++        rms = det_rsqrt_scalar(rms / elemcount + eps);
+ #if __SSE2__
+         _rms = _mm_set1_ps(rms);
+ #if __AVX__
+diff --git a/src/layer/x86/rmsnorm_fp32.h b/src/layer/x86/rmsnorm_fp32.h
+index 5aa0793b..e4b0bd1b 100644
+--- a/src/layer/x86/rmsnorm_fp32.h
++++ b/src/layer/x86/rmsnorm_fp32.h
+@@ -160,7 +160,7 @@ static void rmsnorm(float* ptr, const float* gamma_ptr, float eps, int elemcount
+         __m256 _elemcount = _mm256_set1_ps((float)elemcount);
+         __m256 _eps = _mm256_set1_ps(eps);
+ 
+-        _rms_avx = _mm256_div_ps(_rms_avx, _elemcount);
++        _rms_avx = det_div256_ps(_rms_avx, _elemcount);
+         _rms_avx = _mm256_add_ps(_rms_avx, _eps);
+ 
+         _rms_avx = _mm256_comp_rsqrt_ps(_rms_avx);
+@@ -191,7 +191,7 @@ static void rmsnorm(float* ptr, const float* gamma_ptr, float eps, int elemcount
+         __m128 _elemcount = _mm_set1_ps((float)elemcount);
+         __m128 _eps = _mm_set1_ps(eps);
+ 
+-        _rms = _mm_div_ps(_rms, _elemcount);
++        _rms = det_div_ps(_rms, _elemcount);
+         _rms = _mm_add_ps(_rms, _eps);
+ 
+         _rms = _mm_comp_rsqrt_ps(_rms);
+@@ -215,7 +215,7 @@ static void rmsnorm(float* ptr, const float* gamma_ptr, float eps, int elemcount
+         rms += _mm_reduce_add_ps(_rms);
+ #endif // __SSE2__
+ 
+-        rms = 1.f / sqrtf(rms / elemcount + eps);
++        rms = det_rsqrt_scalar(det_div_scalar(rms, (float)elemcount) + eps);
+ #if __SSE2__
+         _rms = _mm_set1_ps(rms);
+ #if __AVX__
+diff --git a/src/layer/x86/sdpa_prefill.h b/src/layer/x86/sdpa_prefill.h
+index f419a610..4143ad44 100644
+--- a/src/layer/x86/sdpa_prefill.h
++++ b/src/layer/x86/sdpa_prefill.h
+@@ -397,7 +397,7 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
+         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
+         __m256 _nonzero = _mm256_cmp_ps(_l, _mm256_setzero_ps(), _CMP_NEQ_OQ);
+         __m256 _denom = _mm256_blendv_ps(_mm256_set1_ps(1.f), _l, _nonzero);
+-        __m256 _scale = _mm256_and_ps(_mm256_div_ps(_mm256_set1_ps(1.f), _denom), _nonzero);
++        __m256 _scale = _mm256_and_ps(det_div256_ps(_mm256_set1_ps(1.f), _denom), _nonzero);
+ 
+         int d = 0;
+         for (; d + 7 < value_dim; d += 8)
+@@ -447,7 +447,7 @@ static void sdpa_store_output_tile(const Mat& outT, const Mat& lT, Mat& top_blob
+         float* p0 = top_blob_ptr + (size_t)(i0 + ii) * out_hstep;
+         __m128 _nonzero = _mm_cmpneq_ps(_l, _mm_setzero_ps());
+         __m128 _denom = _mm_or_ps(_mm_and_ps(_nonzero, _l), _mm_andnot_ps(_nonzero, _mm_set1_ps(1.f)));
+-        __m128 _scale = _mm_and_ps(_mm_div_ps(_mm_set1_ps(1.f), _denom), _nonzero);
++        __m128 _scale = _mm_and_ps(det_div_ps(_mm_set1_ps(1.f), _denom), _nonzero);
+ 
+         int d = 0;
+         for (; d + 3 < value_dim; d += 4)
+diff --git a/src/layer/x86/sdpa_x86.cpp b/src/layer/x86/sdpa_x86.cpp
+index 84ecf344..9a9d928a 100644
+--- a/src/layer/x86/sdpa_x86.cpp
++++ b/src/layer/x86/sdpa_x86.cpp
+@@ -207,7 +207,7 @@ int SDPA_x86::forward(const std::vector<Mat>& bottom_blobs, std::vector<Mat>& to
+         if (top_blob.empty())
+             return -100;
+ 
+-        const float _scale = scale == 0.f ? 1.f / sqrtf(embed_dim) : scale;
++        const float _scale = scale == 0.f ? det_div_scalar(1.f, det_sqrt_scalar((float)embed_dim)) : scale;
+         if (fp32)
+         {
+             if (kv_cache)
+diff --git a/src/layer/x86/sigmoid_bf16s.h b/src/layer/x86/sigmoid_bf16s.h
+index 991fa1c2..bf7b4594 100644
+--- a/src/layer/x86/sigmoid_bf16s.h
++++ b/src/layer/x86/sigmoid_bf16s.h
+@@ -100,7 +100,7 @@ static void sigmoid_bf16s(Mat& a, const Option& opt)
+         for (; i + 7 < size; i += 8)
+         {
+             __m256 _p = bfloat2float_avx(_mm_loadu_si128((const __m128i*)ptr));
+-            _p = _mm256_div_ps(_one_avx, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
++            _p = det_div256_ps(_one_avx, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
+             _mm_storeu_si128((__m128i*)ptr, float2bfloat_avx(_p));
+             ptr += 8;
+         }
+@@ -109,7 +109,7 @@ static void sigmoid_bf16s(Mat& a, const Option& opt)
+         for (; i + 3 < size; i += 4)
+         {
+             __m128 _p = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)ptr));
+-            _p = _mm_div_ps(_one, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
++            _p = det_div_ps(_one, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
+             _mm_storel_epi64((__m128i*)ptr, float2bfloat_sse(_p));
+             ptr += 4;
+         }
+@@ -120,7 +120,7 @@ static void sigmoid_bf16s(Mat& a, const Option& opt)
+         for (; i + 3 < size; i += 4)
+         {
+             __m128 _p = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)ptr));
+-            _p = _mm_div_ps(_one, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
++            _p = det_div_ps(_one, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
+             _mm_storel_epi64((__m128i*)ptr, float2bfloat_sse(_p));
+             ptr += 4;
+         }
+diff --git a/src/layer/x86/sigmoid_fp32.h b/src/layer/x86/sigmoid_fp32.h
+index a7fa01ec..73587853 100644
+--- a/src/layer/x86/sigmoid_fp32.h
++++ b/src/layer/x86/sigmoid_fp32.h
+@@ -64,7 +64,7 @@ static void sigmoid_fp32(Mat& bottom_top_blob, const Option& opt)
+         for (; i + 7 < size; i += 8)
+         {
+             __m256 _p = _mm256_loadu_ps(ptr);
+-            _p = _mm256_div_ps(_one_avx, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
++            _p = det_div256_ps(_one_avx, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
+             _mm256_storeu_ps(ptr, _p);
+             ptr += 8;
+         }
+@@ -74,7 +74,7 @@ static void sigmoid_fp32(Mat& bottom_top_blob, const Option& opt)
+         for (; i + 3 < size; i += 4)
+         {
+             __m128 _p = _mm_load_ps(ptr);
+-            _p = _mm_div_ps(_one, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
++            _p = det_div_ps(_one, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
+             _mm_store_ps(ptr, _p);
+             ptr += 4;
+         }
+diff --git a/src/layer/x86/softmax_bf16s.h b/src/layer/x86/softmax_bf16s.h
+index 9d61643b..9d2f4a87 100644
+--- a/src/layer/x86/softmax_bf16s.h
++++ b/src/layer/x86/softmax_bf16s.h
+@@ -305,7 +305,7 @@ static void softmax_bf16s(unsigned short* _ptr, int elemcount, int elempack)
+         sum += _mm_reduce_add_ps(_sum);
+ #endif // __SSE2__
+ 
+-        sum = 1.f / sum;
++        sum = det_div_scalar(1.f, sum);
+ 
+ #if __SSE2__
+         _sum = _mm_set1_ps(sum);
+@@ -434,7 +434,7 @@ static void softmax_bf16s_pack16(unsigned short* _ptr, int elemcount, size_t str
+         }
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+@@ -564,7 +564,7 @@ static void softmax_bf16s_pack8(unsigned short* _ptr, int elemcount, size_t stri
+         }
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+@@ -696,7 +696,7 @@ static void softmax_bf16s_pack4(unsigned short* _ptr, int elemcount, size_t stri
+         }
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+@@ -908,7 +908,7 @@ static void softmax_bf16s_pack1(unsigned short* _ptr, int elemcount, size_t stri
+ #endif // __SSE2__
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+diff --git a/src/layer/x86/softmax_fp32.h b/src/layer/x86/softmax_fp32.h
+index 69c3751d..e40e8e41 100644
+--- a/src/layer/x86/softmax_fp32.h
++++ b/src/layer/x86/softmax_fp32.h
+@@ -259,7 +259,7 @@ static void softmax(float* _ptr, int elemcount, int elempack)
+         sum += _mm_reduce_add_ps(_sum);
+ #endif // __SSE2__
+ 
+-        sum = 1.f / sum;
++        sum = det_div_scalar(1.f, sum);
+ 
+ #if __SSE2__
+         _sum = _mm_set1_ps(sum);
+@@ -568,7 +568,7 @@ static void softmax_pack16(float* _ptr, int elemcount, size_t stride, int size1,
+         }
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+@@ -927,7 +927,7 @@ static void softmax_pack8(float* _ptr, int elemcount, size_t stride, int size1,
+         }
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+@@ -1276,7 +1276,7 @@ static void softmax_pack4(float* _ptr, int elemcount, size_t stride, int size1,
+         }
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+@@ -1530,7 +1530,7 @@ static void softmax_pack1(float* _ptr, int elemcount, size_t stride, int size1,
+ #endif // __SSE2__
+         for (; j < size1; j++)
+         {
+-            *sumptr = 1.f / *sumptr;
++            *sumptr = det_div_scalar(1.f, *sumptr);
+             sumptr++;
+         }
+     }
+diff --git a/src/layer/x86/sse_mathfun.h b/src/layer/x86/sse_mathfun.h
+index eba72fe5..08158190 100644
+--- a/src/layer/x86/sse_mathfun.h
++++ b/src/layer/x86/sse_mathfun.h
+@@ -327,7 +327,7 @@ static inline v4sf tanh_ps(const v4sf& x)
+     q = _mm_comp_fmadd_ps(q, value_squared, *(v4sf*)_ps_cephes_tanh_p9);
+     q = _mm_comp_fmadd_ps(q, value_squared, *(v4sf*)_ps_cephes_tanh_p6);
+ 
+-    v4sf dst = _mm_div_ps(p, q);
++    v4sf dst = det_div_ps(p, q);
+     return dst;
+ }
+ 
+@@ -788,7 +788,7 @@ static NCNN_FORCEINLINE __m128 tan_ps(const __m128& x)
+     __m128 mask = _mm_cmpeq_ps(ycos, _mm_setzero_ps());
+     __m128 _tmp = _mm_and_ps(eps, mask);
+     ycos = _mm_add_ps(ycos, _tmp);
+-    __m128 ytan = _mm_div_ps(ysin, ycos);
++    __m128 ytan = det_div_ps(ysin, ycos);
+     return ytan;
+ }
+ 
+@@ -1084,7 +1084,7 @@ static NCNN_FORCEINLINE __m128 atan_ps(const __m128& x)
+     // x1 = (is_small_input ? -1.0f : absolute);
+     // x2 = (is_small_input ? absolute : 1.0f)
+     // input_approx = x1 / x2;
+-    __m128 input_approx = _mm_div_ps(
++    __m128 input_approx = det_div_ps(
+                               _mm_or_ps(
+                                   _mm_and_ps(is_small_input, magic_negative_one),
+                                   _mm_andnot_ps(is_small_input, absolute)),
+@@ -1181,7 +1181,7 @@ static NCNN_FORCEINLINE __m128 atan2_ps(const __m128& y, const __m128& x)
+ 
+     // normal_result = (atan(y / x) + pi_additions);
+     __m128 normal_result = _mm_add_ps(
+-                               atan_ps(_mm_div_ps(y, x)),
++                               atan_ps(det_div_ps(y, x)),
+                                pi_additions);
+ 
+     // negative_mask_full_x = ((negative_mask_x | PI) < 0.0f);
+@@ -1223,7 +1223,7 @@ static NCNN_FORCEINLINE __m128 trunc_ps(const __m128& x)
+ 
+ static NCNN_FORCEINLINE __m128 fmod_ps(const __m128& x, const __m128& y)
+ {
+-    __m128 q = _mm_div_ps(x, y);
++    __m128 q = det_div_ps(x, y);
+     __m128 tq = trunc_ps(q);
+     return _mm_sub_ps(x, _mm_mul_ps(tq, y));
+ }
+@@ -1326,13 +1326,13 @@ static NCNN_FORCEINLINE __m128 atanh_ps(const __m128& x)
+ 
+ static NCNN_FORCEINLINE __m128 floor_divide_ps(const __m128& x, const __m128& y)
+ {
+-    __m128 q = _mm_div_ps(x, y);
++    __m128 q = det_div_ps(x, y);
+     return floor_ps(q);
+ }
+ 
+ static NCNN_FORCEINLINE __m128 remainder_ps(const __m128& x, const __m128& y)
+ {
+-    __m128 q = _mm_div_ps(x, y);
++    __m128 q = det_div_ps(x, y);
+     __m128 rq = round_ps(q);
+     return _mm_sub_ps(x, _mm_mul_ps(rq, y));
+ }
+diff --git a/src/layer/x86/swish_bf16s.h b/src/layer/x86/swish_bf16s.h
+index e42e710a..da9ec15f 100644
+--- a/src/layer/x86/swish_bf16s.h
++++ b/src/layer/x86/swish_bf16s.h
+@@ -91,7 +91,7 @@ static void swish_bf16s(Mat& a, const Option& opt)
+         for (; i + 7 < size; i += 8)
+         {
+             __m256 _p = bfloat2float_avx(_mm_loadu_si128((const __m128i*)ptr));
+-            _p = _mm256_div_ps(_p, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
++            _p = det_div256_ps(_p, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
+             _mm_storeu_si128((__m128i*)ptr, float2bfloat_avx(_p));
+             ptr += 8;
+         }
+@@ -101,7 +101,7 @@ static void swish_bf16s(Mat& a, const Option& opt)
+         for (; i + 3 < size; i += 4)
+         {
+             __m128 _p = bfloat2float_sse(_mm_loadl_epi64((const __m128i*)ptr));
+-            _p = _mm_div_ps(_p, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
++            _p = det_div_ps(_p, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
+             _mm_storel_epi64((__m128i*)ptr, float2bfloat_sse(_p));
+             ptr += 4;
+         }
+diff --git a/src/layer/x86/swish_fp32.h b/src/layer/x86/swish_fp32.h
+index c4380a72..67fc5954 100644
+--- a/src/layer/x86/swish_fp32.h
++++ b/src/layer/x86/swish_fp32.h
+@@ -56,7 +56,7 @@ static void swish_fp32(Mat& bottom_top_blob, const Option& opt)
+         for (; i + 7 < size; i += 8)
+         {
+             __m256 _p = _mm256_loadu_ps(ptr);
+-            _p = _mm256_div_ps(_p, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
++            _p = det_div256_ps(_p, _mm256_add_ps(_one_avx, exp256_ps(_mm256_sub_ps(_zero_avx, _p))));
+             _mm256_storeu_ps(ptr, _p);
+             ptr += 8;
+         }
+@@ -66,7 +66,7 @@ static void swish_fp32(Mat& bottom_top_blob, const Option& opt)
+         for (; i + 3 < size; i += 4)
+         {
+             __m128 _p = _mm_load_ps(ptr);
+-            _p = _mm_div_ps(_p, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
++            _p = det_div_ps(_p, _mm_add_ps(_one, exp_ps(_mm_sub_ps(_zero, _p))));
+             _mm_store_ps(ptr, _p);
+             ptr += 4;
+         }
+diff --git a/src/layer/x86/unaryop_functor.h b/src/layer/x86/unaryop_functor.h
+index 2cd6b9b8..aa3c0b1f 100644
+--- a/src/layer/x86/unaryop_functor.h
++++ b/src/layer/x86/unaryop_functor.h
+@@ -135,7 +135,7 @@ struct unary_op_sqrt
+ {
+     NCNN_FORCEINLINE float func(const float& x) const
+     {
+-        return (float)sqrtf(x);
++        return det_sqrt_scalar(x);
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x) const
+@@ -161,7 +161,7 @@ struct unary_op_rsqrt
+ {
+     NCNN_FORCEINLINE float func(const float& x) const
+     {
+-        return 1.f / sqrtf(x);
++        return det_rsqrt_scalar(x);
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x) const
+@@ -395,17 +395,17 @@ struct unary_op_reciprocal
+ {
+     NCNN_FORCEINLINE float func(const float& x) const
+     {
+-        return 1.f / x;
++        return det_div_scalar(1.f, x);
+     }
+ #if __SSE2__
+     NCNN_FORCEINLINE __m128 func_pack4(const __m128& x) const
+     {
+-        return _mm_div_ps(*(__m128*)_ps_1, x);
++        return det_div_ps(*(__m128*)_ps_1, x);
+     }
+ #if __AVX__
+     NCNN_FORCEINLINE __m256 func_pack8(const __m256& x) const
+     {
+-        return _mm256_div_ps(*(__m256*)_ps256_1, x);
++        return det_div256_ps(*(__m256*)_ps256_1, x);
+     }
+ #if __AVX512F__
+     NCNN_FORCEINLINE __m512 func_pack16(const __m512& x) const
+diff --git a/src/layer/x86/x86_activation.h b/src/layer/x86/x86_activation.h
+index ea06bae3..e5055e33 100644
+--- a/src/layer/x86/x86_activation.h
++++ b/src/layer/x86/x86_activation.h
+@@ -15,7 +15,7 @@
+ static NCNN_FORCEINLINE __m128 sigmoid_sse(__m128 inputs)
+ {
+     const __m128 one = _mm_set1_ps(1.0f);
+-    return _mm_div_ps(one, _mm_add_ps(one, exp_ps(_mm_sub_ps(_mm_setzero_ps(), inputs))));
++    return det_div_ps(one, _mm_add_ps(one, exp_ps(_mm_sub_ps(_mm_setzero_ps(), inputs))));
+ }
+ 
+ static NCNN_FORCEINLINE __m128 tanh_sse(__m128 inputs)
+@@ -129,7 +129,7 @@ static NCNN_FORCEINLINE __m128 activation_sse(__m128 _v, int activation_type, co
+ static NCNN_FORCEINLINE __m256 sigmoid_avx(__m256 inputs)
+ {
+     const __m256 one = _mm256_set1_ps(1.0f);
+-    return _mm256_div_ps(one, _mm256_add_ps(one, exp256_ps(_mm256_sub_ps(_mm256_setzero_ps(), inputs))));
++    return det_div256_ps(one, _mm256_add_ps(one, exp256_ps(_mm256_sub_ps(_mm256_setzero_ps(), inputs))));
+ }
+ 
+ static NCNN_FORCEINLINE __m256 tanh_avx(__m256 inputs)
 diff --git a/src/layer/x86/x86_usability.h b/src/layer/x86/x86_usability.h
-index a0c7c8f..298970e 100644
+index a0c7c8fe..8722ecbd 100644
 --- a/src/layer/x86/x86_usability.h
 +++ b/src/layer/x86/x86_usability.h
 @@ -5,6 +5,7 @@
@@ -258,20 +2735,8 @@ index a0c7c8f..298970e 100644
  #if __SSE2__
  #include <emmintrin.h>
  #if __SSSE3__
-@@ -577,9 +578,19 @@ static NCNN_FORCEINLINE __m128 _mm_comp_fmsubadd_ps(const __m128& _a, const __m1
- #endif
- }
+@@ -579,7 +580,7 @@ static NCNN_FORCEINLINE __m128 _mm_comp_fmsubadd_ps(const __m128& _a, const __m1
  
-+static NCNN_FORCEINLINE __m128 _det_intel_rcp_ps(const __m128& x)
-+{
-+    uint32_t in[4];
-+    uint32_t out[4];
-+    _mm_storeu_si128((__m128i*)in, _mm_castps_si128(x));
-+    for (int k = 0; k < 4; k++)
-+        out[k] = ncnn_det_intel_rcp_bits(in[k]);
-+    return _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)out));
-+}
-+
  static NCNN_FORCEINLINE __m128 _mm_rcp_nr_ps(const __m128& x)
  {
 -    __m128 y = _mm_rcp_ps(x);
@@ -279,7 +2744,7 @@ index a0c7c8f..298970e 100644
      __m128 t = _mm_comp_fnmadd_ps(x, y, _mm_set1_ps(2.0f));
      y = _mm_mul_ps(y, t);
      return y;
-@@ -587,28 +598,12 @@ static NCNN_FORCEINLINE __m128 _mm_rcp_nr_ps(const __m128& x)
+@@ -587,28 +588,12 @@ static NCNN_FORCEINLINE __m128 _mm_rcp_nr_ps(const __m128& x)
  
  static NCNN_FORCEINLINE __m128 _mm_comp_rsqrt1_ps(const __m128& _x)
  {
@@ -296,7 +2761,7 @@ index a0c7c8f..298970e 100644
 -    _t = _mm_comp_fnmadd_ps(_t, _y, _mm_set1_ps(3.f));
 -    _y = _mm_mul_ps(_y, _mm_mul_ps(_t, _mm_set1_ps(0.5f)));
 -    return _y;
-+    return _mm_div_ps(_mm_set1_ps(1.f), _mm_sqrt_ps(_x));
++    return det_div_ps(_mm_set1_ps(1.f), _mm_sqrt_ps(_x));
  }
  
  static NCNN_FORCEINLINE __m128 _mm_comp_rsqrt_ps(const __m128& _x)
@@ -306,21 +2771,12 @@ index a0c7c8f..298970e 100644
 -    _t = _mm_comp_fnmadd_ps(_t, _y, _mm_set1_ps(3.f));
 -    _y = _mm_mul_ps(_y, _mm_mul_ps(_t, _mm_set1_ps(0.5f)));
 -    return _y;
-+    return _mm_div_ps(_mm_set1_ps(1.f), _mm_sqrt_ps(_x));
++    return det_div_ps(_mm_set1_ps(1.f), _mm_sqrt_ps(_x));
  }
  
  static NCNN_FORCEINLINE __m128i _mm_comp_dpwssd_epi32(const __m128i& src, const __m128i& a, const __m128i& b)
-@@ -695,9 +690,16 @@ static NCNN_FORCEINLINE __m256 _mm256_comp_fmsubadd_ps(const __m256& _a, const _
- #endif
- }
+@@ -697,7 +682,7 @@ static NCNN_FORCEINLINE __m256 _mm256_comp_fmsubadd_ps(const __m256& _a, const _
  
-+static NCNN_FORCEINLINE __m256 _det_intel_rcp256_ps(const __m256& x)
-+{
-+    __m128 lo = _mm256_castps256_ps128(x);
-+    __m128 hi = _mm256_extractf128_ps(x, 1);
-+    return _mm256_insertf128_ps(_mm256_castps128_ps256(_det_intel_rcp_ps(lo)), _det_intel_rcp_ps(hi), 1);
-+}
-+
  static NCNN_FORCEINLINE __m256 _mm256_rcp_nr_ps(const __m256& x)
  {
 -    __m256 y = _mm256_rcp_ps(x);
@@ -328,7 +2784,7 @@ index a0c7c8f..298970e 100644
      __m256 t = _mm256_comp_fnmadd_ps(x, y, _mm256_set1_ps(2.0f));
      y = _mm256_mul_ps(y, t);
      return y;
-@@ -705,28 +707,12 @@ static NCNN_FORCEINLINE __m256 _mm256_rcp_nr_ps(const __m256& x)
+@@ -705,28 +690,12 @@ static NCNN_FORCEINLINE __m256 _mm256_rcp_nr_ps(const __m256& x)
  
  static NCNN_FORCEINLINE __m256 _mm256_comp_rsqrt1_ps(const __m256& _x)
  {
@@ -345,7 +2801,7 @@ index a0c7c8f..298970e 100644
 -    _t = _mm256_comp_fnmadd_ps(_t, _y, _mm256_set1_ps(3.f));
 -    _y = _mm256_mul_ps(_y, _mm256_mul_ps(_t, _mm256_set1_ps(0.5f)));
 -    return _y;
-+    return _mm256_div_ps(_mm256_set1_ps(1.f), _mm256_sqrt_ps(_x));
++    return det_div256_ps(_mm256_set1_ps(1.f), _mm256_sqrt_ps(_x));
  }
  
  static NCNN_FORCEINLINE __m256 _mm256_comp_rsqrt_ps(const __m256& _x)
@@ -355,7 +2811,7 @@ index a0c7c8f..298970e 100644
 -    _t = _mm256_comp_fnmadd_ps(_t, _y, _mm256_set1_ps(3.f));
 -    _y = _mm256_mul_ps(_y, _mm256_mul_ps(_t, _mm256_set1_ps(0.5f)));
 -    return _y;
-+    return _mm256_div_ps(_mm256_set1_ps(1.f), _mm256_sqrt_ps(_x));
++    return det_div256_ps(_mm256_set1_ps(1.f), _mm256_sqrt_ps(_x));
  }
  
  static NCNN_FORCEINLINE __m256 _mm256_fmadd_1_ps(const __m256& a, const __m256& b, float c)
