@@ -60,6 +60,25 @@ else
   echo "tree: $(git -C "$SRC" log --oneline -1)"
 fi
 
+# Local patches under patches/ncnn/ (e.g. deterministic Intel RCPPS table so
+# AVX2 host OCR is byte-identical across x86 microarchitectures).
+PATCH_DIR="$HERE/patches/ncnn"
+if [ -d "$PATCH_DIR" ]; then
+  for patch_file in "$PATCH_DIR"/*.patch; do
+    [ -f "$patch_file" ] || continue
+    patch_name=$(basename "$patch_file")
+    if git -C "$SRC" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+      echo "patch already applied: $patch_name"
+    elif git -C "$SRC" apply --check "$patch_file" >/dev/null 2>&1; then
+      git -C "$SRC" apply "$patch_file"
+      echo "patch applied: $patch_name"
+    else
+      echo "ERROR: cannot apply $patch_name to $SRC" >&2
+      exit 1
+    fi
+  done
+fi
+
 # Marker gate: the same fork patches the shipped models depend on. Without
 # these, int8 rec/det inference produces garbage or crashes; fail loudly.
 require_marker() {
@@ -74,6 +93,7 @@ require_marker() {
 require_marker "bottom_blob_3d = bottom_blob_unbordered" "int8 1x1 on flattened 1D (SE)"
 require_marker "int8_scale_term % 100" "depthwise int8 scale 201/202"
 require_marker "activation_ss" "fused GELU type 7 (rec 9=7)"
+require_marker "_det_intel_rcp_ps" "deterministic Intel RCPPS table"
 
 BUILD="$OUT/build-host"
 SRC_ABS=$(cd "$SRC" && pwd -P)
@@ -87,7 +107,8 @@ fi
 # Keep the runtime-dispatched x86 path at AVX2/FMA: the checked-in
 # recognition baseline is byte-exact for that kernel path, while AVX-512 /
 # VNNI runners select different low-bit rounding and flip borderline CTC
-# tokens. Hosts without AVX2 have not been supported targets.
+# tokens. The patched convolutiondepthwise path also replaces hardware
+# RCPPS with the pinned Intel approximation table so AMD/Intel hosts agree.
 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF \
@@ -103,8 +124,9 @@ cmake --build "$BUILD" -j"$JOBS" --target ncnn
 # the patched headers (it must be newer than them), so a stale build dir can
 # never be linked silently.
 if [ "$BUILD/src/libncnn.a" -nt "$SRC/src/layer/fused_activation.h" ] && \
-   [ "$BUILD/src/libncnn.a" -nt "$SRC/src/layer/x86/x86_activation.h" ]; then
-  echo "artifact ok: libncnn.a newer than fused-activation headers"
+   [ "$BUILD/src/libncnn.a" -nt "$SRC/src/layer/x86/x86_activation.h" ] && \
+   [ "$BUILD/src/libncnn.a" -nt "$SRC/src/layer/x86/intel_rcp_ps_table.h" ]; then
+  echo "artifact ok: libncnn.a newer than fused-activation and RCPPS-table headers"
 else
   echo "ERROR: libncnn.a is older than the fused-activation headers" >&2
   exit 1

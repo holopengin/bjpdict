@@ -54,10 +54,11 @@ tools/build_ocr_native.sh android        # -> apps/android/native/lib/
 ```
 
 Host links the committed `native/ncnn/lib/x86_64-linux/libncnn.a` (Git LFS,
-built from the pinned fork with AVX-512/VNNI dispatch disabled so the AVX2/FMA
-recognition baseline is stable); Android links the committed arm64 prebuilt.
-To rebuild host ncnn (or use a custom install), run
-`tools/build_ncnn.sh --jobs "$(nproc)"` and pass
+built from the pinned fork with AVX-512/VNNI dispatch disabled and
+`patches/ncnn/0001-deterministic-intel-rcp.patch` applied so the AVX2/FMA
+recognition baseline is byte-identical across Intel/AMD x86 CPUs); Android
+links the committed arm64 prebuilt. To rebuild host ncnn (or use a custom
+install), run `tools/build_ncnn.sh --jobs "$(nproc)"` and pass
 `NCNN_INSTALL=third_party/ncnn/install tools/build_ocr_native.sh host`.
 The host archives need a C++ stdlib (`libstdc++`, `libgomp`) at runtime. On
 NixOS the loader cannot find those from the default search path, so native

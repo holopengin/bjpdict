@@ -236,9 +236,13 @@ lookup paths are ported).
   the stale checked-in `recognition-*.json` expectations (already failing the
   current Rust `recognition_cases`) were refreshed and their
   `tests/conformance/SHA256SUMS` entries updated.
+- Host ncnn applies `patches/ncnn/0001-deterministic-intel-rcp.patch` so the
+  int8 depthwise scale path uses a pinned software table matching Intel's
+  `RCPPS` approximation instead of CPU-specific hardware low bits; Linux CI
+  recognition is byte-identical on Intel and AMD runners.
 - `packages/ocr/conformance_ocr_tests.blood` runs 27 OCR conformance cases
   (18 pure/stand-in + 9 hosted recognition); **48 / 48** conformance cases now
-  pass in Blood. `blood test` workspace: 272 tests passing; Android arm64
+  pass in Blood. `blood test` workspace: 323 tests passing; Android arm64
   cdylib links the OCR native archives and keeps 16 KiB LOAD alignment.
 
 ## Stage 3 — Shared Blood UI foundation + rich entry cards: in progress
