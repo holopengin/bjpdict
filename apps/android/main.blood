@@ -18,6 +18,7 @@ priv extern service AndroidBridge {
     fn finish() -> i32 = "bj_android_finish"
     fn pick_file(title: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "bj_android_pick_file"
     fn save_file(default_name: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "bj_android_save_file"
+    fn commit_save(path: [u8]) -> i32 = "bj_android_commit_save"
     fn launch_kind() -> i32 = "bj_android_launch_kind"
     fn launch_text(mut out: [u8]) -> u64 = "bj_android_launch_text"
     fn close_overlay() -> i32 = "bj_android_close_overlay"
@@ -167,6 +168,11 @@ pub layer Host.Android: jp.app.Clipboard, jp.app.FileDialog, jp.app.Downloader, 
         for e in extensions { ext_list.push(e.clone()) }
         let ext_csv = std.text.join(ext_list, ",")
         ab_pick_string(1u8, default_name, ext_csv)
+    }
+
+    fn commit_save(path: str) {
+        let p = ab_bytes(path.clone())
+        let _ = AndroidBridge.commit_save(p.view_of())
     }
 
     fn fetch(url: str, dest: str) -> bool fails { jp.app.DownloadError } {
@@ -444,7 +450,12 @@ pub struct OverlayState {
 }
 
 pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
-    jp.ui.overlay_view(mut v, s.model.clone(), s.layout.clone(), s.resources.clone())
+    let layout = jp.ui.OverlayLayout {
+        camera: s.controller.camera,
+        zoom_mode: jp.ui.ZoomMode.Relayout,
+        ..s.layout.clone()
+    }
+    jp.ui.overlay_view(mut v, s.model.clone(), layout, s.resources.clone())
 }
 
 pub fn overlay_on(
@@ -509,7 +520,10 @@ pub fn android_open(snapshot: [u8]) -> u64 {
             .Some(db) => {
                 let loaded = jp.app.app_bootstrap(mut db, true)
                 let prepared: jp.app.AppState = if kind == 2 {
-                    let manual = jp.app.app_manual_open(loaded)
+                    let manual = jp.app.AppState {
+                        standalone_manual: true,
+                        ..jp.app.app_manual_open(loaded)
+                    }
                     let text = ab_query_string(3u8)
                     if text.len() > 0u64 {
                         jp.app.app_manual_prefill(mut db, manual, text)
@@ -527,7 +541,7 @@ pub fn android_open(snapshot: [u8]) -> u64 {
             }
             .None => jp.app.AppState {},
         }
-        let home = HomeModel { app: app_state, booted: true }
+        let home = HomeModel { app: jp.app.AppState { mobile: true, ..app_state }, booted: true }
         let surface = ui.android.Surface.new<jp.ui.AppAction>(512u64, .Dark)
         let state = AndroidHostState {
             mode: 0u64,
@@ -746,6 +760,7 @@ priv fn apply_screenshot(
     let next = state.clone()
     let Some(frame) = ab_decode_frame(payload) else { return next }
     let dir = jp.app.AppPlatform.data_dir()
+    let settings = jp.data.AppSettings.load(dir.clone())
     let db_path = "${dir}/dictionary.sqlite"
     let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
     let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
@@ -764,6 +779,13 @@ priv fn apply_screenshot(
         next.overlay.layout.viewport_w,
         next.overlay.layout.viewport_h,
     )
+    next.overlay.controller = jp.app.overlay_controller_apply_settings(
+        next.overlay.controller,
+        settings.clone(),
+        true,
+        1.0,
+        next.overlay.layout.safe_area[0],
+    )
     next.overlay.controller = jp.app.overlay_controller_set_status(next.overlay.controller, "Recognising…".clone(), -1.0, true)
     next.overlay.controller.session.install_deinflector(.Some(deinflector))
     match db_opt {
@@ -775,15 +797,27 @@ priv fn apply_screenshot(
     match models_opt {
         .Some(models) => {
             let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
-            let pairs = jp.ocr.ocr_detect_lines(models.det, img, 0.25, 0.70, false)
+            let pairs = jp.ocr.ocr_detect_lines(
+                models.det,
+                img,
+                settings.ocr_tuning.det_thresh,
+                settings.ocr_tuning.det_unclip,
+                settings.furigana_filter_camera,
+            )
             let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
             models.close()
             let results: Vec<jp.core.LineResult> = []
             let boxes: Vec<jp.core.BoundingBox> = []
             for dl in lines {
                 boxes.push(dl.bbox)
-                match dl.line {
-                    .Some(lr) => results.push(jp.ocr.apply_blank_gaps(lr)),
+                match dl.line.clone() {
+                    .Some(lr) => {
+                        if settings.blank_gaps {
+                            results.push(jp.ocr.apply_blank_gaps(lr.clone()))
+                        } else {
+                            results.push(lr.clone())
+                        }
+                    }
                     .None => (),
                 }
             }
@@ -986,6 +1020,28 @@ priv fn handle_overlay_event(
             let applied = apply_screenshot(next, text)
             next.overlay = applied.overlay
         }
+        if a == 102 && text.len >= 8u64 {
+            let x = std.bytes.load_u32_le(text, 0u64).to_i32().to_f32() / 16.0
+            let y = std.bytes.load_u32_le(text, 4u64).to_i32().to_f32() / 16.0
+            let (ix, iy) = next.overlay.controller.session.image_from_screen(
+                x,
+                y,
+                next.overlay.controller.camera,
+            )
+            let pp = next.overlay.model.points_per_px()
+            match jp.ui.glyph_at(next.overlay.model.lines, ix * pp, iy * pp, pp) {
+                .Some(pair) => {
+                    let (c, _) = jp.app.overlay_controller_apply(
+                        next.overlay.controller,
+                        jp.ui.OverlayAction.LongPressCopy { line: pair.0, char: pair.1 },
+                    )
+                    next.overlay.controller = c.clone()
+                    next.overlay.model = jp.app.overlay_controller_model(c)
+                    next.overlay.dirty = true
+                }
+                .None => (),
+            }
+        }
     }
     if kind == ui.android.EV_EDGES {
         let rendered = apply_edges(next, text, a)
@@ -1031,6 +1087,17 @@ priv fn handle_overlay_event(
                         frame.height.to_u64(),
                     )
                     next.overlay.resources.image = .Some(id)
+                    match next.overlay.resources.diff_image {
+                        .Some(old) => wsh.release_image(old),
+                        .None => (),
+                    }
+                    let diff_bytes = jp.ui.blue_scan(frame.rgba.view_of())
+                    let diff_id = wsh.upload_image(
+                        diff_bytes.view_of(),
+                        frame.width.to_u64(),
+                        frame.height.to_u64(),
+                    )
+                    next.overlay.resources.diff_image = .Some(diff_id)
                 }
             }
             .None => (),

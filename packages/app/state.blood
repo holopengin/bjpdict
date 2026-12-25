@@ -98,6 +98,10 @@ pub struct AppState {
     pub wizard: bool = false
     pub drop_error: Option<str> = .None
     pub infer_log: Vec<str> = []
+    /// Mobile hosts expose accessibility/overlay/camera entry points.
+    pub mobile: bool = false
+    /// Android SEND/PROCESS_TEXT manual activity: back finishes the activity.
+    pub standalone_manual: bool = false
 }
 
 pub fn AppState.new(settings: jp.data.AppSettings, dark: bool) -> AppState {
@@ -143,33 +147,66 @@ pub fn AppState.overlay_screenshot_alpha(s: AppState) -> f32 {
 
 pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
     let start_children: Vec<jp.ui.AppNode> = []
-    start_children.push(text_node(
-        "get-started-note",
-        "Install a dictionary, then turn on the accessibility service and point the overlay at any app, and tap a word to look it up.",
-    ))
-    start_children.push(button_node("catalog", "Dictionary catalog", "tonal"))
-    start_children.push(button_node("manual", "Look up text", "tonal"))
-    start_children.push(button_node("accessibility", "Enable accessibility service", "filled"))
-    if s.denial_shown {
+    if s.mobile {
         start_children.push(text_node(
-            "denial-note",
-            "If Android shows an \"App was denied access\" popup, go to system settings, find 'InstantJPDict' in the app list, open the three-dot menu and choose 'Allow restricted settings'.",
+            "get-started-note",
+            "Install a dictionary, then turn on the accessibility service and point the overlay at any app, and tap a word to look it up.",
         ))
+        start_children.push(button_node("catalog", "Dictionary catalog", "tonal"))
+        start_children.push(button_node("manual", "Look up text", "tonal"))
+        start_children.push(button_node("accessibility", "Enable accessibility service", "filled"))
+        if s.denial_shown {
+            start_children.push(text_node(
+                "denial-note",
+                "If Android shows an \"App was denied access\" popup, go to system settings, find 'InstantJPDict' in the app list, open the three-dot menu and choose 'Allow restricted settings'.",
+            ))
+        }
+        start_children.push(button_node("denial", "\"App was denied access\"?", "text"))
+    } else {
+        start_children.push(text_node(
+            "get-started-note",
+            "Install a Yomitan dictionary to get started, or open an image to OCR and look up Japanese text.",
+        ))
+        start_children.push(button_node("catalog", "Dictionary catalog", "tonal"))
+        start_children.push(button_node("manual", "Look up text", "tonal"))
     }
-    start_children.push(button_node("denial", "\"App was denied access\"?", "text"))
     let get_started = section_node("get-started", "Get started", start_children.view_of())
 
     let settings_children: Vec<jp.ui.AppNode> = []
-    settings_children.push(switch_node(
+    settings_children.push(switch_node_sub(
         "serif",
         "Serif overlay font",
+        "Use the bundled Noto Serif JP face",
         s.settings.overlay_font == .Serif,
+        false,
     ))
-    settings_children.push(switch_node("pitch", "Display pitch accent", s.settings.pitch_accent))
-    settings_children.push(switch_node(
+    settings_children.push(switch_node_sub(
+        "pitch",
+        "Display pitch accent",
+        "Show pitch contour under entries",
+        s.settings.pitch_accent,
+        false,
+    ))
+    settings_children.push(switch_node_sub(
         "diffButton",
         "Overlay diff button",
+        "Show the OCR blue/red diff toggle",
         s.settings.show_overlay_diff_button,
+        false,
+    ))
+    settings_children.push(switch_node_sub(
+        "furigana",
+        "Filter furigana in screenshots",
+        "Hide small ruby text from OCR overlay captures",
+        s.settings.furigana_filter,
+        false,
+    ))
+    settings_children.push(switch_node_sub(
+        "blankGaps",
+        "Clickable blanks where a character looks missing",
+        "Vertical text only; mostly affects punctuation",
+        s.settings.blank_gaps,
+        false,
     ))
     settings_children.push(row_node("gamepad", "Gamepad controls", ""))
     settings_children.push(row_node("licenses", "Licenses & attribution", ""))
@@ -181,7 +218,6 @@ pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
     nodes.push(button_node("manager", "Manage dictionaries", "outlined"))
     nodes.push(button_node("bookmarks", "Bookmarks", "outlined"))
     nodes.push(settings)
-    nodes.push(button_node("feedback", "Have Feedback?", "outlined"))
     nodes
 }
 
@@ -232,7 +268,7 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
         status: s.status.clone(),
         toast: s.toast.clone(),
         dark: s.dark,
-        fab: .Some(app_fab()),
+        fab: if s.mobile { .Some(app_fab()) } else { .None },
         nodes: home_nodes(s),
         modal,
         manual: .None,

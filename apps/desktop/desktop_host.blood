@@ -195,6 +195,10 @@ pub layer Host.Desktop: jp.app.Clipboard, jp.app.FileDialog, jp.app.Downloader, 
         db_dialog(1u8, default_name, csv)
     }
 
+    fn commit_save(path: str) {
+        let _ = path
+    }
+
     fn fetch(url: str, dest: str) -> bool fails { jp.app.DownloadError } {
         let u = db_bytes(url.clone())
         let d = db_bytes(dest.clone())

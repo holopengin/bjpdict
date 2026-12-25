@@ -462,6 +462,28 @@ int32_t bj_android_open_camera(void) {
     return ok;
 }
 
+int32_t bj_android_commit_save(const uint8_t *path, size_t path_len) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "commitSave", "(Ljava/lang/String;)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring jp = new_jstring(env, path, path_len);
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, jp);
+            (*env)->DeleteLocalRef(env, jp);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
 // Window.adopt support for image uploads from BloodView events: the handle is
 // the same opaque Blood handle borrowed by view_event, so adopting it lets the
 // shared `Window.upload_image` helper reach the Android image store. The theme

@@ -71,7 +71,7 @@ fn launcher_nodes(s: LauncherState) -> Vec<jp.ui.AppNode> {
     nodes.push(jp.app.button_node("openImage", "Choose an image…", "tonal"))
     nodes.push(jp.app.text_node(
         "desktop-drop-hint",
-        "Drop an image or click to choose one (PNG, JPEG, WebP, JXL)",
+        "Choose an image, or pass an image path on the command line",
     ))
     for n in jp.app.home_nodes(s.app.clone()) { nodes.push(n.clone()) }
     nodes
@@ -143,10 +143,6 @@ fn launcher_process(
                     }
                 }
             }
-            continue
-        }
-        if click_id == "feedback" {
-            let _ = jp.app.AppPlatform.open_url("mailto:feedback@example.invalid".clone())
             continue
         }
         if click_id == "camera" || click_id == "accessibility" {
@@ -245,6 +241,7 @@ pub struct ViewerState {
     pub layout: jp.ui.OverlayLayout = jp.ui.OverlayLayout {},
     pub frame: Option<jp.app.ImageFrame> = .None,
     pub image_uploaded: bool = false,
+    pub diff_uploaded: bool = false,
     pub pending_effects: Vec<jp.core.Effect> = [],
     pub quit: bool = false,
 }
@@ -268,6 +265,7 @@ pub fn viewer_draw(_id: ui.app.Main, s: ViewerState, mut v: ui.View<jp.ui.Overla
         viewport_w: s.layout.viewport_w,
         viewport_h: s.layout.viewport_h,
         camera: s.overlay.camera,
+        zoom_mode: jp.ui.ZoomMode.Relayout,
         sheet_style: jp.ui.SheetStyle.SideColumn { right: false },
         input: jp.ui.InputKind.Pointer,
         ui_scale: 1.0,
@@ -431,12 +429,14 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
             viewport_w: VIEWER_W,
             viewport_h: VIEWER_H,
             input: jp.ui.InputKind.Pointer,
+            zoom_mode: jp.ui.ZoomMode.Relayout,
             sheet_style: jp.ui.SheetStyle.SideColumn { right: false },
             ui_scale: 1.0,
             ..jp.ui.OverlayLayout {}
         },
         frame: .Some(frame.clone()),
         image_uploaded: false,
+        diff_uploaded: false,
         pending_effects: [],
         quit: false,
     }
@@ -462,17 +462,32 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
             mut_state = viewer_process(mut db, mut_state.clone())
             r.invalidate(ui.app.MAIN)
         }
-        if !mut_state.image_uploaded {
+        if !mut_state.image_uploaded || !mut_state.diff_uploaded {
             match mut_state.frame.clone() {
                 .Some(f) => {
                     let uploaded: Option<ui.ImageId> = .None
+                    let uploaded_diff: Option<ui.ImageId> = .None
                     let _ = r.with_window(ui.app.MAIN, |mut sh| {
-                        uploaded = .Some(sh.upload_image(f.rgba.view_of(), f.width.to_u64(), f.height.to_u64()))
+                        if !mut_state.image_uploaded {
+                            uploaded = .Some(sh.upload_image(f.rgba.view_of(), f.width.to_u64(), f.height.to_u64()))
+                        }
+                        if !mut_state.diff_uploaded {
+                            let diff = jp.ui.blue_scan(f.rgba.view_of())
+                            uploaded_diff = .Some(sh.upload_image(diff.view_of(), f.width.to_u64(), f.height.to_u64()))
+                        }
                     })
                     match uploaded {
                         .Some(id) => {
                             mut_state.resources.image = .Some(id)
                             mut_state.image_uploaded = true
+                            r.invalidate(ui.app.MAIN)
+                        }
+                        .None => (),
+                    }
+                    match uploaded_diff {
+                        .Some(id) => {
+                            mut_state.resources.diff_image = .Some(id)
+                            mut_state.diff_uploaded = true
                             mut_state.model = jp.app.overlay_controller_model(mut_state.overlay)
                             r.invalidate(ui.app.MAIN)
                         }

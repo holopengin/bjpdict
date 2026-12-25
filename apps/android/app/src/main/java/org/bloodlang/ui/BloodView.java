@@ -44,7 +44,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private static final int TICK = 1, RESIZE = 2, MOVE = 3, DOWN = 4, UP = 5, SCROLL = 6;
     private static final int BLUR = 12, FOCUS = 13;
-    private static final int EDGES = 257, PINCH = 259;
+    private static final int EDGES = 257, PINCH = 259, EXTERNAL = 265;
     private static final int FRAME = 1, SNAPSHOT = 4, DRAGGING = 16, BACK = 32, CAPTURE = 64;
     private static final int BEGAN = 2, CHANGED = 3, ENDED = 5, CANCELLED = 6;
     private static final int PRECISE = 1 << 22;
@@ -569,6 +569,27 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private float x, y;
     private boolean scrolling, scrubbing;
     private int flingX, flingY;
+    private Runnable longPressTask;
+
+    private void cancelLongPressTask() {
+        Handler owner = worker;
+        Runnable task = longPressTask;
+        longPressTask = null;
+        if (owner != null && task != null) owner.removeCallbacks(task);
+    }
+
+    private void scheduleLongPress(Handler owner, final float lx, final float ly) {
+        cancelLongPressTask();
+        final Runnable task = () -> {
+            longPressTask = null;
+            if (!ready) return;
+            byte[] xy = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(dp(lx)).putInt(dp(ly)).array();
+            send(EXTERNAL, 0, 102, 0, System.nanoTime(), xy);
+        };
+        longPressTask = task;
+        owner.postDelayed(task, ViewConfiguration.getLongPressTimeout());
+    }
 
     private void stopTouch() {
         long ns = System.nanoTime();
@@ -576,6 +597,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     }
 
     private void cancelTouch(long ns) {
+        cancelLongPressTask();
         if (!fling.isFinished()) {
             fling.forceFinished(true);
             send(SCROLL, PRECISE | CANCELLED << 19, 0, 0, ns, null);
@@ -661,6 +683,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             y = e.getY();
             velocity = VelocityTracker.obtain();
             send(DOWN, 0, dp(x), dp(y), ns, null);
+            Handler owner = worker;
+            if (owner != null) scheduleLongPress(owner, x, y);
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN) cancelTouch(ns);
         if (e.getPointerCount() > 1) {
@@ -674,6 +698,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             float dx = e.getX() - x, dy = e.getY() - y;
             if (!scrolling && !scrubbing) {
                 if (Math.hypot(dx, dy) <= config.getScaledTouchSlop()) return;
+                cancelLongPressTask();
                 scrubbing = dragging && Math.abs(dx) >= Math.abs(dy);
                 if (dragging && !scrubbing) send(BLUR, 0, 0, 0, ns, null);
             }
@@ -686,6 +711,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 y = e.getY();
             }
         } else if (action == MotionEvent.ACTION_UP) {
+            cancelLongPressTask();
             if (scrolling) {
                 send(SCROLL, PRECISE | ENDED << 16, 0, 0, ns, null);
                 velocity.computeCurrentVelocity(1000, config.getScaledMaximumFlingVelocity());

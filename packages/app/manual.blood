@@ -428,8 +428,11 @@ pub fn app_manual_click(
     let effects: Vec<AppEffect> = []
     let cur = s.clone()
     if id == "manual:back" || id == "back" || id == "modal:close" {
-        effects.push(AppEffect.Finish)
-        return (cur, effects)
+        if cur.standalone_manual {
+            effects.push(AppEffect.Finish)
+            return (cur, effects)
+        }
+        return (AppState { screen: .Home, standalone_manual: false, ..cur }, effects)
     }
     if id == "manual:submit" {
         return (app_manual_run(mut db, cur), effects)

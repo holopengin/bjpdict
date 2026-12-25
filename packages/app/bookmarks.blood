@@ -160,6 +160,9 @@ pub fn app_bookmarks_export(
             } catch {
                 std.sys.IoError { .. } => false
             }
+            if written {
+                FileDialog.commit_save(path.clone())
+            }
             let msg = if written {
                 "Exported ${rows.len()} bookmark(s)".clone()
             } else {

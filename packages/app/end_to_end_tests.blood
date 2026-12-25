@@ -41,7 +41,7 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         assert app.wizard
         let home = app_model(app.clone())
         assert home.title == "Instant JP Dict" && home.subtitle == "Offline OCR"
-        assert home.nodes.len() == 5u64
+        assert home.nodes.len() == 4u64
 
         // Home -> catalog -> install -> imported, gloss-indexed dictionary.
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog".clone() })
@@ -101,9 +101,8 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         let app = app_manual_set_mode(app, false)
 
         // Bookmarks modal: list, sort, export CSV, remove.
-        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:back".clone() })
-        // manual:back finishes its activity; return to home explicitly for the next screen.
-        let app = AppState { screen: .Home, ..app }
+        let (app, back_fx) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:back".clone() })
+        assert app.screen == .Home && back_fx.len() == 0u64
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "bookmarks".clone() })
         assert app.screen == .Bookmarks && app.bookmarks.rows.len() == 1u64
         let bookmarks_model = app_model(app.clone());
@@ -124,8 +123,12 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         // licences parse and render the bundled notice.
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "pitch".clone() })
         assert app.settings.pitch_accent
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "furigana".clone() })
+        assert app.settings.furigana_filter
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "blankGaps".clone() })
+        assert !app.settings.blank_gaps
         let saved = jp.data.AppSettings.load("/data".clone())
-        assert saved.pitch_accent
+        assert saved.pitch_accent && saved.furigana_filter && !saved.blank_gaps
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "debug".clone() })
         assert app.screen == .Debug
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "debug:feat:double_tap".clone() })

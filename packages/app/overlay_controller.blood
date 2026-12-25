@@ -14,6 +14,11 @@ pub struct OverlayController {
     pub is_zooming: bool = false
     pub zoom_idle_frames: u64 = 0u64
     pub manual_text: str = ""
+    pub double_tap_zoom: bool = false
+    pub skip_next_lookup: bool = false
+    pub pan: jp.ui.PanProgress = jp.ui.PanProgress {}
+    pub pan_threshold: f32 = 8.0
+    pub copy_menu: Vec<jp.core.CopyTarget> = []
 }
 
 pub struct ControllerOutcome {
@@ -40,6 +45,11 @@ pub fn overlay_controller_new(
         is_zooming: false,
         zoom_idle_frames: 0u64,
         manual_text: "",
+        double_tap_zoom: false,
+        skip_next_lookup: false,
+        pan: jp.ui.PanProgress {},
+        pan_threshold: 8.0,
+        copy_menu: [],
     }
 }
 
@@ -227,6 +237,17 @@ pub fn overlay_controller_apply(
     let manual_reset = false
     let close_overlay = false
     let result = c.clone()
+    if action is .Lookup { .. } && result.skip_next_lookup {
+        result.skip_next_lookup = false
+        return (result, ControllerOutcome { effects, close_overlay, copy_menu, manual_reset })
+    }
+    if result.copy_menu.len() > 0u64 {
+        let dismiss = action is .TapAway || action is .ClosePanel
+        result.copy_menu = []
+        if dismiss {
+            return (result, ControllerOutcome { effects, close_overlay, copy_menu, manual_reset })
+        }
+    }
     match action {
         .Lookup { line, char } => {
             manual_reset = true
@@ -281,7 +302,15 @@ pub fn overlay_controller_apply(
             for e in result.session.toggle_bookmark_effects(resolved) { effects.push(e.clone()) }
         }
         .LongPressCopy { line, char } => {
-            for t in result.session.neighbour_copy_menu(line, char) { copy_menu.push(t.clone()) }
+            result.skip_next_lookup = true
+            let mut_targets = result.session.copy_targets(line, char)
+            if mut_targets.len() == 0u64 {
+                mut_targets = result.session.neighbour_copy_menu(line, char)
+            }
+            for t in mut_targets {
+                copy_menu.push(t.clone())
+                result.copy_menu.push(t.clone())
+            }
         }
         .Pan { dx, dy } => {
             result.camera = jp.core.CameraState {
@@ -294,6 +323,54 @@ pub fn overlay_controller_apply(
         }
         .Zoom { factor, x, y } => {
             result = overlay_controller_zoom_by(result, factor, x, y)
+        }
+        .DoubleTap { x, y } => {
+            if result.double_tap_zoom {
+                let fit = result.session.image_fit()
+                let z = jp.core.toggle(
+                    result.camera.scale,
+                    result.camera.tx,
+                    result.camera.ty,
+                    x - fit.1,
+                    y - fit.2,
+                )
+                result.camera = jp.core.CameraState {
+                    scale: z.scale,
+                    tx: z.trans_x,
+                    ty: z.trans_y,
+                }
+                result.is_zooming = true
+                result.zoom_idle_frames = 0u64
+                result.skip_next_lookup = true
+            }
+        }
+        .PanBegin { disabled, threshold } => {
+            result.pan = if disabled { jp.ui.pan_begin_disabled() } else { jp.ui.pan_begin() }
+            result.pan_threshold = if threshold > 0.0 { threshold } else { 8.0 }
+        }
+        .PanMove { dx, dy } => {
+            let stepped = jp.ui.pan_step(result.pan, result.pan_threshold, dx, dy)
+            result.pan = stepped.0
+            match stepped.1 {
+                .Some(pair) => {
+                    result.camera = jp.core.CameraState {
+                        scale: result.camera.scale,
+                        tx: result.camera.tx + pair.0,
+                        ty: result.camera.ty + pair.1,
+                    }
+                    result.is_zooming = true
+                    result.zoom_idle_frames = 0u64
+                    result.skip_next_lookup = true
+                }
+                .None => (),
+            }
+        }
+        .PanEnd => {
+            let ended = jp.ui.pan_end(result.pan)
+            result.pan = ended.0
+            if ended.1.dragged {
+                result.skip_next_lookup = true
+            }
         }
     }
     if oc_effects_close(effects.view_of()) { close_overlay = true }
@@ -376,6 +453,7 @@ pub fn overlay_controller_apply_settings(
     next.session.density = if density > 0.0 { density } else { 1.0 }
     next.session.status_bar_height = status_bar_height
     next.show_diff_button = settings.show_overlay_diff_button
+    next.double_tap_zoom = settings.double_tap_zoom
     if !settings.show_overlay_diff_button {
         next.diff_active = false
     }
@@ -401,6 +479,52 @@ pub fn overlay_controller_model(c: OverlayController) -> jp.ui.OverlayModel {
         diff: c.diff_active,
         show_diff: c.show_diff_button,
         overlay_screenshot_alpha: c.session.overlay_screenshot_alpha,
+        copy_menu: c.copy_menu.clone(),
         ..model
     }
+}
+
+test "overlay controller handles double tap, pan tracker and copy menu" {
+    let settings = jp.data.AppSettings {
+        double_tap_zoom: true,
+        ..jp.data.AppSettings.default()
+    }
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let c = overlay_controller_apply_settings(c, settings, true, 1.0, 0.0)
+    assert c.double_tap_zoom
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.DoubleTap { x: 200.0, y: 220.0 })
+    assert c.camera.scale == jp.core.ZOOMED_SCALE
+    assert c.skip_next_lookup
+    let (c, skipped) = overlay_controller_apply(c, jp.ui.OverlayAction.Lookup { line: 0u64, char: 0u64 })
+    assert skipped.effects.len() == 0u64
+    assert !c.skip_next_lookup
+
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PanBegin {
+        disabled: false,
+        threshold: 4.0,
+    })
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PanMove { dx: 10.0, dy: 2.0 })
+    let tx1 = c.camera.tx
+    let ty1 = c.camera.ty
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PanMove { dx: 14.0, dy: 2.0 })
+    assert std.f32.abs(c.camera.tx - (tx1 + 4.0)) < 1e-4
+    assert std.f32.abs(c.camera.ty - ty1) < 1e-4
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PanEnd)
+
+    let lr = jp.core.LineResult {}
+    lr.text = "あ".clone()
+    lr.char_boxes = [jp.core.BoundingBox.new(10, 20, 30, 40, 1.0)]
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.LongPressCopy { line: 0u64, char: 0u64 })
+    assert out.copy_menu.len() == 1u64 && c.copy_menu.len() == 1u64
+    assert c.copy_menu[0u64].value == "あ"
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.TapAway)
+    assert c.copy_menu.len() == 0u64
+    assert c.session.panel is .Closed
+}
+
+test "overlay controller ignores double tap zoom when disabled" {
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.DoubleTap { x: 100.0, y: 100.0 })
+    assert c.camera.scale == 1.0 && !c.skip_next_lookup
 }

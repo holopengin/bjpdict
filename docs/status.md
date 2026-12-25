@@ -244,7 +244,7 @@ lookup paths are ported).
   byte-identical on Intel and AMD runners.
 - `packages/ocr/conformance_ocr_tests.blood` runs 27 OCR conformance cases
   (18 pure/stand-in + 9 hosted recognition); **48 / 48** conformance cases now
-  pass in Blood. `blood test` workspace: 323 tests passing; Android arm64
+  pass in Blood. `blood test` workspace: 326 tests passing; Android arm64
   cdylib links the OCR native archives and keeps 16 KiB LOAD alignment.
 
 ## Stage 3 — Shared Blood UI foundation + rich entry cards: in progress
@@ -312,7 +312,7 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 
 ## Stage 5 — Shared app controllers/screens: started
 
-- Shared tests now **323 workspace tests** passing (core 184, data 72, ocr 14, ui 36,
+- Shared tests now **326 workspace tests** passing (core 184, data 72, ocr 14, ui 36,
   app 15, desktop 2).
 - `packages/app/services.blood`: platform service contracts (`Clipboard`,
   `FileDialog`, `Downloader`, `Screenshot`, `ImageDecode`, `AppPlatform`) and
@@ -390,7 +390,25 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   retrieval fallback.
 - Local verification: desktop binary builds; `--help` and `--setup-capture`
   smoke-tested (writes canonical + legacy desktop files under a temporary
-  XDG_DATA_HOME); all workspace tests pass. Real Wayland/KDE capture, visual
-  layout/font goldens, drag-and-drop, and AppImage packaging remain for the
-  Bazzite physical run (file picker fallback covers image selection; drag-drop
-  host hook is not exposed by Blood v0.0.22).
+  XDG_DATA_HOME); AppImage builds (`dist/InstantJPDict-x86_64.AppImage`);
+  all workspace tests pass. Real Wayland/KDE capture, visual layout/font
+  goldens, drag-and-drop, and AppImage launch remain for the Bazzite physical
+  run (file picker fallback covers image selection; drag-drop host hook is not
+  exposed by Blood v0.0.22). Scope decisions and the deferred-gap checklist are
+  in `docs/adr/0002-parity-scope.md` and `docs/parity.md`.
+
+## Recent parity pass (2026-12-25)
+
+- Shared overlay: camera fit/zoom/pan rendering applied to image and glyphs;
+  root drag pan with sheet guard, pointer-wheel zoom, double-tap zoom setting,
+  shift-click/long-press copy-target menu; Android and desktop diff images use
+  the blue-scan transform.
+- Shared app: mobile-only home/accessibility/camera entries, extra home
+  settings switches (furigana, blank gaps), manual screen returns Home except
+  standalone SEND/PROCESS_TEXT launches, bookmarks export publishes through
+  `FileDialog.commit_save`.
+- Android: SAF save commit, framework EXIF orientation on file/URI decode,
+  close-overlay fallback to finish activity, Android long-press copy event;
+  remains AndroidX-free per ADR 0002.
+- Desktop: viewer camera/zoom layout and diff upload; AppImage build verified
+  locally.

@@ -177,9 +177,26 @@ fn app_dispatch_click(
         }
         return (AppState { settings, ..s.clone() }, effects)
     }
-    if id == "feedback" {
-        effects.push(AppEffect.OpenFeedback)
-        return (s.clone(), effects)
+    if id == "furigana" {
+        let settings = jp.data.AppSettings {
+            furigana_filter: !s.settings.furigana_filter,
+            ..s.settings.clone()
+        }
+        return (AppState { settings, ..s.clone() }, effects)
+    }
+    if id == "blankGaps" {
+        let settings = jp.data.AppSettings {
+            blank_gaps: !s.settings.blank_gaps,
+            ..s.settings.clone()
+        }
+        return (AppState { settings, ..s.clone() }, effects)
+    }
+    if id == "doubleTap" {
+        let settings = jp.data.AppSettings {
+            double_tap_zoom: !s.settings.double_tap_zoom,
+            ..s.settings.clone()
+        }
+        return (AppState { settings, ..s.clone() }, effects)
     }
     if id == "camera" {
         effects.push(AppEffect.OpenCamera)

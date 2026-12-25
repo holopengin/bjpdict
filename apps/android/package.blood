@@ -43,6 +43,7 @@ Package {
             "bj_android_open_camera",
             "bj_android_pick_file",
             "bj_android_save_file",
+            "bj_android_commit_save",
             "blood_android_open",
             "blood_android_close",
             "blood_android_event",

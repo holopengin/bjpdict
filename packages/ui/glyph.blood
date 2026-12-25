@@ -101,6 +101,8 @@ pub struct GlyphLayerOptions {
     pub points_per_px: f32 = 1.0
     pub image_w: f32 = 0.0
     pub image_h: f32 = 0.0
+    pub viewport_w: f32 = 0.0
+    pub viewport_h: f32 = 0.0
     pub camera: jp.core.CameraState = jp.core.CameraState {}
     pub zoom_mode: ZoomMode = ZoomMode.CompositedTransform
     pub image: Option<ui.ImageId> = .None
@@ -309,12 +311,14 @@ pub fn glyph_layer(
 ) {
     let iw = if options.image_w > 1.0 { options.image_w } else { 1.0 }
     let ih = if options.image_h > 1.0 { options.image_h } else { 1.0 }
+    let vw = if options.viewport_w > 1.0 { options.viewport_w } else { iw }
+    let vh = if options.viewport_h > 1.0 { options.viewport_h } else { ih }
     let pp = if options.points_per_px > 0.01 { options.points_per_px } else { 0.01 }
     let scale = if options.camera.scale > 0.01 { options.camera.scale } else { 0.01 }
     let layer_st = v.style(ui.Style { clip_children: true })
     v.stack("glyph-layer", ui.Box {
-        w: .Fixed { pt: iw },
-        h: .Fixed { pt: ih },
+        w: .Fixed { pt: vw },
+        h: .Fixed { pt: vh },
         style: layer_st,
     }, |mut v| {
         let has_image = match options.image { .Some(_) => true, .None => false }
@@ -322,13 +326,13 @@ pub fn glyph_layer(
         if options.diff {
             if !has_diff_image && !has_image {
                 let _ = v.paint_rect(ui.PaintRect {
-                    at: ui.Rect.new(0.0, 0.0, iw, ih),
+                    at: ui.Rect.new(0.0, 0.0, vw, vh),
                     fill: ui.Color.srgb(255u8, 255u8, 255u8, 1.0),
                 })
             }
         } else if !has_image {
             let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(0.0, 0.0, iw, ih),
+                at: ui.Rect.new(0.0, 0.0, vw, vh),
                 fill: empty_backdrop(),
             })
         }
@@ -338,10 +342,15 @@ pub fn glyph_layer(
                 for line in model.lines {
                     for b in line.boxes {
                         let (x, y, w, h) = jp.core.glyph_rect_points(b, pp)
+                        let (bx, by, bw, bh) = if options.zoom_mode is ZoomMode.Relayout {
+                            (x * scale + options.camera.tx, y * scale + options.camera.ty, w * scale, h * scale)
+                        } else {
+                            (x, y, w, h)
+                        }
                         let _ = v.paint_rect(ui.PaintRect {
-                            at: ui.Rect.new(x, y, w, h),
+                            at: ui.Rect.new(bx, by, bw, bh),
                             fill: style.fill,
-                            radius: style.radius,
+                            radius: style.radius * if options.zoom_mode is ZoomMode.Relayout { scale } else { 1.0 },
                         })
                     }
                 }
@@ -390,16 +399,37 @@ pub fn glyph_layer(
     let zoom = options.zoom_mode
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<OverlayAction> {
         match ev.kind {
-            .Down { .. } => .Take,
+            .Down { clicks, .. } => {
+                if clicks >= 2u32 {
+                    .Send(OverlayAction.DoubleTap { x: ev.x, y: ev.y })
+                } else {
+                    .Take
+                }
+            }
             .Up { .. } => {
                 let (ix, iy) = if zoom is ZoomMode.Relayout {
                     ((ev.x - cam.tx) / scale, (ev.y - cam.ty) / scale)
                 } else {
                     (ev.x, ev.y)
                 }
+                let copy_mod = ev.mods.shift || ev.mods.cmd || ev.mods.ctrl
                 match glyph_at(lines_snapshot.view_of(), ix, iy, pp) {
-                    .Some(pair) => .Send(OverlayAction.Lookup { line: pair.0, char: pair.1 }),
+                    .Some(pair) => {
+                        if copy_mod {
+                            .Send(OverlayAction.LongPressCopy { line: pair.0, char: pair.1 })
+                        } else {
+                            .Send(OverlayAction.Lookup { line: pair.0, char: pair.1 })
+                        }
+                    }
                     .None => .Send(OverlayAction.TapAway),
+                }
+            }
+            .Wheel { dy, .. } => {
+                if dy != 0.0 {
+                    let factor = if dy > 0.0 { 0.9 } else { 1.1 }
+                    .Send(OverlayAction.Zoom { factor, x: ev.x, y: ev.y })
+                } else {
+                    .Pass
                 }
             }
             _ => .Pass,

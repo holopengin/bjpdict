@@ -17,6 +17,10 @@ pub enum OverlayAction {
     LongPressCopy { line: u64, char: u64 }
     Pan { dx: f32, dy: f32 }
     Zoom { factor: f32, x: f32, y: f32 }
+    DoubleTap { x: f32, y: f32 }
+    PanBegin { disabled: bool, threshold: f32 }
+    PanMove { dx: f32, dy: f32 }
+    PanEnd
 }
 
 @derive(std.Eq)

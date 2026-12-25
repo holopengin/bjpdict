@@ -28,6 +28,7 @@ pub struct OverlayModel {
     pub show_diff: bool = false
     pub diff: bool = false
     pub overlay_screenshot_alpha: f32 = IMAGE_OPACITY
+    pub copy_menu: Vec<jp.core.CopyTarget> = []
 }
 
 pub fn OverlayModel.points_per_px(model: OverlayModel) -> f32 {
@@ -235,6 +236,20 @@ pub fn overlay_view(
     let iw = if iw_raw > 1.0 { iw_raw } else { 1.0 }
     let ih = if ih_raw > 1.0 { ih_raw } else { 1.0 }
     let pp = model.points_per_px()
+    let view_w = v.width()
+    let view_h = v.height()
+    let vp_w = if view_w > 1.0 { view_w } else if layout.viewport_w > 1.0 { layout.viewport_w } else { 1.0 }
+    let vp_h = if view_h > 1.0 { view_h } else if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 }
+    let layout = OverlayLayout { viewport_w: vp_w, viewport_h: vp_h, ..layout.clone() }
+    let fit_raw = std.f32.min(vp_w / iw, vp_h / ih)
+    let fit = if fit_raw > 0.0001 { fit_raw } else { 1.0 }
+    let origin_x = (vp_w - iw * fit) * 0.5
+    let origin_y = (vp_h - ih * fit) * 0.5
+    let zoom = if layout.camera.scale > 0.01 { layout.camera.scale } else { 0.01 }
+    let view_scale = fit * zoom
+    let view_tx = origin_x + layout.camera.tx
+    let view_ty = origin_y + layout.camera.ty
+    let layer_cam = jp.core.CameraState { scale: view_scale, tx: view_tx, ty: view_ty }
     let safe = layout.safe_area
     let top = if model.status_bar_height > 8.0 { model.status_bar_height } else { 8.0 }
     let kb = if layout.keyboard_inset > 0.0 { layout.keyboard_inset } else { 0.0 }
@@ -260,9 +275,15 @@ pub fn overlay_view(
     }
     let panel_top = if at_top { top } else { ih - sheet_h - bottom }
     let panel_bottom = panel_top + sheet_h
+    let pan_threshold = if layout.input is InputKind.Touch { GLYPH_PAN_THRESHOLD } else { 4.0 }
+    let guard_active = panel_open && layout.sheet_style is SheetStyle.BottomSheet
+    let guard_top = if guard_active {
+        if at_top { top } else { panel_top - SHEET_SIDE_GUARD }
+    } else { 0.0 }
+    let guard_bottom = if guard_active {
+        if at_top { panel_bottom + SHEET_SIDE_GUARD } else { ih }
+    } else { 0.0 }
 
-    let vp_w = if layout.viewport_w > 1.0 { layout.viewport_w } else { 1.0 }
-    let vp_h = if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 }
     let root_st = v.style(ui.Style {
         bg: .Some(theme.bg),
         clip_children: true,
@@ -286,16 +307,35 @@ pub fn overlay_view(
         }
         match bg_img {
             .Some(id) => {
+                let clip_st = v.style(ui.Style { clip_children: true })
                 let img_style = v.style(ui.Style {
                     opacity: if model.diff { 1.0 } else {
                         match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha }
                     },
                 })
-                v.col("overlay-image-wrap", ui.Box { w: .Fixed { pt: iw }, h: .Fixed { pt: ih }, style: img_style }, |mut v| {
-                    v.image("overlay-image", ui.Size { w: iw, h: ih }, id)
+                v.col("overlay-image-wrap", ui.Box {
+                    w: .Fixed { pt: vp_w },
+                    h: .Fixed { pt: vp_h },
+                    pad: ui.Insets { left: view_tx, right: 0.0, top: view_ty, bottom: 0.0 },
+                    style: clip_st,
+                }, |mut v| {
+                    v.image_styled(
+                        "overlay-image",
+                        ui.Size { w: iw * view_scale, h: ih * view_scale },
+                        id,
+                        img_style,
+                    )
                 })
             }
-            .None => (),
+            .None => {
+                if model.diff {
+                    let white_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
+                    v.rect("overlay-diff-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: white_st })
+                } else {
+                    let empty_st = v.style(ui.Style { bg: .Some(empty_backdrop()) })
+                    v.rect("overlay-empty-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: empty_st })
+                }
+            }
         }
 
         // Glyph world.
@@ -307,14 +347,16 @@ pub fn overlay_view(
             points_per_px: pp,
             image_w: iw,
             image_h: ih,
-            camera: layout.camera,
-            zoom_mode: layout.zoom_mode,
+            viewport_w: vp_w,
+            viewport_h: vp_h,
+            camera: layer_cam,
+            zoom_mode: ZoomMode.Relayout,
             image: resources.image,
             diff_image: resources.diff_image,
             diff: model.diff,
             fit_mode: layout.fit_mode,
             show_boxes: layout.show_boxes,
-            pan_threshold: if layout.input is InputKind.Touch { GLYPH_PAN_THRESHOLD } else { 4.0 },
+            pan_threshold: pan_threshold,
             image_opacity: match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha },
         }
         glyph_layer(mut v, glyph_model, theme, glyph_opts)
@@ -505,8 +547,87 @@ pub fn overlay_view(
             .None => (),
         }
 
+        // Long-press / copy-target menu.
+        if model.copy_menu.len() > 0u64 {
+            let scrim_st = v.style(ui.Style { bg: .Some(modal_scrim()), overlay: true })
+            v.stack("copy-menu-scrim", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                style: scrim_st,
+                align: .Center,
+                justify: .Center,
+            }, |mut v| {
+                let card_st = v.style(ui.Style {
+                    bg: .Some(theme.card),
+                    radius: RADIUS_MODAL,
+                    border_w: 1.0,
+                    border: .Some(theme.card_border),
+                    pad: ui.Insets.all(16.0),
+                })
+                v.col("copy-menu", ui.Box {
+                    w: .Fixed { pt: 320.0 },
+                    h: .Hug,
+                    gap: 10.0,
+                    style: card_st,
+                }, |mut v| {
+                    let ts = v.style(ui.Style { font: type_font(TYPE_MODAL_TITLE), color: .Some(theme.text) })
+                    v.text("copy-menu-title", "Copy", ts)
+                    let targets = model.copy_menu.clone()
+                    let bst = v.style(ui.Style {
+                        bg: .Some(theme.control_off),
+                        radius: RADIUS_BUTTON,
+                        font: type_font(TYPE_BUTTON),
+                        color: .Some(theme.text),
+                        text_align: .Some(.Center),
+                        pad: ui.Insets.all(8.0),
+                    })
+                    for i in 0..targets.len() {
+                        let target = targets[i].clone()
+                        let label = "${target.label.clone()} · ${target.value.clone()}"
+                        v.button_box(
+                            "copy-target-${i}",
+                            label,
+                            .Fill,
+                            .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                            bst,
+                            OverlayAction.Copy {
+                                text: target.value.clone(),
+                                label: .Some(target.label.clone()),
+                            },
+                        )
+                    }
+                    let cst = v.style(ui.Style {
+                        bg: .Some(app_accent(0u64, true)),
+                        radius: RADIUS_BUTTON,
+                        font: type_font(TYPE_BUTTON),
+                        color: .Some(theme.knob),
+                        text_align: .Some(.Center),
+                    })
+                    v.button_box(
+                        "copy-cancel",
+                        "Cancel",
+                        .Fill,
+                        .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
+                        cst,
+                        OverlayAction.TapAway,
+                    )
+                })
+            })
+        }
+
         // Reserved top-level key when hide diff chrome for tests.
         let _ = panel_top
+    })
+    v.on_drag(|ev: ui.DragEvent| -> Option<OverlayAction> {
+        match ev.kind {
+            .Start => {
+                let disabled = guard_active && ev.start_y >= guard_top && ev.start_y <= guard_bottom
+                .Some(OverlayAction.PanBegin { disabled, threshold: pan_threshold })
+            }
+            .Move => .Some(OverlayAction.PanMove { dx: ev.dx, dy: ev.dy }),
+            .End => .Some(OverlayAction.PanEnd),
+            .Cancel => .Some(OverlayAction.PanEnd),
+        }
     })
 }
 
@@ -754,6 +875,7 @@ struct OvTestState {
     tapaways: u64 = 0u64
     closes: u64 = 0u64
     lookups: u64 = 0u64
+    copies: u64 = 0u64
 }
 
 priv fn ov_test_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
@@ -771,6 +893,7 @@ priv fn ov_test_on(mut s: OvTestState, move msg: OverlayAction, move cmds: ui.Cm
         .TapAway => s.tapaways += 1u64,
         .ClosePanel => s.closes += 1u64,
         .Lookup { .. } => s.lookups += 1u64,
+        .Copy { .. } => s.copies += 1u64,
         _ => (),
     }
     cmds
@@ -852,4 +975,44 @@ test "snapshot bridge builds overlay lines panel and selection" {
     assert model.panel == .Some(PanelKind.Lookup)
     assert model.show_back && model.show_diff
     assert model.status == "ok" && model.toast == .Some("Copied".clone())
+}
+
+priv fn ov_copy_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
+    let model = OverlayModel {
+        copy_menu: [jp.core.CopyTarget {
+            label: "Copy character".clone(),
+            clip_label: "lookup-character".clone(),
+            value: "あ".clone(),
+        }],
+        ..ov_sample_model()
+    }
+    overlay_view(
+        mut v,
+        model,
+        OverlayLayout {
+            viewport_w: 411.0,
+            viewport_h: 914.0,
+            ..OverlayLayout {}
+        },
+        OverlayResources {},
+    )
+}
+
+test "overlay copy menu renders targets and routes copy or cancel" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_copy_draw)
+    let root = ui.key("overlay-root")
+    let menu = root.child("copy-menu-scrim").child("copy-menu")
+    assert w.slab.v.decl.find(menu) is Option.Some(_)
+    let target = menu.child("copy-target-0")
+    let cancel = menu.child("copy-cancel")
+    assert w.slab.v.decl.find(target) is Option.Some(_)
+    assert w.slab.v.decl.find(cancel) is Option.Some(_)
+    let state = OvTestState {}
+    w.input_with(mut state, .Activate { id: target }, ov_copy_draw, ov_test_on)
+    assert state.copies == 1u64
+    w.input_with(mut state, .Activate { id: cancel }, ov_copy_draw, ov_test_on)
+    assert state.tapaways == 1u64
 }

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.media.ExifInterface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +37,8 @@ object HostBridge {
     @Volatile private var extracting: Boolean = false
     private var pendingLatch: CountDownLatch? = null
     @Volatile private var pendingResult: String? = null
+    @Volatile private var pendingSaveUri: Uri? = null
+    @Volatile private var pendingSavePath: String? = null
     private val main = Handler(Looper.getMainLooper())
 
     @JvmStatic fun init(context: Context) {
@@ -161,6 +164,27 @@ object HostBridge {
         }
     }
 
+    private fun orientBitmap(source: Bitmap, orientation: Int): Bitmap {
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+        val flip = orientation == ExifInterface.ORIENTATION_FLIP_HORIZONTAL ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE
+        val flipV = orientation == ExifInterface.ORIENTATION_FLIP_VERTICAL ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        if (degrees == 0 && !flip && !flipV) return source
+        val matrix = android.graphics.Matrix()
+        if (degrees != 0) matrix.postRotate(degrees.toFloat())
+        if (flip) matrix.postScale(-1f, 1f)
+        if (flipV) matrix.postScale(1f, -1f)
+        val out = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (out !== source) source.recycle()
+        return out
+    }
+
     private fun bitmapToFrame(source: Bitmap): ByteArray {
         val bitmap = if (source.config == Bitmap.Config.ARGB_8888) source else source.copy(Bitmap.Config.ARGB_8888, false)
         val w = bitmap.width
@@ -184,10 +208,31 @@ object HostBridge {
 
     @JvmStatic fun decodeFile(path: String): ByteArray? {
         return try {
-            val bitmap = BitmapFactory.decodeFile(path) ?: return null
+            val raw = BitmapFactory.decodeFile(path) ?: return null
+            val orientation = try {
+                ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } catch (_: Throwable) { ExifInterface.ORIENTATION_NORMAL }
+            val bitmap = orientBitmap(raw, orientation)
             bitmapToFrame(bitmap)
         } catch (t: Throwable) {
             Log.w(TAG, "decode failed: $path", t)
+            null
+        }
+    }
+
+    @JvmStatic fun decodeUriFrame(uri: Uri): ByteArray? {
+        val ctx = appContext ?: return null
+        return try {
+            val raw = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+            val orientation = try {
+                ctx.contentResolver.openInputStream(uri)?.use {
+                    ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            } catch (_: Throwable) { ExifInterface.ORIENTATION_NORMAL }
+            val bitmap = orientBitmap(raw, orientation)
+            bitmapToFrame(bitmap)
+        } catch (t: Throwable) {
+            Log.w(TAG, "decode uri failed", t)
             null
         }
     }
@@ -248,9 +293,12 @@ object HostBridge {
     }
 
     @JvmStatic fun closeOverlay(): Boolean {
-        val service = currentService ?: return false
-        service.removeOverlay()
-        return true
+        val service = currentService
+        if (service != null) {
+            service.removeOverlay()
+            return true
+        }
+        return finishActivity()
     }
 
     @JvmStatic fun openCamera(): Boolean {
@@ -286,19 +334,47 @@ object HostBridge {
         val latch = CountDownLatch(1)
         pendingLatch = latch
         pendingResult = null
+        pendingSaveUri = null
+        pendingSavePath = null
         main.post {
             try {
                 activity.startActivityForResult(intent, REQ_SAVE_FILE)
             } catch (t: Throwable) {
                 Log.w(TAG, "save dialog failed", t)
                 pendingResult = null
+                pendingSaveUri = null
                 latch.countDown()
             }
         }
         try { latch.await(120, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+        val uri = pendingSaveUri ?: return null
         val name = pendingResult ?: return null
-        val dir = File(activity.cacheDir, "bookmarks").apply { mkdirs() }
-        return File(dir, name).absolutePath
+        val dir = File(activity.cacheDir, "exports").apply { mkdirs() }
+        val out = File(dir, name)
+        pendingSavePath = out.absolutePath
+        return out.absolutePath
+    }
+
+    @JvmStatic fun commitSave(path: String): Boolean {
+        val ctx = appContext ?: return false
+        val uri = pendingSaveUri ?: return false
+        val expected = pendingSavePath
+        if (expected != null && expected != path) return false
+        return try {
+            val source = File(path)
+            if (!source.isFile) return false
+            ctx.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                source.inputStream().use { input -> input.copyTo(out, 65536) }
+            } ?: return false
+            source.delete()
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "save publish failed", t)
+            false
+        } finally {
+            pendingSaveUri = null
+            pendingSavePath = null
+        }
     }
 
     private fun runDialog(activity: Activity, requestCode: Int, intent: Intent): String? {
@@ -336,14 +412,17 @@ object HostBridge {
                     }
                 } else if (requestCode == REQ_SAVE_FILE) {
                     val name = data.getStringExtra(Intent.EXTRA_TITLE) ?: "export.txt"
+                    pendingSaveUri = data.data
                     pendingResult = name
                 }
             } else {
                 pendingResult = null
+                if (requestCode == REQ_SAVE_FILE) pendingSaveUri = null
             }
         } catch (t: Throwable) {
             Log.w(TAG, "activity result failed", t)
             pendingResult = null
+            if (requestCode == REQ_SAVE_FILE) pendingSaveUri = null
         } finally {
             latch.countDown()
         }

@@ -32,6 +32,9 @@ pub service FileDialog {
     fn pick_file(title: str, extensions: [str]) -> Option<str>
     fn pick_files(title: str, extensions: [str]) -> Vec<str>
     fn save_file(title: str, default_name: str, extensions: [str]) -> Option<str>
+    /// Publish a file written at the path returned by `save_file` (Android SAF
+    /// copies from cache to the chosen document; other hosts no-op).
+    fn commit_save(path: str)
 }
 
 /// Fetch a pinned catalog artifact into `dest`.
@@ -204,6 +207,10 @@ pub layer Host.Memory: Clipboard, FileDialog, Downloader, Screenshot, ImageDecod
                 Option<str>.None
             }
         })
+    }
+
+    fn commit_save(path: str) {
+        let _ = path
     }
 
     fn fetch(url: str, dest: str) -> bool fails { DownloadError } {
