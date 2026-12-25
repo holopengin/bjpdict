@@ -18,6 +18,9 @@ jobs:
         with:
           lfs: true
 
+      - name: Runner CPU
+        run: lscpu || true
+
       - name: Install native build tools
         run: |
           sudo apt-get update
