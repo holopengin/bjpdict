@@ -554,8 +554,6 @@ pub fn overlay_view(
                 w: .Fill,
                 h: .Fill,
                 style: scrim_st,
-                align: .Center,
-                justify: .Center,
             }, |mut v| {
                 let card_st = v.style(ui.Style {
                     bg: .Some(theme.card),
@@ -564,6 +562,12 @@ pub fn overlay_view(
                     border: .Some(theme.card_border),
                     pad: ui.Insets.all(16.0),
                 })
+                v.row("copy-menu-center", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    justify: .Center,
+                    align: .Center,
+                }, |mut v| {
                 v.col("copy-menu", ui.Box {
                     w: .Fixed { pt: 320.0 },
                     h: .Hug,
@@ -611,6 +615,7 @@ pub fn overlay_view(
                         cst,
                         OverlayAction.TapAway,
                     )
+                })
                 })
             })
         }
@@ -1004,7 +1009,7 @@ test "overlay copy menu renders targets and routes copy or cancel" {
     let shell = ui.FakeShell {}
     let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_copy_draw)
     let root = ui.key("overlay-root")
-    let menu = root.child("copy-menu-scrim").child("copy-menu")
+    let menu = root.child("copy-menu-scrim").child("copy-menu-center").child("copy-menu")
     assert w.slab.v.decl.find(menu) is Option.Some(_)
     let target = menu.child("copy-target-0")
     let cancel = menu.child("copy-cancel")

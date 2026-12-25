@@ -287,7 +287,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 color: .Some(theme.knob),
                 text_align: .Some(.Center),
             })
-            v.button_box("manual-submit", "Go", .Fill, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
+            v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
             let jp_st = v.style(ui.Style {
                 bg: .Some(if !s.app.manual.en_to_jp { accent } else { theme.control_off }),
                 radius: jp.ui.RADIUS_FIELD,
@@ -295,7 +295,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 color: .Some(if !s.app.manual.en_to_jp { theme.knob } else { theme.text }),
                 text_align: .Some(.Center),
             })
-            v.button_box("manual-mode-jp", "JP → EN", .Fixed { pt: 96.0 }, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
+            v.button_box("manual-mode-jp", "JP → EN", .Fill, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
             let en_st = v.style(ui.Style {
                 bg: .Some(if s.app.manual.en_to_jp { accent } else { theme.control_off }),
                 radius: jp.ui.RADIUS_FIELD,
@@ -303,7 +303,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 color: .Some(if s.app.manual.en_to_jp { theme.knob } else { theme.text }),
                 text_align: .Some(.Center),
             })
-            v.button_box("manual-mode-en", "EN → JP", .Fixed { pt: 96.0 }, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
+            v.button_box("manual-mode-en", "EN → JP", .Fill, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
         })
         if s.app.manual.status.len() > 0u64 {
             let sst = v.style(ui.Style {
@@ -386,6 +386,16 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
             .None => (),
         }
     })
+}
+
+priv fn home_requests(
+    surface: ui.android.Surface<jp.ui.AppAction>,
+    editor_bytes: u32,
+    dirty: bool,
+    screen: jp.app.AppScreen,
+) -> u32 {
+    let req = ui.android.Surface.requests(surface, editor_bytes, dirty)
+    if screen != .Home { req | ui.android.REQ_BACK } else { req }
 }
 
 pub fn home_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
@@ -897,11 +907,14 @@ priv fn handle_home_event(
             state.home.pending.push(jp.ui.AppAction.Click { id: action_id })
         }
     }
+    if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 && state.home.app.screen != .Home {
+        state.home.pending.push(jp.ui.AppAction.Click { id: "modal:close".clone() })
+    }
     if kind == ui.android.EV_EDGES {
         apply_edges(mut state, text, a)
         let req = match state.surface_app.take() {
             .Some(s) => {
-                let r = ui.android.Surface.requests(s, 0u32, state.home.dirty)
+                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen)
                 state.surface_app = .Some(s)
                 r
             }
@@ -918,7 +931,7 @@ priv fn handle_home_event(
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = ui.android.Surface.requests(surface, 0u32, true)
+        let req = home_requests(surface, 0u32, true, state.home.app.screen)
         state.surface_app = .Some(surface)
         return req
     }
@@ -938,7 +951,7 @@ priv fn handle_home_event(
                 surface.inner.window.invalidate()
             }
         }
-        let req = ui.android.Surface.requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false)
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen)
         state.surface_app = .Some(surface)
         return req
     }
@@ -952,14 +965,15 @@ priv fn handle_home_event(
                 surface.inner.window.invalidate()
             }
         }
-        let req = ui.android.Surface.requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false)
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen)
         state.surface_app = .Some(surface)
         return req
     }
     ui.android.route_with(mut surface.inner.window, mut state.home, ev, home_draw, home_on)
     process_home_pending(mut state, handle)
     state.home = sync_manual_editor(state.home.clone())
-    if kind == ui.engine.EV_TICK && state.home.dirty {
+    let wants_paint = surface.inner.window.wants_frame()
+    if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint) {
         state.home.dirty = false
         let model = state.home.clone()
         surface.step(model, handle)
@@ -970,10 +984,11 @@ priv fn handle_home_event(
         state.editor_active = has_editor
         surface.show(handle)
     }
-    let req = ui.android.Surface.requests(
+    let req = home_requests(
         surface,
         if state.editor_active { 1u32 } else { 0u32 },
         state.home.dirty,
+        state.home.app.screen,
     )
     state.surface_app = .Some(surface)
     req
@@ -997,6 +1012,9 @@ priv fn handle_overlay_event(
     ui.WindowHost,
     jp.ocr.OcrNative,
 } {
+    if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 {
+        let _ = AndroidBridge.close_overlay()
+    }
     if kind == ui.engine.EV_RESIZE {
         let w = (a.to_f32() / 16.0).max(1.0)
         let h = (b.to_f32() / 16.0).max(1.0)
@@ -1036,11 +1054,11 @@ priv fn handle_overlay_event(
         apply_edges(mut state, text, a)
         let req = match state.surface_overlay.take() {
             .Some(s) => {
-                let r = ui.android.Surface.requests(s, 0u32, state.overlay.dirty)
+                let r = ui.android.Surface.requests(s, 0u32, state.overlay.dirty) | ui.android.REQ_BACK
                 state.surface_overlay = .Some(s)
                 r
             }
-            .None => 0u32,
+            .None => ui.android.REQ_BACK,
         }
         return req
     }
@@ -1054,7 +1072,7 @@ priv fn handle_overlay_event(
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = ui.android.Surface.requests(surface, 0u32, true)
+        let req = ui.android.Surface.requests(surface, 0u32, true) | ui.android.REQ_BACK
         state.surface_overlay = .Some(surface)
         return req
     }
@@ -1093,12 +1111,13 @@ priv fn handle_overlay_event(
         ui.android.route_with(mut surface.inner.window, mut state.overlay, ev, overlay_draw, overlay_on)
     }
     execute_overlay_effects(mut state, handle)
-    if kind == ui.engine.EV_TICK && state.overlay.dirty {
+    let wants_paint = surface.inner.window.wants_frame()
+    if kind == ui.engine.EV_TICK && (state.overlay.dirty || wants_paint) {
         state.overlay.dirty = false
         let model = state.overlay.clone()
         surface.frame_with(model, handle, overlay_draw)
     }
-    let req = ui.android.Surface.requests(surface, 0u32, state.overlay.dirty)
+    let req = ui.android.Surface.requests(surface, 0u32, state.overlay.dirty) | ui.android.REQ_BACK
     state.surface_overlay = .Some(surface)
     req
 }

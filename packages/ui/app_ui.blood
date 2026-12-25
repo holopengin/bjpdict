@@ -162,15 +162,27 @@ pub fn app_view(
 
         match model.fab {
             .Some(fab) => {
-                v.row("app-fab-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+                v.row("app-fab-row", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    justify: .End,
+                    align: .End,
+                    pad: ui.Insets {
+                        left: left_pad,
+                        right: right_pad,
+                        top: 0.0,
+                        bottom: bottom + 10.0,
+                    },
+                }, |mut v| {
                     let fkey = au_node_key(fab.clone())
                     let label = if fab.title.len() > 0u64 { fab.title.clone() } else { fab.value.clone() }
-                    fab_button(
+                    fab_button_w(
                         mut v,
                         fkey,
                         label,
                         theme,
                         accent,
+                        .Fixed { pt: 176.0 },
                         AppAction.Click { id: fab.id.clone() },
                     )
                 })
@@ -180,7 +192,19 @@ pub fn app_view(
 
         match model.toast {
             .Some(t) => {
-                v.row("app-toast", ui.Box { w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+                let toast_bottom = bottom + if model.fab is .Some(_) { 78.0 } else { 14.0 }
+                v.col("app-toast", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    justify: .End,
+                    align: .Center,
+                    pad: ui.Insets {
+                        left: left_pad,
+                        right: right_pad,
+                        top: 0.0,
+                        bottom: toast_bottom,
+                    },
+                }, |mut v| {
                     toast(mut v, "toast-chip", t.clone(), theme)
                 })
             }
@@ -188,7 +212,7 @@ pub fn app_view(
         }
 
         match model.modal {
-            .Some(modal) => au_modal_view(mut v, modal, theme, accent),
+            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe),
             .None => (),
         }
     })
@@ -396,7 +420,12 @@ priv fn au_modal_view(
     n: AppNode,
     theme: Theme,
     accent: ui.Color,
+    safe: [f32; 4],
 ) {
+    let top = if safe[0] > 0.0 { safe[0] } else { 0.0 }
+    let bottom = if safe[2] > 0.0 { safe[2] } else { 0.0 }
+    let left = if safe[3] > 0.0 { safe[3] } else { 0.0 }
+    let right = if safe[1] > 0.0 { safe[1] } else { 0.0 }
     let scrim_st = v.style(ui.Style {
         bg: .Some(modal_scrim()),
         overlay: true,
@@ -406,9 +435,25 @@ priv fn au_modal_view(
         w: .Fill,
         h: .Fill,
         style: scrim_st,
-        align: .Center,
-        justify: .Center,
     }, |mut v| {
+        let vw = v.width()
+        let vh = v.height()
+        let max_w = vw - left - right - 32.0
+        let modal_w = if max_w < CONTROL_MODAL_WIDTH { if max_w > 200.0 { max_w } else { 200.0 } } else { CONTROL_MODAL_WIDTH }
+        let max_h = vh - top - bottom - 32.0
+        let modal_h = if max_h < CONTROL_MODAL_HEIGHT { if max_h > 220.0 { max_h } else { 220.0 } } else { CONTROL_MODAL_HEIGHT }
+        v.row("modal-center", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            justify: .Center,
+            align: .Center,
+            pad: ui.Insets {
+                left: left + 16.0,
+                right: right + 16.0,
+                top: top + 16.0,
+                bottom: bottom + 16.0,
+            },
+        }, |mut v| {
         let card_st = v.style(ui.Style {
             bg: .Some(theme.card),
             radius: RADIUS_MODAL,
@@ -416,9 +461,9 @@ priv fn au_modal_view(
             border: .Some(theme.card_border),
             pad: ui.Insets.all(16.0),
         })
-        let card_h: ui.Sizing = if n.compact { .Hug } else { .Fixed { pt: CONTROL_MODAL_HEIGHT } }
+        let card_h: ui.Sizing = if n.compact { .Hug } else { .Fixed { pt: modal_h } }
         v.col("modal-card", ui.Box {
-            w: .Fixed { pt: CONTROL_MODAL_WIDTH },
+            w: .Fixed { pt: modal_w },
             h: card_h,
             gap: 10.0,
             style: card_st,
@@ -454,6 +499,7 @@ priv fn au_modal_view(
                     }
                 })
             }
+        })
         })
     })
 }
@@ -703,7 +749,7 @@ test "app modal renders scrim and card" {
     let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_modal_draw)
     let modal = ui.key("app-root").child("modal-confirm")
     assert w.slab.v.decl.find(modal) is Option.Some(_)
-    assert w.slab.v.decl.find(modal.child("modal-card").child("modal-header").child("modal-close-confirm")) is Option.Some(_)
+    assert w.slab.v.decl.find(modal.child("modal-center").child("modal-card").child("modal-header").child("modal-close-confirm")) is Option.Some(_)
 }
 
 priv fn au_manual_draw(_s: AuTestState, mut v: ui.View<AppAction>) {

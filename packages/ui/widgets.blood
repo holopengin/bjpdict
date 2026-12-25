@@ -96,7 +96,7 @@ pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: 
         border_w: 2.0,
         border: .Some(ring),
     })
-    v.stack(key, ui.Box {
+    v.col(key, ui.Box {
         w: .Fixed { pt: CONTROL_RADIO_SIZE },
         h: .Fixed { pt: CONTROL_RADIO_SIZE },
         style: st,
@@ -275,12 +275,13 @@ pub fn toast<Msg>(mut v: ui.View<Msg>, key: str, message: str, theme: Theme) {
     })
 }
 
-pub fn fab_button<Msg>(
+pub fn fab_button_w<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     label: str,
     theme: Theme,
     accent: ui.Color,
+    w: ui.Sizing,
     move msg: Msg,
 ) {
     let st = v.style(ui.Style {
@@ -291,7 +292,18 @@ pub fn fab_button<Msg>(
         color: .Some(theme.knob),
         text_align: .Some(.Center),
     })
-    v.button_box(key, label.clone(), .Hug, .Fixed { pt: CONTROL_FAB_HEIGHT }, st, move msg)
+    v.button_box(key, label.clone(), w, .Fixed { pt: CONTROL_FAB_HEIGHT }, st, move msg)
+}
+
+pub fn fab_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    theme: Theme,
+    accent: ui.Color,
+    move msg: Msg,
+) {
+    fab_button_w(mut v, key, label, theme, accent, .Hug, move msg)
 }
 
 test "slider math clamps and snaps" {
