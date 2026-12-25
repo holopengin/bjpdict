@@ -1,0 +1,491 @@
+/// Platform capability seams for the shared app controllers. Hosts implement
+/// these services (Android via the BloodView/JNI host, desktop via the native
+/// desktop adapter and Linux shims); headless tests provide `Host.Memory`.
+namespace jp.app
+
+/// Tightly packed straight-alpha RGBA8 pixels.
+@derive(std.Eq)
+pub struct ImageFrame {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+/// Failure raised by a download attempt.
+pub struct DownloadError {
+    pub message: str
+}
+
+/// Failure raised when taking a screenshot.
+pub struct CaptureError {
+    pub message: str
+}
+
+/// Copy/cut text to and from the system clipboard.
+pub service Clipboard {
+    fn write_text(label: str, value: str)
+    fn read_text() -> Option<str>
+}
+
+/// Pick files or a save target through the platform file picker.
+pub service FileDialog {
+    fn pick_file(title: str, extensions: [str]) -> Option<str>
+    fn pick_files(title: str, extensions: [str]) -> Vec<str>
+    fn save_file(title: str, default_name: str, extensions: [str]) -> Option<str>
+}
+
+/// Fetch a pinned catalog artifact into `dest`.
+pub service Downloader {
+    fn fetch(url: str, dest: str) -> bool fails { DownloadError }
+}
+
+/// Capture the currently focused window (or the display on mobile).
+pub service Screenshot {
+    fn capture_active_window() -> ImageFrame fails { CaptureError }
+}
+
+/// Decode an image file into RGBA8 pixels. Android uses the platform decoder;
+/// desktop uses the shared decoder bindings (including `.jxl`).
+pub service ImageDecode {
+    fn decode_file(path: str) -> Option<ImageFrame>
+}
+
+/// Host lifecycle and OS navigation seams used by the ordinary app screens.
+pub service AppPlatform {
+    fn data_dir() -> str
+    fn asset_dir() -> str
+    /// Read a bundled asset by its path relative to the asset root.
+    fn read_asset(path: str) -> Option<str>
+    fn open_url(url: str) -> bool
+    fn open_accessibility_settings() -> bool
+    fn share_text(text: str) -> bool
+    fn finish()
+}
+
+/// Crop straight-alpha RGBA pixels to `(x, y, w, h)`, clamping to the frame.
+pub fn crop_frame(frame: ImageFrame, x: i32, y: i32, w: i32, h: i32) -> ImageFrame {
+    if frame.width == 0u32 || frame.height == 0u32 || w <= 0i32 || h <= 0i32 {
+        return ImageFrame { width: 0u32, height: 0u32, rgba: [] }
+    }
+    let fw = frame.width.to_i32()
+    let fh = frame.height.to_i32()
+    let x0 = if x < 0i32 { 0i32 } else if x > fw { fw } else { x }
+    let y0 = if y < 0i32 { 0i32 } else if y > fh { fh } else { y }
+    let x1_raw = x + w
+    let y1_raw = y + h
+    let x1 = if x1_raw > fw { fw } else if x1_raw < 0i32 { 0i32 } else { x1_raw }
+    let y1 = if y1_raw > fh { fh } else if y1_raw < 0i32 { 0i32 } else { y1_raw }
+    let cw = if x1 > x0 { (x1 - x0).to_u32() } else { 0u32 }
+    let ch = if y1 > y0 { (y1 - y0).to_u32() } else { 0u32 }
+    let out: Vec<u8> = []
+    if cw == 0u32 || ch == 0u32 {
+        return ImageFrame { width: 0u32, height: 0u32, rgba: out }
+    }
+    for row in 0..ch {
+        let sy = (y0 + row.to_i32()).to_u64()
+        let base = (sy * frame.width.to_u64() + x0.to_u64()) * 4u64
+        let n = cw.to_u64() * 4u64
+        let i: u64 = 0u64
+        while i < n {
+            out.push(frame.rgba[base + i])
+            i += 1u64
+        }
+    }
+    ImageFrame { width: cw, height: ch, rgba: out }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic in-memory host for headless tests
+// ---------------------------------------------------------------------------
+
+priv struct MemoryHostState {
+    data_dir: str = "/data"
+    asset_dir: str = "assets"
+    assets: Vec<(str, str)> = []
+    clipboard: Vec<str> = []
+    pick_replies: Vec<Option<str>> = []
+    pick_calls: Vec<str> = []
+    pick_files_reply: Vec<Vec<str>> = []
+    save_replies: Vec<Option<str>> = []
+    save_calls: Vec<str> = []
+    downloads: Vec<(str, Vec<u8>)> = []
+    captures: Vec<Option<ImageFrame>> = []
+    decoded: Vec<(str, Option<ImageFrame>)> = []
+    opened_urls: Vec<str> = []
+    shared_texts: Vec<str> = []
+    accessibility_settings_opened: u64 = 0u64
+    finish_calls: u64 = 0u64
+}
+
+/// Inspection and configuration service paired with `Host.Memory`.
+pub service MemoryHostCtrl {
+    fn reset()
+    fn set_data_dir(dir: str)
+    fn set_asset_dir(dir: str)
+    fn set_asset(path: str, content: str)
+    fn push_pick_file(reply: Option<str>)
+    fn push_pick_files(reply: [str])
+    fn push_save_file(reply: Option<str>)
+    fn set_download(url: str, bytes: Vec<u8>)
+    fn push_capture(frame: Option<ImageFrame>)
+    fn set_decoded(path: str, frame: Option<ImageFrame>)
+    fn clipboard_writes() -> Vec<str>
+    fn opened_urls() -> Vec<str>
+    fn shared_texts() -> Vec<str>
+    fn pick_calls() -> Vec<str>
+    fn save_calls() -> Vec<str>
+    fn accessibility_settings_opened() -> u64
+    fn finish_calls() -> u64
+}
+
+priv fn empty_memory_host_state() -> MemoryHostState {
+    MemoryHostState {}
+}
+
+/// Pure in-memory host implementing every shared platform seam.
+pub layer Host.Memory: Clipboard, FileDialog, Downloader, Screenshot, ImageDecode, AppPlatform, MemoryHostCtrl needs { std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<MemoryHostState>> =
+        std.sync.Shared.new_mutex<MemoryHostState>(empty_memory_host_state())
+
+    fn write_text(label: str, value: str) {
+        let _ = label
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.clipboard.push(value.clone())
+        })
+    }
+
+    fn read_text() -> Option<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Option<str>>(state, |mut st: MemoryHostState| -> Option<str> {
+            if st.clipboard.len() > 0u64 {
+                Option<str>.Some(st.clipboard[st.clipboard.len() - 1u64].clone())
+            } else {
+                Option<str>.None
+            }
+        })
+    }
+
+    fn pick_file(title: str, extensions: [str]) -> Option<str> {
+        let _ = extensions
+        std.sync.Shared.with_mutex<MemoryHostState, Option<str>>(state, |mut st: MemoryHostState| -> Option<str> {
+            st.pick_calls.push(title.clone())
+            if st.pick_replies.len() > 0u64 {
+                let reply = st.pick_replies[0u64].clone()
+                st.pick_replies.drop_front(1u64)
+                reply
+            } else {
+                Option<str>.None
+            }
+        })
+    }
+
+    fn pick_files(title: str, extensions: [str]) -> Vec<str> {
+        let _ = extensions
+        std.sync.Shared.with_mutex<MemoryHostState, Vec<str>>(state, |mut st: MemoryHostState| -> Vec<str> {
+            st.pick_calls.push(title.clone())
+            if st.pick_files_reply.len() > 0u64 {
+                let reply = st.pick_files_reply[0u64].clone()
+                st.pick_files_reply.drop_front(1u64)
+                reply
+            } else {
+                []
+            }
+        })
+    }
+
+    fn save_file(title: str, default_name: str, extensions: [str]) -> Option<str> {
+        let _ = extensions
+        std.sync.Shared.with_mutex<MemoryHostState, Option<str>>(state, |mut st: MemoryHostState| -> Option<str> {
+            st.save_calls.push(default_name.clone())
+            if st.save_replies.len() > 0u64 {
+                let reply = st.save_replies[0u64].clone()
+                st.save_replies.drop_front(1u64)
+                reply
+            } else {
+                Option<str>.None
+            }
+        })
+    }
+
+    fn fetch(url: str, dest: str) -> bool fails { DownloadError } {
+        let payload: Option<Vec<u8>> = std.sync.Shared.with_mutex<MemoryHostState, Option<Vec<u8>>>(
+            state,
+            |mut st: MemoryHostState| -> Option<Vec<u8>> {
+                let found: Option<Vec<u8>> = .None
+                for item in st.downloads {
+                    if item.0 == url {
+                        found = .Some(item.1.clone())
+                        break
+                    }
+                }
+                found
+            },
+        )
+        let Some(bytes) = payload else {
+            fail DownloadError { message: "no mock payload for ${url}" }
+        }
+        let _ = try {
+            std.sys.Fs.write(dest, bytes)?
+        } catch {
+            std.sys.IoError { .. } => fail DownloadError { message: "cannot write ${dest}" },
+        }
+        true
+    }
+
+    fn capture_active_window() -> ImageFrame fails { CaptureError } {
+        let reply: Option<Option<ImageFrame>> = std.sync.Shared.with_mutex<MemoryHostState, Option<Option<ImageFrame>>>(
+            state,
+            |mut st: MemoryHostState| -> Option<Option<ImageFrame>> {
+                if st.captures.len() > 0u64 {
+                    let reply = st.captures[0u64].clone()
+                    st.captures.drop_front(1u64)
+                    Option<Option<ImageFrame>>.Some(reply)
+                } else {
+                    Option<Option<ImageFrame>>.None
+                }
+            },
+        )
+        let Some(frame) = reply else {
+            fail CaptureError { message: "no mock capture queued" }
+        }
+        let Some(f) = frame else {
+            fail CaptureError { message: "mock capture failed" }
+        }
+        f
+    }
+
+    fn decode_file(path: str) -> Option<ImageFrame> {
+        std.sync.Shared.with_mutex<MemoryHostState, Option<ImageFrame>>(
+            state,
+            |mut st: MemoryHostState| -> Option<ImageFrame> {
+                let found: Option<ImageFrame> = .None
+                for item in st.decoded {
+                    if item.0 == path {
+                        found = item.1.clone()
+                        break
+                    }
+                }
+                found
+            },
+        )
+    }
+
+    fn data_dir() -> str {
+        std.sync.Shared.with_mutex<MemoryHostState, str>(state, |mut st: MemoryHostState| -> str {
+            st.data_dir.clone()
+        })
+    }
+
+    fn asset_dir() -> str {
+        std.sync.Shared.with_mutex<MemoryHostState, str>(state, |mut st: MemoryHostState| -> str {
+            st.asset_dir.clone()
+        })
+    }
+
+    fn read_asset(path: str) -> Option<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Option<str>>(state, |mut st: MemoryHostState| -> Option<str> {
+            let found: Option<str> = .None
+            for item in st.assets {
+                if item.0 == path {
+                    found = .Some(item.1.clone())
+                    break
+                }
+            }
+            found
+        })
+    }
+
+    fn open_url(url: str) -> bool {
+        std.sync.Shared.with_mutex<MemoryHostState, bool>(state, |mut st: MemoryHostState| -> bool {
+            st.opened_urls.push(url.clone())
+            true
+        })
+    }
+
+    fn open_accessibility_settings() -> bool {
+        std.sync.Shared.with_mutex<MemoryHostState, bool>(state, |mut st: MemoryHostState| -> bool {
+            st.accessibility_settings_opened += 1u64
+            true
+        })
+    }
+
+    fn share_text(text: str) -> bool {
+        std.sync.Shared.with_mutex<MemoryHostState, bool>(state, |mut st: MemoryHostState| -> bool {
+            st.shared_texts.push(text.clone())
+            true
+        })
+    }
+
+    fn finish() {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.finish_calls += 1u64
+        })
+    }
+
+    fn reset() {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.clipboard.clear()
+            st.pick_replies.clear()
+            st.pick_calls.clear()
+            st.pick_files_reply.clear()
+            st.save_replies.clear()
+            st.save_calls.clear()
+            st.downloads.clear()
+            st.captures.clear()
+            st.decoded.clear()
+            st.opened_urls.clear()
+            st.shared_texts.clear()
+            st.accessibility_settings_opened = 0u64
+            st.finish_calls = 0u64
+            st.data_dir = "/data".clone()
+            st.asset_dir = "assets".clone()
+            st.assets.clear()
+        })
+    }
+
+    fn set_data_dir(dir: str) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.data_dir = dir.clone()
+        })
+    }
+
+    fn set_asset_dir(dir: str) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.asset_dir = dir.clone()
+        })
+    }
+
+    fn set_asset(path: str, content: str) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.assets.push((path.clone(), content.clone()))
+        })
+    }
+
+    fn push_pick_file(reply: Option<str>) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.pick_replies.push(reply.clone())
+        })
+    }
+
+    fn push_pick_files(reply: [str]) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            let owned: Vec<str> = []
+            for item in reply { owned.push(item.clone()) }
+            st.pick_files_reply.push(owned)
+        })
+    }
+
+    fn push_save_file(reply: Option<str>) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.save_replies.push(reply.clone())
+        })
+    }
+
+    fn set_download(url: str, bytes: Vec<u8>) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.downloads.push((url.clone(), bytes.clone()))
+        })
+    }
+
+    fn push_capture(frame: Option<ImageFrame>) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.captures.push(frame.clone())
+        })
+    }
+
+    fn set_decoded(path: str, frame: Option<ImageFrame>) {
+        std.sync.Shared.with_mutex<MemoryHostState, ()>(state, |mut st: MemoryHostState| {
+            st.decoded.push((path.clone(), frame.clone()))
+        })
+    }
+
+    fn clipboard_writes() -> Vec<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Vec<str>>(state, |mut st: MemoryHostState| -> Vec<str> {
+            st.clipboard.clone()
+        })
+    }
+
+    fn opened_urls() -> Vec<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Vec<str>>(state, |mut st: MemoryHostState| -> Vec<str> {
+            st.opened_urls.clone()
+        })
+    }
+
+    fn shared_texts() -> Vec<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Vec<str>>(state, |mut st: MemoryHostState| -> Vec<str> {
+            st.shared_texts.clone()
+        })
+    }
+
+    fn pick_calls() -> Vec<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Vec<str>>(state, |mut st: MemoryHostState| -> Vec<str> {
+            st.pick_calls.clone()
+        })
+    }
+
+    fn save_calls() -> Vec<str> {
+        std.sync.Shared.with_mutex<MemoryHostState, Vec<str>>(state, |mut st: MemoryHostState| -> Vec<str> {
+            st.save_calls.clone()
+        })
+    }
+
+    fn accessibility_settings_opened() -> u64 {
+        std.sync.Shared.with_mutex<MemoryHostState, u64>(state, |mut st: MemoryHostState| -> u64 {
+            st.accessibility_settings_opened
+        })
+    }
+
+    fn finish_calls() -> u64 {
+        std.sync.Shared.with_mutex<MemoryHostState, u64>(state, |mut st: MemoryHostState| -> u64 {
+            st.finish_calls
+        })
+    }
+}
+
+test "crop_frame clamps and copies rows" {
+    let px: Vec<u8> = []
+    for i in 0..64u32 { px.push(i.to_u8()) }
+    let f = ImageFrame { width: 4u32, height: 4u32, rgba: px }
+    let c = crop_frame(f, 1i32, 1i32, 2i32, 2i32)
+    assert c.width == 2u32 && c.height == 2u32
+    assert c.rgba.len() == 16u64
+    assert c.rgba[0u64] == 20u8 && c.rgba[3u64] == 23u8
+    assert c.rgba[8u64] == 36u8 && c.rgba[15u64] == 43u8
+    let empty = crop_frame(f, 10i32, 10i32, 2i32, 2i32)
+    assert empty.width == 0u32 && empty.rgba.len() == 0u64
+}
+
+test "memory host records clipboard, file dialogs, downloads and navigation" {
+    provide { std.sys.MemFs, Host.Memory } {
+        MemoryHostCtrl.reset()
+        std.sys.Fs.make_dir_all("/data")?
+        Clipboard.write_text("InstantJPDict", "食べる")
+        assert Clipboard.read_text() == Option<str>.Some("食べる")
+        FileDialog.pick_file("Select", ["zip"])
+        assert FileDialog.pick_file("Select", ["zip"]) == Option<str>.None
+        assert AppPlatform.open_url("https://example.com")
+        assert AppPlatform.open_accessibility_settings()
+        assert AppPlatform.data_dir() == "/data"
+        MemoryHostCtrl.push_pick_file(Option<str>.Some("/tmp/a.zip"))
+        assert FileDialog.pick_file("Select", ["zip"]) == Option<str>.Some("/tmp/a.zip")
+        assert MemoryHostCtrl.clipboard_writes().len() == 1u64
+        assert MemoryHostCtrl.opened_urls()[0u64] == "https://example.com"
+        assert MemoryHostCtrl.pick_calls().len() == 3u64
+        MemoryHostCtrl.push_capture(Option<ImageFrame>.None)
+        let cap: bool = try {
+            let _ = Screenshot.capture_active_window()?
+            true
+        } catch {
+            CaptureError { .. } => false,
+        }
+        assert !cap
+        MemoryHostCtrl.push_capture(Option<ImageFrame>.Some(ImageFrame { width: 1u32, height: 1u32, rgba: [1u8, 2u8, 3u8, 4u8] }))
+        let frame = Screenshot.capture_active_window()?
+        assert frame.width == 1u32 && frame.rgba[0u64] == 1u8
+        std.sys.Fs.make_dir_all("/tmp")?
+        MemoryHostCtrl.set_download("https://x/y.zip", [1u8, 2u8])
+        assert Downloader.fetch("https://x/y.zip", "/tmp/dl.zip")?
+        assert std.sys.Fs.read("/tmp/dl.zip")? == [1u8, 2u8]
+        MemoryHostCtrl.set_decoded("/img.png", Option<ImageFrame>.Some(frame.clone()))
+        assert match ImageDecode.decode_file("/img.png") { .Some(_) => true, .None => false }
+    }
+}

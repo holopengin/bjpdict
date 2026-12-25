@@ -1,8 +1,606 @@
+/// Linux desktop entry: launcher/home, settings/catalog/bookmarks/manual
+/// screens, viewer overlay, CLI flags and KWin capture setup built on the
+/// shared `jp.app` controllers and `ui.app` window runner.
 namespace jp.desktop
 
-pub fn main() -> u8 {
-    let state = jp.ui.State {}
-    provide { ui.WindowHost } {
-        ui.run("bjpdict", 360.0, 180.0, state, jp.ui.draw, jp.ui.on)
+pub const LAUNCHER_W: f32 = 560.0
+pub const LAUNCHER_H: f32 = 760.0
+pub const VIEWER_W: f32 = 1100.0
+pub const VIEWER_H: f32 = 760.0
+
+pub fn desktop_usage() -> str {
+    let s = "InstantJPDict — Japanese OCR overlay and dictionary lookup\n\n"
+    s.push("USAGE:\n")
+    s.push("  instantjpdict [OPTIONS] <IMAGE_PATH>\n")
+    s.push("  instantjpdict                     Opens the launcher/settings window\n")
+    s.push("  instantjpdict --capture           Screenshot the focused window and OCR it\n")
+    s.push("  instantjpdict --setup-capture     Authorize KWin and register the capture shortcut\n")
+    s.push("  instantjpdict --help              Show this help message\n")
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Launcher (Msg = jp.ui.AppAction)
+// ---------------------------------------------------------------------------
+
+pub struct LauncherState {
+    pub app: jp.app.AppState = jp.app.AppState {},
+    pub pending: Vec<jp.ui.AppAction> = [],
+    pub exit: bool = false,
+    pub quit: bool = false,
+    pub open_frame: Option<jp.app.ImageFrame> = .None,
+    pub open_path: Option<str> = .None,
+}
+
+pub enum LauncherOutcome {
+    OpenImage { frame: jp.app.ImageFrame }
+    OpenPath { path: str }
+    Quit
+}
+
+pub fn launcher_shell(s: LauncherState, mut sh: ui.app.Shell<ui.app.Main, jp.ui.AppAction>) {
+    let _ = s
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(LAUNCHER_W, LAUNCHER_H),
+            min: .Some(ui.app.Size.new(420.0, 480.0)),
+        },
+        theme: .Dark,
+        capacity: 512u64,
     }
+    sh.window_with(ui.app.MAIN, "Instant JPDict", spec)
+    sh.on_close(jp.ui.AppAction.Click { id: "__quit".clone() })
+}
+
+fn launcher_nodes(s: LauncherState) -> Vec<jp.ui.AppNode> {
+    let nodes: Vec<jp.ui.AppNode> = []
+    if s.app.wizard {
+        nodes.push(jp.app.section_node(
+            "desktop-welcome",
+            "Welcome",
+            [
+                jp.app.text_node(
+                    "desktop-welcome-text",
+                    "Install a Yomitan dictionary to get started, or open an image to OCR.",
+                ),
+                jp.app.button_node("catalog", "Dictionary catalog", "tonal"),
+                jp.app.button_node("manager", "Manage dictionaries", "outlined"),
+            ],
+        ))
+    }
+    nodes.push(jp.app.button_node("openImage", "Choose an image…", "tonal"))
+    nodes.push(jp.app.text_node(
+        "desktop-drop-hint",
+        "Drop an image or click to choose one (PNG, JPEG, WebP, JXL)",
+    ))
+    for n in jp.app.home_nodes(s.app.clone()) { nodes.push(n.clone()) }
+    nodes
+}
+
+pub fn launcher_draw(_id: ui.app.Main, s: LauncherState, mut v: ui.View<jp.ui.AppAction>) {
+    let base = jp.app.app_model(s.app.clone())
+    let model = jp.ui.AppUiModel {
+        nodes: launcher_nodes(s),
+        fab: .None,
+        ..base
+    }
+    jp.ui.app_view(mut v, model, jp.ui.AppUiEnv {})
+}
+
+pub fn launcher_on(
+    mut s: LauncherState,
+    move msg: jp.ui.AppAction,
+    mut cmds: ui.Cmds<jp.ui.AppAction>,
+) {
+    let _ = cmds
+    s.pending.push(msg)
+}
+
+fn launcher_process(
+    mut db: jp.data.DictionaryDatabase,
+    state: LauncherState,
+) -> LauncherState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    jp.app.Downloader,
+    jp.app.FileDialog,
+    jp.app.ImageDecode,
+} {
+    let next = state.clone()
+    let actions = next.pending.clone()
+    next.pending.clear()
+    for action in actions {
+        let is_click = action is .Click { .. }
+        let mut_click_id = ""
+        let click_id: str = match action {
+            .Click { id } => id.clone(),
+            .ClickValue { .. } => "".clone(),
+            .SetText { .. } => "".clone(),
+        }
+        let _ = is_click
+        let _ = mut_click_id
+        if click_id == "__quit" {
+            next.quit = true
+            return next
+        }
+        if click_id == "openImage" {
+            let picked = jp.app.FileDialog.pick_files(
+                "Open image".clone(),
+                ["png".clone(), "jpg".clone(), "jpeg".clone(), "jxl".clone(), "webp".clone()],
+            )
+            if picked.len() > 0u64 {
+                let path = picked[0u64].clone()
+                match jp.app.ImageDecode.decode_file(path.clone()) {
+                    .Some(frame) => {
+                        next.open_frame = .Some(frame)
+                        next.exit = true
+                        return next
+                    }
+                    .None => {
+                        next.app.toast = .Some("Could not decode ${path}".clone())
+                    }
+                }
+            }
+            continue
+        }
+        if click_id == "feedback" {
+            let _ = jp.app.AppPlatform.open_url("mailto:feedback@example.invalid".clone())
+            continue
+        }
+        if click_id == "camera" || click_id == "accessibility" {
+            next.app.toast = .Some("This action is available in the mobile app".clone())
+            continue
+        }
+        let (next_app, effects) = jp.app.app_dispatch(mut db, next.app.clone(), action)
+        next.app = next_app
+        for e in effects {
+            match e {
+                .ChooseImportZip => {
+                    match jp.app.FileDialog.pick_file("Select dictionary ZIP".clone(), ["zip".clone()]) {
+                        .Some(path) => {
+                            next.app = jp.app.app_import_zip(mut db, next.app.clone(), path)
+                        }
+                        .None => next.app.toast = .Some("Import cancelled".clone()),
+                    }
+                }
+                .OpenImage { path } => {
+                    if path.len() > 0u64 {
+                        match jp.app.ImageDecode.decode_file(path.clone()) {
+                            .Some(frame) => {
+                                next.open_frame = .Some(frame)
+                                next.exit = true
+                                return next
+                            }
+                            .None => next.app.toast = .Some("Could not decode ${path}".clone()),
+                        }
+                    }
+                }
+                .Finish => {
+                    next.quit = true
+                    return next
+                }
+                _ => {
+                    let one: Vec<jp.app.AppEffect> = []
+                    one.push(e.clone())
+                    jp.app.app_execute_effects(one.view_of())
+                }
+            }
+        }
+    }
+    next
+}
+
+fn desktop_fonts() -> ui.app.FontSet needs { jp.app.AppPlatform } {
+    let dir = jp.app.AppPlatform.asset_dir()
+    let fonts = ui.app.FontSet.new()
+    fonts.add(ui.FACE_USER, "${dir}/fonts/NotoSansJP-Regular.ttf".clone(), 0u8)
+    fonts.add(ui.FACE_USER, "${dir}/fonts/NotoSerifJP-Regular.ttf".clone(), 1u8)
+    fonts
+}
+
+fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> LauncherOutcome needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    jp.app.Downloader,
+    jp.app.FileDialog,
+    jp.app.ImageDecode,
+    ui.WindowHost,
+} {
+    let r = ui.app.Runner.open<ui.app.Main, jp.ui.AppAction>()
+    defer r.close()
+    r.set_fonts(desktop_fonts())
+    let mut_state = state.clone()
+    while !mut_state.quit && !mut_state.exit {
+        let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
+        if !alive { break }
+        if mut_state.pending.len() > 0u64 {
+            mut_state = launcher_process(mut db, mut_state.clone())
+            r.invalidate(ui.app.MAIN)
+        }
+        if mut_state.open_frame is .Some(_) || mut_state.open_path is .Some(_) || mut_state.quit || mut_state.exit {
+            break
+        }
+    }
+    match mut_state.open_frame.clone() {
+        .Some(frame) => .OpenImage { frame }
+        .None => match mut_state.open_path.clone() {
+            .Some(path) => .OpenPath { path },
+            .None => .Quit,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Viewer (Msg = jp.ui.OverlayAction)
+// ---------------------------------------------------------------------------
+
+pub struct ViewerState {
+    pub overlay: jp.app.OverlayController = jp.app.overlay_controller_new(1u32, 1u32, VIEWER_W, VIEWER_H),
+    pub model: jp.ui.OverlayModel = jp.ui.OverlayModel {},
+    pub resources: jp.ui.OverlayResources = jp.ui.OverlayResources {},
+    pub layout: jp.ui.OverlayLayout = jp.ui.OverlayLayout {},
+    pub frame: Option<jp.app.ImageFrame> = .None,
+    pub image_uploaded: bool = false,
+    pub pending_effects: Vec<jp.core.Effect> = [],
+    pub quit: bool = false,
+}
+
+fn viewer_shell(s: ViewerState, mut sh: ui.app.Shell<ui.app.Main, jp.ui.OverlayAction>) {
+    let _ = s
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(VIEWER_W, VIEWER_H),
+            min: .Some(ui.app.Size.new(420.0, 320.0)),
+        },
+        theme: .Dark,
+        capacity: 1024u64,
+    }
+    sh.window_with(ui.app.MAIN, "InstantJPDict — OCR Viewer", spec)
+    sh.on_close(jp.ui.OverlayAction.TapAway)
+}
+
+pub fn viewer_draw(_id: ui.app.Main, s: ViewerState, mut v: ui.View<jp.ui.OverlayAction>) {
+    let layout = jp.ui.OverlayLayout {
+        viewport_w: s.layout.viewport_w,
+        viewport_h: s.layout.viewport_h,
+        camera: s.overlay.camera,
+        sheet_style: jp.ui.SheetStyle.SideColumn { right: false },
+        input: jp.ui.InputKind.Pointer,
+        ui_scale: 1.0,
+        panel_height: .None,
+        panel_at_top: .None,
+        ..s.layout.clone()
+    }
+    jp.ui.overlay_view(mut v, s.model.clone(), layout, s.resources.clone())
+}
+
+pub fn viewer_on(
+    mut s: ViewerState,
+    move msg: jp.ui.OverlayAction,
+    mut cmds: ui.Cmds<jp.ui.OverlayAction>,
+) {
+    let _ = cmds
+    let (next, out) = jp.app.overlay_controller_apply(s.overlay, msg)
+    s.overlay = next
+    for e in out.effects { s.pending_effects.push(e.clone()) }
+    if out.close_overlay { s.quit = true }
+    s.model = jp.app.overlay_controller_model(s.overlay)
+}
+
+fn viewer_process(
+    mut db: jp.data.DictionaryDatabase,
+    state: ViewerState,
+) -> ViewerState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+} {
+    let next = state.clone()
+    if next.pending_effects.len() == 0u64 { return next }
+    let effects = next.pending_effects.clone()
+    next.pending_effects.clear()
+    let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
+        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
+            .Some(d) => d,
+            .None => jp.core.Deinflector.empty(),
+        },
+        .None => jp.core.Deinflector.empty(),
+    }
+    for e in effects {
+        match e {
+            .Clipboard { value, label } => jp.app.Clipboard.write_text(label.clone(), value.clone()),
+            .Toast { text } => {
+                next.overlay.session.toast = .Some(text.clone())
+            }
+            .RequestLookup { line, char_idx, .. } => {
+                let fx = jp.data.overlay_lookup_now(
+                    mut next.overlay.session,
+                    line,
+                    char_idx,
+                    mut db,
+                    deinflector.clone(),
+                )
+                for fe in fx {
+                    match fe {
+                        .Clipboard { value, label } => jp.app.Clipboard.write_text(label.clone(), value.clone()),
+                        .Toast { text } => {
+                            next.overlay.session.toast = .Some(text.clone())
+                        }
+                        .PersistBookmark { candidate, saved } => {
+                            let current = try { jp.data.is_bookmarked(mut db, candidate.key())? } catch { _ => false }
+                            if current != saved {
+                                let _ = try { jp.data.toggle_bookmark(mut db, candidate.clone())?; true } catch { _ => false }
+                            }
+                            next.overlay.session.lookup_cache.clear()
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            .PersistBookmark { candidate, saved } => {
+                let current = try { jp.data.is_bookmarked(mut db, candidate.key())? } catch { _ => false }
+                if current != saved {
+                    let _ = try { jp.data.toggle_bookmark(mut db, candidate.clone())?; true } catch { _ => false }
+                }
+                next.overlay.session.lookup_cache.clear()
+            }
+            .RequestPreview { .. } => (),
+            .CloseOverlay => {
+                next.quit = true
+            }
+        }
+    }
+    next.model = jp.app.overlay_controller_model(next.overlay)
+    next
+}
+
+fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> ViewerState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.ocr.OcrNative,
+} {
+    let c = jp.app.overlay_controller_new(frame.width, frame.height, VIEWER_W, VIEWER_H)
+    let c = jp.app.overlay_controller_apply_settings(c, settings.clone(), true, 1.0, 0.0)
+    let c = jp.app.overlay_controller_set_status(c, "Recognising…".clone(), -1.0, true)
+    let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
+        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
+            .Some(d) => d,
+            .None => jp.core.Deinflector.empty(),
+        },
+        .None => jp.core.Deinflector.empty(),
+    }
+    let c = jp.app.OverlayController { ..c.clone() }
+    c.session.install_deinflector(.Some(deinflector))
+    let started = std.sys.Clock.now()
+    let base_dir = jp.app.AppPlatform.asset_dir()
+    let models_opt = jp.ocr.OcrModels.load(base_dir)
+    let lines: Vec<jp.core.LineResult> = []
+    let boxes: Vec<jp.core.BoundingBox> = []
+    match models_opt {
+        .Some(models) => {
+            let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
+            let pairs = jp.ocr.ocr_detect_lines(
+                models.det,
+                img,
+                settings.ocr_tuning.det_thresh,
+                settings.ocr_tuning.det_unclip,
+                settings.furigana_filter,
+            )
+            let recognized = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
+            models.close()
+            for dl in recognized {
+                boxes.push(dl.bbox)
+                match dl.line {
+                    .Some(lr) => {
+                        if settings.blank_gaps {
+                            lines.push(jp.ocr.apply_blank_gaps(lr.clone()))
+                        } else {
+                            lines.push(lr.clone())
+                        }
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .None => (),
+    }
+    let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+    let total_chars: u64 = 0u64
+    for l in lines {
+        total_chars += std.text.char_count(l.text)
+    }
+    let line_count = lines.len()
+    let status = if line_count == 0u64 {
+        if models_opt is .None { "OCR models unavailable".clone() } else { "No text found".clone() }
+    } else {
+        "${line_count} ln | ${total_chars} chr | ${elapsed_ms}ms"
+    }
+    let c2 = jp.app.overlay_controller_set_lines(c, lines.view_of(), boxes.view_of())
+    let c3 = jp.app.overlay_controller_set_status(c2, status, -1.0, false)
+    ViewerState {
+        overlay: c3,
+        model: jp.app.overlay_controller_model(c3),
+        resources: jp.ui.OverlayResources {},
+        layout: jp.ui.OverlayLayout {
+            viewport_w: VIEWER_W,
+            viewport_h: VIEWER_H,
+            input: jp.ui.InputKind.Pointer,
+            sheet_style: jp.ui.SheetStyle.SideColumn { right: false },
+            ui_scale: 1.0,
+            ..jp.ui.OverlayLayout {}
+        },
+        frame: .Some(frame.clone()),
+        image_uploaded: false,
+        pending_effects: [],
+        quit: false,
+    }
+}
+
+fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, settings: jp.data.AppSettings) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    ui.WindowHost,
+    jp.ocr.OcrNative,
+} {
+    let r = ui.app.Runner.open<ui.app.Main, jp.ui.OverlayAction>()
+    defer r.close()
+    r.set_fonts(desktop_fonts())
+    let mut_state = viewer_state_for(frame, settings)
+    r.wake_now()
+    while !mut_state.quit {
+        let alive = r.next(mut mut_state, viewer_shell, viewer_draw, viewer_on)
+        if !alive { break }
+        if mut_state.pending_effects.len() > 0u64 {
+            mut_state = viewer_process(mut db, mut_state.clone())
+            r.invalidate(ui.app.MAIN)
+        }
+        if !mut_state.image_uploaded {
+            match mut_state.frame.clone() {
+                .Some(f) => {
+                    let uploaded: Option<ui.ImageId> = .None
+                    let _ = r.with_window(ui.app.MAIN, |mut sh| {
+                        uploaded = .Some(sh.upload_image(f.rgba.view_of(), f.width.to_u64(), f.height.to_u64()))
+                    })
+                    match uploaded {
+                        .Some(id) => {
+                            mut_state.resources.image = .Some(id)
+                            mut_state.image_uploaded = true
+                            mut_state.model = jp.app.overlay_controller_model(mut_state.overlay)
+                            r.invalidate(ui.app.MAIN)
+                        }
+                        .None => (),
+                    }
+                }
+                .None => (),
+            }
+        }
+        if mut_state.quit { break }
+        // Run again immediately to draw any state change at the top of the loop.
+        r.invalidate(ui.app.MAIN)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI entry
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Host.Desktop, DesktopBridge, ui.WindowHost, jp.ocr.OcrNative } {
+        let args = std.os.args()
+        if args.len() >= 1u64 {
+            let first = args[0u64].clone()
+            if first == "--help" || first == "-help" || first == "/?" {
+                let text = desktop_usage()
+                let _ = try {
+                    std.sys.Stdio.write_out(text.clone())?
+                    0u8
+                } catch { _ => 1u8 }
+                return 0u8
+            }
+            if first == "--setup-capture" {
+                let launch = desktop_exe_path()
+                let runtime = match std.sys.Env.var_non_empty("_") { .Some(v) => v, .None => launch.clone() }
+                let out = desktop_setup_capture(launch, runtime)
+                let text = "Capture setup: ${out}\nRun --capture or use the registered shortcut.\n"
+                let _ = try {
+                    std.sys.Stdio.write_out(text.clone())?
+                    0u8
+                } catch { _ => 1u8 }
+                return 0u8
+            }
+        }
+        let data_dir = jp.app.AppPlatform.data_dir()
+        let db_path = "${data_dir}/dictionary.sqlite"
+        let db_opt: Option<jp.data.DictionaryDatabase> = try {
+            Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?)
+        } catch {
+            _ => Option<jp.data.DictionaryDatabase>.None
+        }
+        let Some(db) = db_opt else {
+            std.sys.Stdio.eprintln("Could not open database at ${db_path}")
+            return 1u8
+        }
+        let app_state = jp.app.app_bootstrap(mut db, true)
+        let capture_mode = args.len() >= 1u64 && args[0u64] == "--capture"
+        let image_arg: Option<str> = if capture_mode {
+            .None
+        } else if args.len() >= 1u64 && !args[0u64].starts_with("-") {
+            .Some(args[0u64].clone())
+        } else {
+            .None
+        }
+        if capture_mode {
+            let captured: Option<jp.app.ImageFrame> = try {
+                Option<jp.app.ImageFrame>.Some(jp.app.Screenshot.capture_active_window()?)
+            } catch {
+                _ => Option<jp.app.ImageFrame>.None
+            }
+            match captured {
+                .Some(frame) => {
+                    let runtime_dir = match std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") {
+                        .Some(v) => "${v}/instantjpdict/captures",
+                        .None => "${data_dir}/captures",
+                    }
+                    let _ = try { std.sys.Fs.make_dir_all(runtime_dir.clone())?; true } catch { _ => false }
+                    let stamp = std.sys.Clock.wall().ns / 1_000_000i64
+                    let path = "${runtime_dir}/instantjp_capture-${stamp}.png"
+                    let _ = desktop_save_frame_png(path, frame.clone())
+                    viewer_run(mut db, frame, app_state.settings.clone())
+                }
+                .None => {
+                    std.sys.Stdio.eprintln("Capture failed (is this a KDE Plasma session?)")
+                }
+            }
+            jp.data.DictionaryDatabase.close(move db)
+            return 0u8
+        }
+        match image_arg {
+            .Some(path) => {
+                match jp.app.ImageDecode.decode_file(path.clone()) {
+                    .Some(frame) => viewer_run(mut db, frame, app_state.settings.clone()),
+                    .None => {
+                        std.sys.Stdio.eprintln("Could not decode ${path}")
+                    }
+                }
+                jp.data.DictionaryDatabase.close(move db)
+                return 0u8
+            }
+            .None => (),
+        }
+        let launcher_app = app_state
+        loop {
+            let outcome = launcher_run(mut db, LauncherState { app: launcher_app.clone() })
+            match outcome {
+                .OpenImage { frame } => {
+                    viewer_run(mut db, frame, launcher_app.settings.clone())
+                    launcher_app = jp.app.app_bootstrap(mut db, true)
+                }
+                .OpenPath { path } => {
+                    match jp.app.ImageDecode.decode_file(path.clone()) {
+                        .Some(frame) => viewer_run(mut db, frame, launcher_app.settings.clone()),
+                        .None => (),
+                    }
+                    launcher_app = jp.app.app_bootstrap(mut db, true)
+                }
+                .Quit => break,
+            }
+        }
+        jp.data.DictionaryDatabase.close(move db)
+        0u8
+    }
+}
+
+test "desktop usage documents capture flags" {
+    let u = desktop_usage()
+    assert u.contains("--capture")
+    assert u.contains("--setup-capture")
+    assert u.contains("IMAGE_PATH")
 }

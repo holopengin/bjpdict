@@ -1,0 +1,209 @@
+/// Bookmarks modal controller and node builder, ported from Android
+/// `RuneBookmarkScreen` and PC `SettingsWindow` bookmark management.
+namespace jp.app
+
+pub fn app_bookmarks_refresh(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs } {
+    let loaded: Vec<jp.data.Bookmark> = try {
+        jp.data.list_bookmarks(mut db)?
+    } catch { _ => {
+            let next = AppState {
+                bookmarks: BookmarkUiState {
+                    rows: [],
+                    loading: false,
+                    error: .Some("Could not load bookmarks".clone()),
+                    ..s.bookmarks.clone()
+                },
+                ..s.clone()
+            }
+            return next
+        }
+    }
+    let sorted = jp.data.sort_bookmarks(loaded.view_of(), s.bookmarks.newest_first)
+    AppState {
+        bookmarks: BookmarkUiState {
+            rows: sorted,
+            loading: false,
+            error: .None,
+            ..s.bookmarks.clone()
+        },
+        ..s.clone()
+    }
+}
+
+pub fn app_bookmarks_open(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs } {
+    let next = AppState {
+        screen: .Bookmarks,
+        bookmarks: BookmarkUiState {
+            rows: [],
+            newest_first: true,
+            loading: false,
+            error: .None,
+        },
+        ..s.clone()
+    }
+    app_bookmarks_refresh(mut db, next)
+}
+
+pub fn bookmarks_modal_node(s: AppState) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    let rows = s.bookmarks.rows
+    children.push(text_node_style(
+        "bookmarks-count",
+        bookmark_count_label(rows.len()),
+        "caption",
+    ))
+    children.push(button_node_disabled(
+        "bookmarks:sort",
+        if s.bookmarks.newest_first { "Sort: newest" } else { "Sort: oldest" },
+        "outlined",
+        s.bookmarks.loading,
+    ))
+    children.push(button_node_disabled(
+        "bookmarks:export",
+        "Export CSV",
+        "tonal",
+        s.bookmarks.loading,
+    ))
+    match s.bookmarks.error.clone() {
+        .Some(err) => children.push(text_node_style("bookmarks-error", err, "error")),
+        .None => (),
+    }
+    if s.bookmarks.loading {
+        children.push(progress_node("bookmarks:loading", "Loading bookmarks…", -1.0))
+    } else if rows.len() == 0u64 {
+        children.push(text_node_style(
+            "bookmarks-empty",
+            "No bookmarks yet. Save a word from the dictionary.",
+            "caption",
+        ))
+    } else {
+        let index: u64 = 0u64
+        for row in rows {
+            let kids: Vec<jp.ui.AppNode> = []
+            kids.push(text_node_style("reading", row.reading.clone(), "caption"))
+            if std.text.trim(row.definitions_text.clone()).len() > 0u64 {
+                kids.push(text_node_style("definitions", row.definitions_text.clone(), "caption"))
+            }
+            kids.push(text_node_style("dictionary", row.dictionary_name.clone(), "caption"))
+            kids.push(button_node("bookmarks:remove:${index}", "Remove", "outlined"))
+            children.push(card_node("bookmarks:book:${index}", row.kanji.clone(), kids.view_of()))
+            index += 1u64
+        }
+    }
+    jp.ui.AppNode {
+        id: "bookmarks:close".clone(),
+        kind: "card".clone(),
+        title: "Bookmarks".clone(),
+        children,
+    }
+}
+
+pub fn app_bookmarks_sort_key(s: AppState) -> AppState {
+    let rows = jp.data.sort_bookmarks(s.bookmarks.rows.view_of(), !s.bookmarks.newest_first)
+    AppState {
+        bookmarks: BookmarkUiState {
+            rows,
+            newest_first: !s.bookmarks.newest_first,
+            ..s.bookmarks.clone()
+        },
+        ..s.clone()
+    }
+}
+
+pub fn app_bookmarks_remove_at(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    index: u64,
+) -> AppState needs { std.sys.Fs } {
+    if index >= s.bookmarks.rows.len() { return s.clone() }
+    let row = s.bookmarks.rows[index].clone()
+    let key = row.key()
+    let removed: bool = try {
+        jp.data.remove_bookmark(mut db, key)?
+    } catch { _ => false
+    }
+    let next = if removed {
+        AppState {
+            status: "Removed bookmark ${row.kanji}".clone(),
+            toast: .Some("Removed bookmark ${row.kanji}".clone()),
+            ..s.clone()
+        }
+    } else {
+        AppState {
+            status: "Bookmark not found".clone(),
+            toast: .Some("Bookmark not found".clone()),
+            ..s.clone()
+        }
+    }
+    app_bookmarks_refresh(mut db, next)
+}
+
+pub fn app_bookmarks_export(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs, std.sys.Clock, FileDialog } {
+    let rows = jp.data.sort_bookmarks(s.bookmarks.rows.view_of(), true)
+    let csv = jp.data.bookmarks_csv(rows.view_of())
+    let default_name = jp.data.bookmark_csv_file_name(jp.data.bookmarks_now_millis())
+    let target = FileDialog.save_file("Export bookmarks".clone(), default_name, ["csv"])
+    match target {
+        .Some(path) => {
+            let written: bool = try {
+                std.sys.Fs.write_atomic(path.clone(), csv)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            let msg = if written {
+                "Exported ${rows.len()} bookmark(s)".clone()
+            } else {
+                "Export failed".clone()
+            }
+            AppState {
+                status: msg.clone(),
+                toast: .Some(msg),
+                ..s.clone()
+            }
+        }
+        .None => AppState {
+            status: "Export cancelled".clone(),
+            toast: .Some("Export cancelled".clone()),
+            ..s.clone()
+        },
+    }
+}
+
+/// Handle one bookmark modal click id; returns state and effects.
+pub fn app_bookmarks_click(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> (AppState, Vec<AppEffect>) needs { std.sys.Fs, std.sys.Clock, FileDialog } {
+    let effects: Vec<AppEffect> = []
+    let cur = s.clone()
+    if id == "bookmarks:close" || id == "modal:close" {
+        let next = AppState { screen: .Home, ..cur }
+        return (next, effects)
+    }
+    if id == "bookmarks:sort" {
+        return (app_bookmarks_sort_key(cur), effects)
+    }
+    if id == "bookmarks:export" {
+        return (app_bookmarks_export(mut db, cur), effects)
+    }
+    if id.starts_with("bookmarks:remove:") {
+        let tail = id[17u64..id.len].clone()
+        let parsed: Option<u64> = try { .Some(std.text.parse_u64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(index) => return (app_bookmarks_remove_at(mut db, cur, index), effects),
+            .None => return (cur, effects),
+        }
+    }
+    (cur, effects)
+}

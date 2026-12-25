@@ -306,9 +306,85 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 
 ## Stage 5 — Shared app controllers/screens: started
 
-- `packages/app/overlay_controller.blood`: `OverlayController` wraps the core
-  `OverlaySession`, host camera and diff state; `overlay_controller_apply`
-  dispatches `OverlayAction`s (lookup/alternatives/manual/candidate, close/
-  tap-away, diff, copy, bookmark, long-press menu, pan/zoom) into session
-  effects and captures, with `zoom_by`, `ensure_cursor_visible`, window/
-  line updates, gravity refresh and headless controller tests.
+- Shared tests now **323 workspace tests** passing (core 184, data 72, ocr 14, ui 36,
+  app 15, desktop 2).
+- `packages/app/services.blood`: platform service contracts (`Clipboard`,
+  `FileDialog`, `Downloader`, `Screenshot`, `ImageDecode`, `AppPlatform`) and
+  the deterministic `Host.Memory` test host with inspection/control seams,
+  plus frame cropping.
+- `packages/app/{state,nodes,home,settings_screens}.blood`: shared `AppState`
+  and `AppUiModel` builders for home, gamepad, debug/OCR tuning and bundled
+  licence viewer; settings/pitch/font/diff switches, tuning clamp/reset and
+  licence index parse/render parity.
+- `packages/app/{catalog,manager,bookmarks,licenses}.blood`: dictionary
+  catalog open/install/verify/import/remove flow, installed dictionary manager
+  (enable, priority, rename, delete, gloss rebuild), bookmark list/sort/remove
+  and CSV export, licence index viewer.
+- `packages/app/manual.blood` and `share.blood`: manual JP→EN/EN→JP lookup
+  controller with deinflection, result cards, copy/bookmark actions;
+  image-share rotation/refit controller with OCR line refit and status.
+- `packages/app/app_controller.blood`: bootstrap/first-run state, top-level
+  `AppAction` dispatch, settings persistence, effect execution and
+  `overlay_controller_apply_settings`/status/model helpers; manual lookup
+  query is a real editable field via `AppAction.SetText`.
+- `packages/app/end_to_end_tests.blood`: headless end-to-end flow over
+  `Host.Memory` + in-memory SQLite: catalog install → import → gloss search →
+  manager → manual lookup/bookmark/copy → bookmarks export/remove → settings
+  persistence → debug tuning/reset → licences → catalog remove; plus overlay
+  controller lookup against the shared database.
+- Stage 5 exit criterion met headlessly with the mock host. Remaining:
+  full physical Android/KDE parity checks.
+
+## Stage 6 — Android host integration (BloodView + Kotlin/Java shell): host built
+
+- `apps/android/main.blood`: Blood Android entry package built on `ui.android`
+  with app/home/overlay modes, `BloodView` exports (`blood_android_open/close/
+  event/snapshot/reader/editor`), `JNI_OnLoad` view registration, accessibility
+  projection (`Surface.project_reader`), edge insets/pinch events, screenshot→OCR
+  overlay flow with image upload and database lookup/bookmark effects, manual
+  lookup editor (`ui.android.Editor`), and service adapters over the JNI bridge
+  (`Host.Android`).
+- `apps/android/android/`: vendored Blood v0.0.22 C23 Android host
+  (`native_activity.c` with `BLOOD_ANDROID_VIEW`, Vulkan/text hosts, headers)
+  and `bridge.c` (JNI host bridge, View-adopt image upload support).
+- `apps/android/app/`: Gradle Android shell (`com.holopengin.instantjpdict`,
+  minSdk 30/targetSdk 35, dev/tagged applicationId semantics, release signing
+  from `~/.config/instantjpdict/keystore.properties`, static shortcuts,
+  FileProvider-compatible `CaptureProvider`, manifest activities/service).
+  Kotlin/Java host: `HostBridge`, `MainActivity`, `ManualLookupActivity`
+  (`ACTION_SEND`/`ACTION_PROCESS_TEXT`), `ShareImageActivity` (`ACTION_SEND`
+  `image/*`), `ProtoCameraActivity` (camera intent handoff),
+  `OcrAccessibilityService` (volume-key overlay + `takeScreenshot`),
+  `DebugSettingsActivity`, `CrashReportActivity`, and vendored
+  `org.bloodlang.ui.{BloodView,BloodEditor,BloodAccessibility}`.
+- Local verification: `jp.android.main` arm64 cdylib builds with 16 KiB LOAD
+  alignment and exports all host/view symbols; `assembleDebug` and
+  `assembleRelease -Ptagged` APKs build, package `libbjpdict.so` +
+  `libc++_shared.so` + `libomp.so` and uncompressed fonts, pass `zipalign -P 16`
+  and release APK signing verification (CN=HoloPengin). `tools/build_android_apk.sh`
+  wraps the build.
+- Needs physical/emulator device verification: overlay rendering/touch/IME/
+  TalkBack, accessibility screenshot timing, camera/share flows, first-run/
+  catalog/download on device.
+
+## Stage 7 — Desktop host integration (Blood native + Linux C shims): host built
+
+- `apps/desktop/main.blood` + `desktop_host.blood`: `ui.app.Runner` launcher
+  (shared app screens, image picker, catalog/import/bookmarks/settings/debug/
+  licences) and OCR viewer overlay (shared overlay composition, side column,
+  image upload, lookup/copy/bookmark effects) with desktop CLI flags
+  (`--help`, `--setup-capture`, `--capture`, image path).
+- `apps/desktop/desktop_shim.c`: Linux C shims for KWin `ScreenShot2` capture
+  (dynamic libdbus, QImage→RGBA), KDE desktop-file authorization and
+  `kglobalaccel` shortcut registration, clipboard (`wl-copy`/`xclip`/`xsel`),
+  `zenity`/`kdialog` file dialogs, `curl` downloads, external JXL conversion
+  fallback, and minimal PNG capture writer.
+- `apps/desktop/packaging/`: desktop file, stable-path `AppRun`, icon and
+  AppImage build script (`build_appimage.sh`) with pinned appimagetool
+  retrieval fallback.
+- Local verification: desktop binary builds; `--help` and `--setup-capture`
+  smoke-tested (writes canonical + legacy desktop files under a temporary
+  XDG_DATA_HOME); all workspace tests pass. Real Wayland/KDE capture, visual
+  layout/font goldens, drag-and-drop, and AppImage packaging remain for the
+  Bazzite physical run (file picker fallback covers image selection; drag-drop
+  host hook is not exposed by Blood v0.0.22).

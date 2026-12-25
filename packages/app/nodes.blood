@@ -1,0 +1,168 @@
+/// Small constructors for the shared `jp.ui.AppNode` screen model. Kept in
+/// `jp.app` so every controller emits the same node vocabulary and strings.
+namespace jp.app
+
+pub fn text_node(id: str, value: str) -> jp.ui.AppNode {
+    jp.ui.AppNode { id: id.clone(), kind: "text".clone(), value: value.clone(), title: value.clone() }
+}
+
+pub fn text_node_style(id: str, value: str, style: str) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "text".clone(),
+        value: value.clone(),
+        title: value.clone(),
+        style: style.clone(),
+    }
+}
+
+pub fn section_node(id: str, title: str, children: [jp.ui.AppNode]) -> jp.ui.AppNode {
+    let list: Vec<jp.ui.AppNode> = []
+    for c in children { list.push(c.clone()) }
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "section".clone(),
+        title: title.clone(),
+        children: list,
+    }
+}
+
+pub fn card_node(id: str, title: str, children: [jp.ui.AppNode]) -> jp.ui.AppNode {
+    let list: Vec<jp.ui.AppNode> = []
+    for c in children { list.push(c.clone()) }
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "card".clone(),
+        title: title.clone(),
+        children: list,
+    }
+}
+
+pub fn button_node(id: str, label: str, style: str) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "button".clone(),
+        title: label.clone(),
+        value: label.clone(),
+        style: style.clone(),
+    }
+}
+
+pub fn button_node_disabled(id: str, label: str, style: str, disabled: bool) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "button".clone(),
+        title: label.clone(),
+        value: label.clone(),
+        style: style.clone(),
+        disabled,
+    }
+}
+
+pub fn switch_node(id: str, label: str, checked: bool) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "switch".clone(),
+        title: label.clone(),
+        checked,
+    }
+}
+
+pub fn switch_node_sub(
+    id: str,
+    label: str,
+    subtitle: str,
+    checked: bool,
+    disabled: bool,
+) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "switch".clone(),
+        title: label.clone(),
+        subtitle: subtitle.clone(),
+        checked,
+        disabled,
+    }
+}
+
+pub fn row_node(id: str, label: str, supporting: str) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "row".clone(),
+        title: label.clone(),
+        subtitle: supporting.clone(),
+        trailing: "chevron".clone(),
+    }
+}
+
+pub fn radio_node_sub(id: str, label: str, selected: bool, supporting: str) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "radio".clone(),
+        title: label.clone(),
+        subtitle: supporting.clone(),
+        selected,
+    }
+}
+
+pub fn slider_node(
+    id: str,
+    label: str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    supporting: str,
+) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "slider".clone(),
+        title: label.clone(),
+        subtitle: supporting.clone(),
+        value: format_f32(value),
+        min,
+        max,
+        step,
+    }
+}
+
+pub fn chip_node(id: str, value: str, selected: bool) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "chip".clone(),
+        value: value.clone(),
+        title: value.clone(),
+        selected,
+    }
+}
+
+pub fn progress_node(id: str, title: str, progress: f32) -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: id.clone(),
+        kind: "progress".clone(),
+        title: title.clone(),
+        progress,
+    }
+}
+
+/// Stable decimal rendering for slider values (no scientific notation).
+pub fn format_f32(value: f32) -> str {
+    let rounded = std.f32.round(value * 1000.0) / 1000.0
+    if rounded == std.f32.trunc(rounded) {
+        "${rounded.to_i32()}"
+    } else {
+        "${rounded}"
+    }
+}
+
+/// Find a node with `id` in a node tree (depth-first).
+pub fn find_node(nodes: [jp.ui.AppNode], id: str) -> Option<jp.ui.AppNode> {
+    for n in nodes {
+        if n.id == id { return .Some(n.clone()) }
+        match find_node(n.children.view_of(), id) {
+            .Some(found) => return .Some(found),
+            .None => (),
+        }
+    }
+    .None
+}

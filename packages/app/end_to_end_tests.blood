@@ -1,0 +1,206 @@
+/// Headless end-to-end app flow over the shared controllers, mock host
+/// services and real in-memory SQLite storage.
+namespace jp.app
+
+priv fn e2e_write_zip(path: str) needs { std.sys.Fs } fails { zip.Error, std.sys.IoError } {
+    let archive = zip.Archive.new()
+    zip.Archive.put(mut archive, "index.json", "{\"title\":\"Test Dictionary\"}", .Deflated)?
+    zip.Archive.put(
+        mut archive,
+        "term_bank_1.json",
+        "[[\"食べる\",\"たべる\",\"\",\"\",0,[\"to eat\"],1,\"v1\"]]",
+        .Deflated,
+    )?
+    let bytes = zip.Archive.to_bytes(archive)
+    let _ = std.sys.Fs.write(path, bytes)?
+}
+
+test "headless app runs catalog, import, gloss, bookmarks, settings, manual and licences" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Host.Memory } {
+        MemoryHostCtrl.reset()
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.Fs.make_dir_all("/data/downloads")?
+        std.sys.Fs.make_dir_all("/out")?
+        e2e_write_zip("/fixture.zip")?
+        let zip_bytes = std.sys.Fs.read("/fixture.zip")?
+        let digest = jp.data.sha256_hex(zip_bytes.view_of())
+        let catalog_json = "{\"schema\":1,\"entries\":[{\"id\":\"test-dict\",\"name\":\"Test Dictionary\",\"description\":\"A tiny test dictionary\",\"url\":\"https://example.test/testdict.zip\",\"bytes\":${zip_bytes.len()},\"sha256\":\"${digest}\",\"recommended\":true,\"title\":\"Test Dictionary\",\"license\":\"CC0\",\"source\":\"test\"}]}"
+        MemoryHostCtrl.set_asset("catalog/dictionaries.json", catalog_json)
+        MemoryHostCtrl.set_asset("deinflect.json", "[]")
+        MemoryHostCtrl.set_asset(
+            "licenses/INDEX.txt",
+            "Test component\tMIT\t1.0\t-\tnotices/test.txt\thttps://example.test\n",
+        )
+        MemoryHostCtrl.set_asset("licenses/notices/test.txt", "Test notice text")
+        MemoryHostCtrl.set_download("https://example.test/testdict.zip", zip_bytes)
+
+        let db = jp.data.DictionaryDatabase.open_in_memory()?
+        defer jp.data.DictionaryDatabase.close(move db)
+        let app = app_bootstrap(mut db, true)
+        assert app.screen == .Home
+        assert app.wizard
+        let home = app_model(app.clone())
+        assert home.title == "Instant JP Dict" && home.subtitle == "Offline OCR"
+        assert home.nodes.len() == 5u64
+
+        // Home -> catalog -> install -> imported, gloss-indexed dictionary.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog".clone() })
+        assert app.screen == .Catalog
+        assert app.catalog.entries.len() == 1u64
+        let modal = app_model(app.clone()).modal
+        assert match modal.clone() { .Some(_) => true, .None => false }
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog:install:test-dict".clone() })
+        assert app.catalog.installed.len() == 1u64 && app.catalog.installed[0u64] == "test-dict"
+        assert app.catalog.busy.len() == 0u64
+        let dicts = db.all_dictionaries()?
+        assert dicts.len() == 1u64 && dicts[0u64].name == "Test Dictionary"
+        let found = jp.data.search_definitions(mut db, "eat", 50u64)?
+        assert found.len() == 1u64 && found[0u64].kanji == "食べる"
+
+        // Close catalog, open manager, toggle, rename, rebuild gloss.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "modal:close".clone() })
+        assert app.screen == .Home
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager".clone() })
+        assert app.screen == .Manager && app.manager.dictionaries.len() == 1u64
+        let did = app.manager.dictionaries[0u64].id
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:enabled:${did}".clone() })
+        assert !app.manager.dictionaries[0u64].enabled
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:enabled:${did}".clone() })
+        assert app.manager.dictionaries[0u64].enabled
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:rename:${did}".clone() })
+        let renamed = app_manager_rename(mut db, app, did, "Renamed Dict".clone())
+        assert renamed.manager.status == "Renamed to Renamed Dict"
+        assert renamed.manager.dictionaries[0u64].name == "Renamed Dict"
+        let (app, _) = app_dispatch(mut db, renamed, jp.ui.AppAction.Click { id: "manager:gloss".clone() })
+        assert app.manager.status == "English gloss index rebuilt"
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:close".clone() })
+
+        // Manual lookup JP->EN and bookmark toggle/copy.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual".clone() })
+        assert app.screen == .Manual
+        let app = app_manual_set_query(app, "食べる".clone())
+        assert app.manual.loading
+        let app = app_manual_run(mut db, app)
+        assert !app.manual.loading && app.manual.results.len() == 1u64
+        assert app.manual.results[0u64].term == "食べる"
+        let manual_model = app_model(app.clone())
+        assert manual_model.manual is .Some(_) && manual_model.nodes.len() > 0u64
+        let card = find_node(manual_model.nodes.view_of(), "manual:entry:0")
+        assert card is .Some(_)
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:bookmark:0".clone() })
+        assert app.manual.results[0u64].bookmark_saved
+        let (app, fx) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:copy:0".clone() })
+        app_execute_effects(fx.view_of())
+        assert MemoryHostCtrl.clipboard_writes().len() == 1u64
+        assert MemoryHostCtrl.clipboard_writes()[0u64] == "食べる"
+        // EN->JP gloss search from the manual screen.
+        let app = app_manual_set_mode(app, true)
+        let app = app_manual_set_query(app, "eat".clone())
+        let app = app_manual_run(mut db, app)
+        assert app.manual.results.len() == 1u64
+        let app = app_manual_set_mode(app, false)
+
+        // Bookmarks modal: list, sort, export CSV, remove.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:back".clone() })
+        // manual:back finishes its activity; return to home explicitly for the next screen.
+        let app = AppState { screen: .Home, ..app }
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "bookmarks".clone() })
+        assert app.screen == .Bookmarks && app.bookmarks.rows.len() == 1u64
+        let bookmarks_model = app_model(app.clone());
+        assert bookmarks_model.modal is .Some(_)
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "bookmarks:sort".clone() })
+        assert !app.bookmarks.newest_first
+        MemoryHostCtrl.push_save_file(Option<str>.Some("/out/bookmarks.csv"))
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "bookmarks:export".clone() })
+        assert app.toast == .Some("Exported 1 bookmark(s)")
+        let csv = std.sys.Fs.read_text("/out/bookmarks.csv")?
+        assert csv.contains("kanji,reading,dictionary,definitions,added_at")
+        assert csv.contains("食べる")
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "bookmarks:remove:0".clone() })
+        assert app.bookmarks.rows.len() == 0u64
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "bookmarks:close".clone() })
+
+        // Home settings persist to settings.json; debug tuning clamps/reset;
+        // licences parse and render the bundled notice.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "pitch".clone() })
+        assert app.settings.pitch_accent
+        let saved = jp.data.AppSettings.load("/data".clone())
+        assert saved.pitch_accent
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "debug".clone() })
+        assert app.screen == .Debug
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "debug:feat:double_tap".clone() })
+        assert app.settings.double_tap_zoom
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.ClickValue {
+            id: "debug:tuning:det_thresh".clone(),
+            value: 9.0,
+        })
+        assert app.settings.ocr_tuning.det_thresh == 0.95
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "debug:resetAll".clone() })
+        assert app.settings.ocr_tuning.det_thresh == 0.25
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "debug:close".clone() })
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "licenses".clone() })
+        assert app.screen == .Licenses && app.licenses.entries.len() == 1u64
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "license:select:0".clone() })
+        assert app.licenses.selected_text.contains("Test notice text")
+        assert app.licenses.selected_text.contains("Licence: MIT")
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "license:back".clone() })
+        assert app.licenses.selected is .None
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "license:close".clone() })
+        assert app.screen == .Home
+
+        // Remove the installed dictionary through the catalog confirmation.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog".clone() })
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog:remove:test-dict".clone() })
+        assert app.catalog.pending_remove == .Some("test-dict")
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog:confirmRemove".clone() })
+        assert app.catalog.installed.len() == 0u64
+        assert db.all_dictionaries()?.len() == 0u64
+    }
+}
+
+test "overlay controller lookup applies the shared database outcome" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Host.Memory } {
+        MemoryHostCtrl.reset()
+        std.sys.Fs.make_dir_all("/data")?
+        let db = jp.data.DictionaryDatabase.open_in_memory()?
+        defer jp.data.DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("Test", 0i32)?
+        db.insert_entries_with_gloss([jp.core.DictionaryEntry.new(
+            "食べる".clone(),
+            "たべる".clone(),
+            "[\"to eat\"]".clone(),
+            "v1".clone(),
+            0i32,
+            did,
+        )], true)?
+        let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+        let lr = jp.core.LineResult {}
+        lr.text = "食べる".clone()
+        lr.char_boxes = [
+            jp.core.BoundingBox.new(10, 20, 30, 40, 1.0),
+            jp.core.BoundingBox.new(40, 20, 30, 40, 1.0),
+            jp.core.BoundingBox.new(70, 20, 30, 40, 1.0),
+        ]
+        let c = overlay_controller_set_lines(c, [lr], [])
+        let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.Lookup { line: 0u64, char: 0u64 })
+        assert out.effects.len() > 0u64
+        let session = c.session.clone()
+        let fx = jp.data.overlay_lookup_now(mut session, 0u64, 0u64, mut db, jp.core.Deinflector.empty())
+        assert session.panel is .Lookup
+        assert fx.len() > 0u64 || session.current_lookup is .Some(_)
+        match session.current_lookup {
+            .Some(lookup) => {
+                assert lookup.entries.len() == 1u64
+                assert lookup.entries[0u64].term == "食べる"
+            }
+            .None => assert false,
+        }
+        let model = jp.ui.overlay_model_from_snapshot(session.view_snapshot())
+        assert model.lookup is .Some(_)
+        let entry_view = model.lookup
+        match entry_view {
+            .Some(l) => assert l.entries.len() == 1u64,
+            .None => assert false,
+        }
+    }
+}

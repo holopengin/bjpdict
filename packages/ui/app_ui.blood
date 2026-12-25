@@ -507,17 +507,18 @@ priv fn au_manual_view(
                 radius: RADIUS_FIELD,
                 pad: ui.Insets.all(SPACE_MD),
             })
-            v.col("manual-query", ui.Box {
-                w: .Fill,
-                h: .Fixed { pt: CONTROL_FIELD_HEIGHT },
-                style: fst,
-                justify: .Center,
-            }, |mut v| {
-                let q = if manual.query.len() > 0u64 { manual.query.clone() } else { manual.hint.clone() }
-                let q_color = if manual.query.len() > 0u64 { theme.text } else { theme.text_secondary }
-                let qst = v.style(ui.Style { font: type_font(TYPE_BODY), color: .Some(q_color) })
-                v.text("query", q, qst)
-            })
+            v.field(
+                "manual-query",
+                manual.hint.clone(),
+                manual.query.clone(),
+                ui.FieldSpec {
+                    w: .Fill,
+                    h: .Fixed { pt: CONTROL_FIELD_HEIGHT },
+                    font: .Some(type_font(TYPE_BODY)),
+                    style: fst,
+                },
+                |move text| AppAction.SetText { id: "manual:query".clone(), text },
+            )
             let gst = v.style(ui.Style {
                 bg: .Some(accent),
                 radius: RADIUS_BUTTON,
@@ -658,6 +659,7 @@ priv fn au_test_on(mut s: AuTestState, move msg: AppAction, move cmds: ui.Cmds<A
             s.last_id = id.clone()
         }
         .ClickValue { .. } => s.values += 1u64,
+        .SetText { .. } => (),
     }
     cmds
 }

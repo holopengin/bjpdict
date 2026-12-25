@@ -1,0 +1,4 @@
+-keep class org.bloodlang.ui.** { *; }
+-keep class com.holopengin.instantjpdict.HostBridge { *; }
+-keepclasseswithmembernames class * { native <methods>; }
+-keepattributes Signature,InnerClasses,EnclosingMethod

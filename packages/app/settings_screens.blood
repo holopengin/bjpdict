@@ -1,0 +1,627 @@
+/// Gamepad, debug/tuning and licences screens shared by both hosts, ported
+/// from Android `RuneSettingsScreens` and the PC settings window.
+namespace jp.app
+
+// ---------------------------------------------------------------------------
+// Gamepad
+// ---------------------------------------------------------------------------
+
+pub fn layout_label(swap: bool) -> str {
+    if swap {
+        "Layout: B/A (Nintendo)".clone()
+    } else {
+        "Layout: A/B (Xbox)".clone()
+    }
+}
+
+pub fn gamepad_modal_node(s: AppState) -> jp.ui.AppNode {
+    let g = s.settings.gamepad
+    let delay = if g.delay_ms < 100i32 { 100i32 } else if g.delay_ms > 1000i32 { 1000i32 } else { g.delay_ms }
+    let rate = if g.rate_hz < 1i32 { 1i32 } else if g.rate_hz > 60i32 { 60i32 } else { g.rate_hz }
+    let children: Vec<jp.ui.AppNode> = []
+    children.push(switch_node_sub(
+        "gamepad:layout",
+        "Button layout",
+        layout_label(g.layout_swap),
+        g.layout_swap,
+        false,
+    ))
+    children.push(switch_node_sub(
+        "gamepad:shortcut",
+        "Global shortcut (L1 + R1)",
+        "Opens the overlay from any app",
+        g.global_shortcut_enabled,
+        false,
+    ))
+    children.push(slider_node(
+        "gamepad:delay",
+        "Key repeat delay",
+        delay.to_f32(),
+        100.0,
+        1000.0,
+        50.0,
+        "current ${delay}ms · 100–1000 ms",
+    ))
+    children.push(slider_node(
+        "gamepad:rate",
+        "Key repeat rate",
+        rate.to_f32(),
+        1.0,
+        60.0,
+        1.0,
+        "current ${rate} repeats/s · 1–60",
+    ))
+    jp.ui.AppNode {
+        id: "gamepad:close".clone(),
+        kind: "card".clone(),
+        title: "Gamepad Controls".clone(),
+        children,
+    }
+}
+
+pub fn app_gamepad_click(s: AppState, id: str) -> AppState {
+    if id == "gamepad:close" || id == "modal:close" {
+        return AppState { screen: .Home, ..s.clone() }
+    }
+    if id == "gamepad:layout" {
+        let g = jp.data.GamepadSettings { layout_swap: !s.settings.gamepad.layout_swap, ..s.settings.gamepad.clone() }
+        return AppState { settings: jp.data.AppSettings { gamepad: g, ..s.settings.clone() }, ..s.clone() }
+    }
+    if id == "gamepad:shortcut" {
+        let g = jp.data.GamepadSettings { global_shortcut_enabled: !s.settings.gamepad.global_shortcut_enabled, ..s.settings.gamepad.clone() }
+        return AppState { settings: jp.data.AppSettings { gamepad: g, ..s.settings.clone() }, ..s.clone() }
+    }
+    s.clone()
+}
+
+pub fn app_gamepad_slider(s: AppState, id: str, value: f32) -> AppState {
+    if id == "gamepad:delay" {
+        let rounded = std.f32.round(value).to_i32()
+        let clamped = if rounded < 100i32 { 100i32 } else if rounded > 1000i32 { 1000i32 } else { rounded }
+        let g = jp.data.GamepadSettings { delay_ms: clamped, ..s.settings.gamepad.clone() }
+        return AppState { settings: jp.data.AppSettings { gamepad: g, ..s.settings.clone() }, ..s.clone() }
+    }
+    if id == "gamepad:rate" {
+        let rounded = std.f32.round(value).to_i32()
+        let clamped = if rounded < 1i32 { 1i32 } else if rounded > 60i32 { 60i32 } else { rounded }
+        let g = jp.data.GamepadSettings { rate_hz: clamped, ..s.settings.gamepad.clone() }
+        return AppState { settings: jp.data.AppSettings { gamepad: g, ..s.settings.clone() }, ..s.clone() }
+    }
+    s.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Debug / OCR tuning
+// ---------------------------------------------------------------------------
+
+pub struct TuningRow {
+    pub label: str
+    pub key: str
+    pub default_value: f32
+    pub min: f32
+    pub max: f32
+    pub step: f32
+    pub is_int: bool
+}
+
+pub fn debug_tuning_rows() -> Vec<TuningRow> {
+    let rows: Vec<TuningRow> = []
+    rows.push(TuningRow {
+        label: "PPOCR_DET_THRESH".clone(),
+        key: "det_thresh".clone(),
+        default_value: 0.25,
+        min: 0.05,
+        max: 0.95,
+        step: 0.01,
+        is_int: false,
+    })
+    rows.push(TuningRow {
+        label: "PPOCR_DET_UNCLIP_RATIO".clone(),
+        key: "det_unclip".clone(),
+        default_value: 0.70,
+        min: 0.5,
+        max: 3.0,
+        step: 0.01,
+        is_int: false,
+    })
+    rows.push(TuningRow {
+        label: "X_OVERLAP_THRESHOLD".clone(),
+        key: "x_overlap".clone(),
+        default_value: 0.40,
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
+        is_int: false,
+    })
+    rows.push(TuningRow {
+        label: "REC_SQUISH_FACTOR".clone(),
+        key: "rec_squish".clone(),
+        default_value: 0.5,
+        min: 0.2,
+        max: 1.0,
+        step: 0.1,
+        is_int: false,
+    })
+    rows.push(TuningRow {
+        label: "OVERLAY_SCREENSHOT_ALPHA".clone(),
+        key: "overlay_screenshot_alpha".clone(),
+        default_value: 0.7,
+        min: 0.3,
+        max: 1.0,
+        step: 0.05,
+        is_int: false,
+    })
+    rows.push(TuningRow {
+        label: "CROSSHAIR_GAP".clone(),
+        key: "crosshair_gap".clone(),
+        default_value: 0.02,
+        min: 0.005,
+        max: 0.10,
+        step: 0.005,
+        is_int: false,
+    })
+    rows
+}
+
+fn tuning_decimals(step: f32) -> u64 {
+    if step > 0.0 && step < 0.01 { 3u64 } else { 2u64 }
+}
+
+fn pad_u64(value: u64, width: u64) -> str {
+    let s = "${value}"
+    let out: str = ""
+    let pad = if s.len() < width { width - s.len() } else { 0u64 }
+    let i: u64 = 0u64
+    while i < pad {
+        out.push("0")
+        i += 1u64
+    }
+    out.push(s)
+    out
+}
+
+pub fn format_tuning(value: f32, is_int: bool, step: f32) -> str {
+    if is_int { return "${std.f32.round(value).to_i32()}" }
+    let decimals = tuning_decimals(step)
+    let scale: u64 = if decimals == 3u64 { 1000u64 } else { 100u64 }
+    let rounded = std.f32.round(value * scale.to_f32()).to_i64()
+    let negative = rounded < 0i64
+    let scaled = rounded.unsigned_abs()
+    let whole = scaled / scale
+    let frac = scaled % scale
+    let body = if decimals == 3u64 {
+        "${whole}.${pad_u64(frac, 3u64)}"
+    } else {
+        "${whole}.${pad_u64(frac, 2u64)}"
+    }
+    if negative {
+        "-${body}"
+    } else {
+        body
+    }
+}
+
+pub fn tuning_current(s: AppState, key: str) -> f32 {
+    let t = s.settings.ocr_tuning
+    if key == "det_thresh" { return t.det_thresh }
+    if key == "det_unclip" { return t.det_unclip }
+    if key == "x_overlap" { return t.x_overlap }
+    if key == "rec_squish" { return t.rec_squish }
+    if key == "overlay_screenshot_alpha" { return s.settings.overlay_screenshot_alpha }
+    if key == "crosshair_gap" { return t.crosshair_gap }
+    if key == "det_long_side" { return t.det_long_side.to_f32() }
+    if key == "gamepad_delay_ms" { return s.settings.gamepad.delay_ms.to_f32() }
+    if key == "gamepad_rate_hz" { return s.settings.gamepad.rate_hz.to_f32() }
+    0.0
+}
+
+pub fn tuning_row(key: str) -> Option<TuningRow> {
+    for row in debug_tuning_rows() {
+        if row.key == key { return .Some(row.clone()) }
+    }
+    .None
+}
+
+pub fn debug_modal_node(s: AppState) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    children.push(text_node_style("debug-overlay-label", "Overlay behaviour", "label"))
+    children.push(switch_node_sub(
+        "debug:feat:double_tap",
+        "Double-tap to zoom",
+        "Downside: adds a delay to opening/closing the dictionary popup",
+        s.settings.double_tap_zoom,
+        false,
+    ))
+    children.push(switch_node_sub(
+        "debug:feat:blank_gaps",
+        "Clickable blanks where a character looks missing",
+        "Vertical text only; mostly affects punctuation",
+        s.settings.blank_gaps,
+        false,
+    ))
+    children.push(switch_node_sub(
+        "debug:feat:det_rotated",
+        "Detect rotated lines (experimental)",
+        "Enables handling of tilted text lines. Most useful for the camera",
+        s.settings.ocr_tuning.det_rotated,
+        false,
+    ))
+    children.push(switch_node_sub(
+        "debug:feat:furigana_screen",
+        "Filter furigana in screenshots",
+        "Overlay captures and shared images",
+        s.settings.furigana_filter,
+        false,
+    ))
+    children.push(switch_node_sub(
+        "debug:feat:furigana_camera",
+        "Filter furigana in camera mode",
+        "Photos taken with the viewfinder",
+        s.settings.furigana_filter_camera,
+        false,
+    ))
+    children.push(switch_node_sub(
+        "debug:feat:cap",
+        "CTC-anchored char placement (experimental)",
+        "Char boxes from activation runs + ink; off = the shipped chain",
+        s.settings.ocr_tuning.box_placement_cap,
+        false,
+    ))
+
+    children.push(text_node_style("debug-text-source-label", "Capture text source", "label"))
+    children.push(radio_node_sub(
+        "debug:mode:ocr",
+        "OCR only",
+        s.settings.screen_text_mode == "ocr",
+        "Always recognise; never use the app's text. Recommended.",
+    ))
+    children.push(radio_node_sub(
+        "debug:mode:auto",
+        "Auto (experimental)",
+        s.settings.screen_text_mode == "auto",
+        "Experimental. Prefer the app's text; recognise the rest.",
+    ))
+    children.push(radio_node_sub(
+        "debug:mode:nodes",
+        "App text only (experimental)",
+        s.settings.screen_text_mode == "nodes",
+        "Experimental. Never recognise; anything the app doesn't cover is not shown. Screens with no app text still use OCR.",
+    ))
+    children.push(text_node_style("debug-mode-note", "Takes effect on the next capture.", "caption"))
+
+    children.push(text_node_style("debug-params-label", "OCR parameters", "label"))
+    children.push(text_node_style(
+        "debug-params-note",
+        "Tuning parameters for the OCR pipeline. Defaults are the best for most Japanese text. For Latin (English), try REC_SQUISH_FACTOR above 0.5.",
+        "caption",
+    ))
+    for row in debug_tuning_rows() {
+        let raw = tuning_current(s.clone(), row.key.clone())
+        let current = if raw < row.min { row.min } else if raw > row.max { row.max } else { raw }
+        let current_text = format_tuning(current, row.is_int, row.step)
+        let default_text = format_tuning(row.default_value, row.is_int, row.step)
+        children.push(slider_node(
+            "debug:tuning:${row.key}",
+            row.label.clone(),
+            current,
+            row.min,
+            row.max,
+            row.step,
+            "current ${current_text} · default ${default_text}",
+        ))
+        children.push(button_node("debug:reset:${row.key}", "Reset ${row.label}", "text"))
+    }
+    children.push(button_node("debug:copy", "Copy inference log", "outlined"))
+    children.push(button_node("debug:resetAll", "Reset all tuning to defaults", "outlined"))
+    jp.ui.AppNode {
+        id: "debug:close".clone(),
+        kind: "card".clone(),
+        title: "Debug Settings".clone(),
+        children,
+    }
+}
+
+pub fn app_debug_click(
+    s: AppState,
+    id: str,
+    has_value: bool,
+    value: f32,
+) -> (AppState, Vec<AppEffect>) {
+    let effects: Vec<AppEffect> = []
+    let cur = s.clone()
+    if id == "debug:close" || id == "modal:close" {
+        let next = AppState { screen: .Home, ..cur }
+        return (next, effects)
+    }
+    if id == "debug:copy" {
+        let text = "${"infer-log lines=${cur.infer_log.len()} dropped=0"}\n"
+        let body: str = text
+        for line in cur.infer_log {
+            body.push(line.clone())
+            body.push("\n")
+        }
+        effects.push(AppEffect.CopyToClipboard { label: "infer-log".clone(), text: body })
+        return (cur, effects)
+    }
+    if id == "debug:resetAll" {
+        let defaults = jp.data.AppSettings.default()
+        let next = AppState {
+            settings: jp.data.AppSettings {
+                ocr_tuning: jp.data.OcrTuning {
+                    det_thresh: defaults.ocr_tuning.det_thresh,
+                    det_unclip: defaults.ocr_tuning.det_unclip,
+                    x_overlap: defaults.ocr_tuning.x_overlap,
+                    rec_squish: defaults.ocr_tuning.rec_squish,
+                    det_rotated: defaults.ocr_tuning.det_rotated,
+                    box_placement_cap: defaults.ocr_tuning.box_placement_cap,
+                    det_long_side: defaults.ocr_tuning.det_long_side,
+                    crosshair_gap: defaults.ocr_tuning.crosshair_gap,
+                },
+                overlay_screenshot_alpha: defaults.overlay_screenshot_alpha,
+                double_tap_zoom: defaults.double_tap_zoom,
+                blank_gaps: defaults.blank_gaps,
+                furigana_filter: defaults.furigana_filter,
+                furigana_filter_camera: defaults.furigana_filter_camera,
+                ..cur.settings.clone()
+            },
+            toast: .Some("All tuning reset to defaults".clone()),
+            ..cur
+        }
+        effects.push(AppEffect.Toast { text: "All tuning reset to defaults".clone() })
+        return (next, effects)
+    }
+    if id.starts_with("debug:feat:") {
+        let sub = id[11u64..id.len].clone()
+        let settings = cur.settings.clone()
+        if sub == "double_tap" { settings.double_tap_zoom = !settings.double_tap_zoom }
+        else if sub == "blank_gaps" { settings.blank_gaps = !settings.blank_gaps }
+        else if sub == "det_rotated" {
+            settings.ocr_tuning.det_rotated = !settings.ocr_tuning.det_rotated
+        } else if sub == "furigana_screen" { settings.furigana_filter = !settings.furigana_filter }
+        else if sub == "furigana_camera" { settings.furigana_filter_camera = !settings.furigana_filter_camera }
+        else if sub == "cap" {
+            settings.ocr_tuning.box_placement_cap = !settings.ocr_tuning.box_placement_cap
+        }
+        return (AppState { settings, ..cur }, effects)
+    }
+    if id.starts_with("debug:mode:") {
+        let mode = id[11u64..id.len].clone()
+        let accepted = mode == "ocr" || mode == "auto" || mode == "nodes"
+        let stored = if accepted { mode } else { "auto".clone() }
+        let settings = jp.data.AppSettings { screen_text_mode: stored, ..cur.settings.clone() }
+        return (AppState { settings, ..cur }, effects)
+    }
+    if id.starts_with("debug:tuning:") {
+        let key = id[13u64..id.len].clone()
+        match tuning_row(key.clone()) {
+            .Some(row) => {
+                let raw = if has_value { value } else { tuning_current(cur.clone(), key.clone()) }
+                let clamped = if raw < row.min { row.min } else if raw > row.max { row.max } else { raw }
+                let stored = if row.is_int { std.f32.round(clamped) } else { clamped }
+                let next_settings = apply_tuning(cur.settings.clone(), key, stored)
+                return (AppState { settings: next_settings, ..cur }, effects)
+            }
+            .None => return (cur, effects),
+        }
+    }
+    if id.starts_with("debug:reset:") {
+        let key = id[12u64..id.len].clone()
+        match tuning_row(key.clone()) {
+            .Some(row) => {
+                let next_settings = apply_tuning(cur.settings.clone(), key, row.default_value)
+                return (AppState { settings: next_settings, ..cur }, effects)
+            }
+            .None => return (cur, effects),
+        }
+    }
+    (cur, effects)
+}
+
+fn apply_tuning(settings: jp.data.AppSettings, key: str, value: f32) -> jp.data.AppSettings {
+    let t = settings.ocr_tuning.clone()
+    if key == "det_thresh" {
+        t.det_thresh = value
+        return jp.data.AppSettings { ocr_tuning: t, ..settings.clone() }
+    }
+    if key == "det_unclip" {
+        t.det_unclip = value
+        return jp.data.AppSettings { ocr_tuning: t, ..settings.clone() }
+    }
+    if key == "x_overlap" {
+        t.x_overlap = value
+        return jp.data.AppSettings { ocr_tuning: t, ..settings.clone() }
+    }
+    if key == "rec_squish" {
+        t.rec_squish = value
+        return jp.data.AppSettings { ocr_tuning: t, ..settings.clone() }
+    }
+    if key == "overlay_screenshot_alpha" {
+        let clamped = if value < 0.1 { 0.1 } else if value > 1.0 { 1.0 } else { value }
+        return jp.data.AppSettings { overlay_screenshot_alpha: clamped, ..settings.clone() }
+    }
+    if key == "crosshair_gap" {
+        t.crosshair_gap = value
+        return jp.data.AppSettings { ocr_tuning: t, ..settings.clone() }
+    }
+    if key == "det_long_side" {
+        let v = std.f32.round(value).to_i32()
+        t.det_long_side = if v < 320i32 { 320i32 } else if v > 4096i32 { 4096i32 } else { v }
+        return jp.data.AppSettings { ocr_tuning: t, ..settings.clone() }
+    }
+    settings.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Licences
+// ---------------------------------------------------------------------------
+
+pub fn app_licenses_open(s: AppState) -> AppState needs { AppPlatform } {
+    let base = AppState {
+        screen: .Licenses,
+        licenses: LicensesUiState {
+            entries: [],
+            selected: .None,
+            error: .None,
+            selected_text: "".clone(),
+        },
+        ..s.clone()
+    }
+    let raw = match AppPlatform.read_asset("licenses/INDEX.txt") {
+        .Some(text) => text.clone(),
+        .None => {
+            return AppState {
+                licenses: LicensesUiState {
+                    entries: [],
+                    selected: .None,
+                    error: .Some("licenses/INDEX.txt is missing from the APK".clone()),
+                    selected_text: "".clone(),
+                },
+                ..base.clone()
+            }
+        }
+    }
+    let entries: Vec<LicenseEntry> = try {
+        parse_license_index(raw)?
+    } catch {
+        LicenseIndexError { message } => {
+            return AppState {
+                licenses: LicensesUiState {
+                    entries: [],
+                    selected: .None,
+                    error: .Some("Could not read licenses/INDEX.txt: ${message}".clone()),
+                    selected_text: "".clone(),
+                },
+                ..base.clone()
+            }
+        }
+    }
+    if entries.len() == 0u64 {
+        return AppState {
+            licenses: LicensesUiState {
+                entries: [],
+                selected: .None,
+                error: .Some("licenses/INDEX.txt lists no components".clone()),
+                selected_text: "".clone(),
+            },
+            ..base.clone()
+        }
+    }
+    AppState {
+        licenses: LicensesUiState { entries, ..base.licenses.clone() },
+        ..base
+    }
+}
+
+pub fn licenses_modal_node(s: AppState) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    match s.licenses.error.clone() {
+        .Some(err) => children.push(text_node_style("license-error", err, "error")),
+        .None => match s.licenses.selected.clone() {
+            .Some(index) => {
+                let entries = s.licenses.entries
+                if index < entries.len() {
+                    let entry = entries[index].clone()
+                    children.push(button_node("license:back", "← Back", "outlined"))
+                    children.push(text_node_style("license-summary", entry.summary(), "caption"))
+                    children.push(text_node_style(
+                        "license-selected-text",
+                        s.licenses.selected_text.clone(),
+                        "caption",
+                    ))
+                }
+            }
+            .None => {
+                let entries = s.licenses.entries
+                children.push(text_node_style(
+                    "license-count",
+                    "${entries.len()} bundled components, models and dictionaries.",
+                    "caption",
+                ))
+                let index: u64 = 0u64
+                for entry in entries {
+                    children.push(button_node(
+                        "license:select:${index}",
+                        entry.summary(),
+                        "outlined",
+                    ))
+                    index += 1u64
+                }
+            }
+        },
+    }
+    jp.ui.AppNode {
+        id: "license:close".clone(),
+        kind: "card".clone(),
+        title: "Licenses & Attribution".clone(),
+        children,
+    }
+}
+
+pub fn app_licenses_click(s: AppState, id: str) -> AppState needs { AppPlatform } {
+    if id == "license:close" || id == "modal:close" {
+        return AppState { screen: .Home, ..s.clone() }
+    }
+    if id == "license:back" {
+        return AppState {
+            licenses: LicensesUiState {
+                selected: .None,
+                selected_text: "".clone(),
+                ..s.licenses.clone()
+            },
+            ..s.clone()
+        }
+    }
+    if id.starts_with("license:select:") {
+        let tail = id[15u64..id.len].clone()
+        let parsed: Option<u64> = try { .Some(std.text.parse_u64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(index) => {
+                if index < s.licenses.entries.len() {
+                    let entry = s.licenses.entries[index].clone()
+                    let text = render_license_entry(entry)
+                    return AppState {
+                        licenses: LicensesUiState {
+                            selected: .Some(index),
+                            selected_text: text,
+                            ..s.licenses.clone()
+                        },
+                        ..s.clone()
+                    }
+                }
+                return s.clone()
+            }
+            .None => return s.clone(),
+        }
+    }
+    s.clone()
+}
+
+test "tuning rows match the shipped debug defaults and formatting" {
+    assert debug_tuning_rows().len() == 6u64
+    assert format_tuning(0.25, false, 0.01) == "0.25"
+    assert format_tuning(0.7, false, 0.05) == "0.70"
+    assert format_tuning(0.005, false, 0.005) == "0.005"
+    assert format_tuning(960.0, true, 1.0) == "960"
+    assert layout_label(false) == "Layout: A/B (Xbox)"
+    assert layout_label(true) == "Layout: B/A (Nintendo)"
+}
+
+test "gamepad and debug actions clamp and reset settings" {
+    let s = AppState.new(jp.data.AppSettings.default(), true)
+    let s = app_gamepad_click(s, "gamepad:layout".clone())
+    assert s.settings.gamepad.layout_swap
+    let s = app_gamepad_slider(s, "gamepad:delay".clone(), 5000.0)
+    assert s.settings.gamepad.delay_ms == 1000i32
+    let s = app_gamepad_slider(s, "gamepad:rate".clone(), 0.0)
+    assert s.settings.gamepad.rate_hz == 1i32
+    let (s, _) = app_debug_click(s, "debug:feat:double_tap".clone(), false, 0.0)
+    assert s.settings.double_tap_zoom
+    let (s, _) = app_debug_click(s, "debug:tuning:det_thresh".clone(), true, 5.0)
+    assert s.settings.ocr_tuning.det_thresh == 0.95
+    let (s, _) = app_debug_click(s, "debug:resetAll".clone(), false, 0.0)
+    assert s.settings.ocr_tuning.det_thresh == 0.25
+    assert !s.settings.double_tap_zoom
+    assert s.toast == .Some("All tuning reset to defaults")
+    let (s, _) = app_debug_click(s, "debug:mode:nodes".clone(), false, 0.0)
+    assert s.settings.screen_text_mode == "nodes"
+}

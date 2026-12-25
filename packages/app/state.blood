@@ -1,0 +1,245 @@
+/// Shared app screen state for the ordinary UI (home, catalog, dictionary
+/// manager, bookmarks, gamepad, debug, licences and manual lookup), ported
+/// from Android `RuneAppModel`/`RuneSettingsScreens` and the desktop settings
+/// window. Controllers mutate this state and emit `AppEffect`s for OS calls.
+namespace jp.app
+
+@derive(Copy, Eq)
+pub enum AppScreen {
+    Home
+    Catalog
+    Manager
+    Bookmarks
+    Gamepad
+    Debug
+    Licenses
+    Manual
+}
+
+/// OS/platform effects produced by the shared app controllers.
+@derive(std.Eq)
+pub enum AppEffect {
+    CopyToClipboard { label: str, text: str }
+    ShareText { text: str }
+    OpenUrl { url: str }
+    OpenManualLookup
+    OpenCamera
+    OpenAccessibilitySettings
+    OpenFeedback
+    Finish
+    Toast { text: str }
+    /// Open one OCR viewer window for each path (desktop spawns one process per
+    /// image; Android opens the share/OCR screen).
+    OpenImage { path: str }
+    SaveTextFile { path: str, text: str }
+    /// A host-driven text-entry dialog is needed to rename a dictionary.
+    PromptRename { id: i64, current: str }
+    /// Open a `.zip` picker and import the chosen dictionary.
+    ChooseImportZip
+}
+
+pub struct CatalogUiState {
+    pub entries: Vec<jp.data.CatalogEntry> = []
+    pub installed: Vec<str> = []
+    pub busy: Vec<str> = []
+    pub cancellable: Vec<str> = []
+    pub phases: Vec<(str, str)> = []
+    pub progress: Vec<(str, f32)> = []
+    pub banner: str = ""
+    pub pending_remove: Option<str> = .None
+}
+
+pub struct ManagerUiState {
+    pub dictionaries: Vec<jp.core.DictionaryMeta> = []
+    pub pending_delete: Option<jp.core.DictionaryMeta> = .None
+    pub loading: bool = false
+    pub busy_label: str = ""
+    pub status: str = ""
+}
+
+pub struct BookmarkUiState {
+    pub rows: Vec<jp.data.Bookmark> = []
+    pub newest_first: bool = true
+    pub loading: bool = false
+    pub error: Option<str> = .None
+}
+
+pub struct LicensesUiState {
+    pub entries: Vec<LicenseEntry> = []
+    pub selected: Option<u64> = .None
+    pub error: Option<str> = .None
+    pub selected_text: str = ""
+}
+
+pub struct ManualUiState {
+    pub query: str = ""
+    pub en_to_jp: bool = false
+    pub loading: bool = false
+    pub results: Vec<jp.core.FormattedEntry> = []
+    pub status: str = ""
+    /// Set once the English gloss index was already pending and the slow-path
+    /// notice was shown.
+    pub index_notice_shown: bool = false
+}
+
+pub struct AppState {
+    pub screen: AppScreen = .Home
+    pub settings: jp.data.AppSettings = jp.data.AppSettings.default()
+    pub dark: bool = true
+    pub status: str = ""
+    pub toast: Option<str> = .None
+    pub denial_shown: bool = false
+    pub catalog: CatalogUiState = CatalogUiState {}
+    pub manager: ManagerUiState = ManagerUiState {}
+    pub bookmarks: BookmarkUiState = BookmarkUiState {}
+    pub licenses: LicensesUiState = LicensesUiState {}
+    pub manual: ManualUiState = ManualUiState {}
+    /// The desktop first-run wizard reuses the settings sections.
+    pub wizard: bool = false
+    pub drop_error: Option<str> = .None
+    pub infer_log: Vec<str> = []
+}
+
+pub fn AppState.new(settings: jp.data.AppSettings, dark: bool) -> AppState {
+    AppState { settings: settings.clone(), dark }
+}
+
+pub fn app_effective_screen(s: AppState) -> AppScreen {
+    if s.screen == .Catalog { return .Catalog }
+    if s.screen == .Manager { return .Manager }
+    if s.screen == .Bookmarks { return .Bookmarks }
+    if s.screen == .Gamepad { return .Gamepad }
+    if s.screen == .Debug { return .Debug }
+    if s.screen == .Licenses { return .Licenses }
+    if s.screen == .Manual { return .Manual }
+    .Home
+}
+
+pub fn manual_hint(en_to_jp: bool) -> str {
+    if en_to_jp {
+        "Type English to find Japanese".clone()
+    } else {
+        "Japanese or romaji, e.g. 猫 or neko".clone()
+    }
+}
+
+pub fn bookmark_count_label(count: u64) -> str {
+    if count == 0u64 {
+        "No bookmarks yet. Save a word from the dictionary.".clone()
+    } else if count == 1u64 {
+        "1 bookmarked word".clone()
+    } else {
+        "${count} bookmarked words"
+    }
+}
+
+pub fn AppState.overlay_screenshot_alpha(s: AppState) -> f32 {
+    s.settings.overlay_screenshot_alpha
+}
+
+// ---------------------------------------------------------------------------
+// Node builders for the ordinary screens
+// ---------------------------------------------------------------------------
+
+pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
+    let start_children: Vec<jp.ui.AppNode> = []
+    start_children.push(text_node(
+        "get-started-note",
+        "Install a dictionary, then turn on the accessibility service and point the overlay at any app, and tap a word to look it up.",
+    ))
+    start_children.push(button_node("catalog", "Dictionary catalog", "tonal"))
+    start_children.push(button_node("manual", "Look up text", "tonal"))
+    start_children.push(button_node("accessibility", "Enable accessibility service", "filled"))
+    if s.denial_shown {
+        start_children.push(text_node(
+            "denial-note",
+            "If Android shows an \"App was denied access\" popup, go to system settings, find 'InstantJPDict' in the app list, open the three-dot menu and choose 'Allow restricted settings'.",
+        ))
+    }
+    start_children.push(button_node("denial", "\"App was denied access\"?", "text"))
+    let get_started = section_node("get-started", "Get started", start_children.view_of())
+
+    let settings_children: Vec<jp.ui.AppNode> = []
+    settings_children.push(switch_node(
+        "serif",
+        "Serif overlay font",
+        s.settings.overlay_font == .Serif,
+    ))
+    settings_children.push(switch_node("pitch", "Display pitch accent", s.settings.pitch_accent))
+    settings_children.push(switch_node(
+        "diffButton",
+        "Overlay diff button",
+        s.settings.show_overlay_diff_button,
+    ))
+    settings_children.push(row_node("gamepad", "Gamepad controls", ""))
+    settings_children.push(row_node("licenses", "Licenses & attribution", ""))
+    settings_children.push(row_node("debug", "Debug settings", ""))
+    let settings = section_node("settings", "Settings", settings_children.view_of())
+
+    let nodes: Vec<jp.ui.AppNode> = []
+    nodes.push(get_started)
+    nodes.push(button_node("manager", "Manage dictionaries", "outlined"))
+    nodes.push(button_node("bookmarks", "Bookmarks", "outlined"))
+    nodes.push(settings)
+    nodes.push(button_node("feedback", "Have Feedback?", "outlined"))
+    nodes
+}
+
+pub fn app_fab() -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: "camera".clone(),
+        kind: "button".clone(),
+        title: "Scan with camera".clone(),
+        value: "Scan with camera".clone(),
+    }
+}
+
+/// Build the platform-neutral `AppUiModel` for the current controller state.
+pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
+    if s.screen == .Manual {
+        let nodes = manual_result_nodes(s.manual)
+        return jp.ui.AppUiModel {
+            screen: "manual".clone(),
+            title: "Manual lookup".clone(),
+            subtitle: "".clone(),
+            status: s.manual.status.clone(),
+            toast: s.toast.clone(),
+            dark: s.dark,
+            fab: .None,
+            nodes,
+            modal: .None,
+            manual: .Some(jp.ui.ManualUi {
+                query: s.manual.query.clone(),
+                hint: manual_hint(s.manual.en_to_jp),
+                en_to_jp: s.manual.en_to_jp,
+                loading: s.manual.loading,
+            }),
+        }
+    }
+    let modal: Option<jp.ui.AppNode> = match s.screen {
+        .Catalog => .Some(catalog_modal_node(s)),
+        .Manager => .Some(manager_modal_node(s)),
+        .Bookmarks => .Some(bookmarks_modal_node(s)),
+        .Gamepad => .Some(gamepad_modal_node(s)),
+        .Debug => .Some(debug_modal_node(s)),
+        .Licenses => .Some(licenses_modal_node(s)),
+        _ => .None,
+    }
+    jp.ui.AppUiModel {
+        screen: "home".clone(),
+        title: "Instant JP Dict".clone(),
+        subtitle: "Offline OCR".clone(),
+        status: s.status.clone(),
+        toast: s.toast.clone(),
+        dark: s.dark,
+        fab: .Some(app_fab()),
+        nodes: home_nodes(s),
+        modal,
+        manual: .None,
+    }
+}
+
+/// Render the shared app screen through the generic `jp.ui.app_view`.
+pub fn app_draw(s: AppState, mut v: ui.View<jp.ui.AppAction>) {
+    jp.ui.app_view(mut v, app_model(s), jp.ui.AppUiEnv {})
+}

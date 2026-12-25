@@ -1,0 +1,351 @@
+package com.holopengin.instantjpdict
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** JNI entry points for the Blood cdylib (`jp.android.Host.Android`). */
+object HostBridge {
+    private const val TAG = "BjPdictHost"
+    private const val REQ_PICK_FILE = 4101
+    private const val REQ_SAVE_FILE = 4102
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var currentActivity: Activity? = null
+    @Volatile private var currentService: OcrAccessibilityService? = null
+    @Volatile private var launchKind: Int = 0
+    @Volatile private var launchText: String = ""
+    @Volatile private var extracting: Boolean = false
+    private var pendingLatch: CountDownLatch? = null
+    @Volatile private var pendingResult: String? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    @JvmStatic fun init(context: Context) {
+        if (appContext == null) appContext = context.applicationContext
+    }
+
+    @JvmStatic fun attachActivity(activity: Activity?) {
+        currentActivity = activity
+        if (activity != null) init(activity)
+    }
+
+    @JvmStatic fun attachService(service: OcrAccessibilityService?) {
+        currentService = service
+        if (service != null) init(service)
+    }
+
+    @JvmStatic fun setLaunch(kind: Int, text: String) {
+        launchKind = kind
+        launchText = text
+    }
+
+    @JvmStatic fun launchKind(): Int = launchKind
+    @JvmStatic fun launchText(): String = launchText
+
+    @JvmStatic fun filesDir(): String {
+        val ctx = appContext ?: return "/data/data/com.holopengin.instantjpdict/files"
+        val dir = ctx.filesDir
+        if (!dir.exists()) dir.mkdirs()
+        return dir.absolutePath
+    }
+
+    @JvmStatic fun assetsDir(): String {
+        val ctx = appContext ?: return "assets"
+        val root = File(ctx.filesDir, "assets")
+        if (!root.exists() || extracting) {
+            synchronized(this) {
+                if (!root.exists()) extractAssets(ctx, root)
+            }
+        } else if (extracting) {
+            synchronized(this) { while (extracting) (this as Object).wait(20) }
+        }
+        return root.absolutePath
+    }
+
+    private fun extractAssets(ctx: Context, root: File) {
+        extracting = true
+        try {
+            root.mkdirs()
+            for (dir in listOf("PP-OCRv6_small_ncnn", "kana_size")) {
+                copyAssetDir(ctx, dir, File(root, dir))
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "asset extraction failed", t)
+        } finally {
+            extracting = false
+        }
+    }
+
+    private fun copyAssetDir(ctx: Context, path: String, dest: File) {
+        val children = try { ctx.assets.list(path) } catch (_: Throwable) { null }
+        if (children == null || children.isEmpty()) {
+            dest.parentFile?.mkdirs()
+            ctx.assets.open(path).use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output, 65536) }
+            }
+            return
+        }
+        dest.mkdirs()
+        for (child in children) copyAssetDir(ctx, "$path/$child", File(dest, child))
+    }
+
+    @JvmStatic fun readAsset(path: String): ByteArray? {
+        val ctx = appContext ?: return null
+        return try {
+            ctx.assets.open(path).use { it.readBytes() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic fun clipboardWrite(label: String, value: String) {
+        val ctx = appContext ?: return
+        try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText(label.ifBlank { "InstantJPDict" }, value))
+        } catch (t: Throwable) {
+            Log.w(TAG, "clipboard write failed", t)
+        }
+    }
+
+    @JvmStatic fun clipboardRead(): String? {
+        val ctx = appContext ?: return null
+        return try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic fun fetch(url: String, dest: String): Boolean {
+        return try {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 60000
+                instanceFollowRedirects = true
+            }
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) return false
+                val out = File(dest)
+                out.parentFile?.mkdirs()
+                connection.inputStream.use { input ->
+                    FileOutputStream(out).use { output -> input.copyTo(output, 65536) }
+                }
+                true
+            } finally {
+                connection.disconnect()
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "download failed: $url", t)
+            false
+        }
+    }
+
+    private fun bitmapToFrame(source: Bitmap): ByteArray {
+        val bitmap = if (source.config == Bitmap.Config.ARGB_8888) source else source.copy(Bitmap.Config.ARGB_8888, false)
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (bitmap !== source) bitmap.recycle()
+        val out = ByteArray(8 + w * h * 4)
+        val header = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        header.putInt(w)
+        header.putInt(h)
+        var at = 8
+        for (p in pixels) {
+            out[at++] = ((p shr 16) and 0xFF).toByte()
+            out[at++] = ((p shr 8) and 0xFF).toByte()
+            out[at++] = (p and 0xFF).toByte()
+            out[at++] = ((p ushr 24) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    @JvmStatic fun decodeFile(path: String): ByteArray? {
+        return try {
+            val bitmap = BitmapFactory.decodeFile(path) ?: return null
+            bitmapToFrame(bitmap)
+        } catch (t: Throwable) {
+            Log.w(TAG, "decode failed: $path", t)
+            null
+        }
+    }
+
+    @JvmStatic fun captureFrame(): ByteArray? {
+        val service = currentService ?: return null
+        return service.captureFrameBlocking()
+    }
+
+    @JvmStatic fun openUrl(url: String): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "openUrl failed", t)
+            false
+        }
+    }
+
+    @JvmStatic fun openAccessibilitySettings(): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "accessibility settings failed", t)
+            false
+        }
+    }
+
+    @JvmStatic fun shareText(text: String): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(Intent.createChooser(intent, "Share"))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "share failed", t)
+            false
+        }
+    }
+
+    @JvmStatic fun finishActivity(): Boolean {
+        val activity = currentActivity ?: return false
+        activity.runOnUiThread { activity.finish() }
+        return true
+    }
+
+    @JvmStatic fun closeOverlay(): Boolean {
+        val service = currentService ?: return false
+        service.removeOverlay()
+        return true
+    }
+
+    @JvmStatic fun openCamera(): Boolean {
+        val activity = currentActivity ?: return false
+        return try {
+            activity.startActivity(Intent(activity, ProtoCameraActivity::class.java))
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "open camera failed", t)
+            false
+        }
+    }
+
+    @JvmStatic fun pickFile(title: String, extensions: String): String? {
+        val activity = currentActivity ?: return null
+        val mime = if (extensions.contains("zip")) "application/zip" else "*/*"
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+        }
+        return runDialog(activity, REQ_PICK_FILE, intent)
+    }
+
+    @JvmStatic fun saveFile(defaultName: String, extensions: String): String? {
+        val activity = currentActivity ?: return null
+        val ext = extensions.split(',').firstOrNull { it.isNotBlank() }?.trim() ?: "txt"
+        val mime = if (ext == "csv") "text/csv" else "application/octet-stream"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, defaultName)
+        }
+        val latch = CountDownLatch(1)
+        pendingLatch = latch
+        pendingResult = null
+        main.post {
+            try {
+                activity.startActivityForResult(intent, REQ_SAVE_FILE)
+            } catch (t: Throwable) {
+                Log.w(TAG, "save dialog failed", t)
+                pendingResult = null
+                latch.countDown()
+            }
+        }
+        try { latch.await(120, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+        val name = pendingResult ?: return null
+        val dir = File(activity.cacheDir, "bookmarks").apply { mkdirs() }
+        return File(dir, name).absolutePath
+    }
+
+    private fun runDialog(activity: Activity, requestCode: Int, intent: Intent): String? {
+        val latch = CountDownLatch(1)
+        pendingLatch = latch
+        pendingResult = null
+        main.post {
+            try {
+                activity.startActivityForResult(intent, requestCode)
+            } catch (t: Throwable) {
+                Log.w(TAG, "dialog failed", t)
+                pendingResult = null
+                latch.countDown()
+            }
+        }
+        try { latch.await(120, TimeUnit.SECONDS) } catch (_: InterruptedException) {}
+        return pendingResult
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQ_PICK_FILE && requestCode != REQ_SAVE_FILE) return
+        val latch = pendingLatch ?: return
+        try {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val uri = data.data
+                if (requestCode == REQ_PICK_FILE && uri != null) {
+                    val ctx = appContext
+                    if (ctx != null) {
+                        val dir = File(ctx.cacheDir, "imports").apply { mkdirs() }
+                        val out = File(dir, "picked.zip")
+                        ctx.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(out).use { output -> input.copyTo(output, 65536) }
+                        }
+                        pendingResult = out.absolutePath
+                    }
+                } else if (requestCode == REQ_SAVE_FILE) {
+                    val name = data.getStringExtra(Intent.EXTRA_TITLE) ?: "export.txt"
+                    pendingResult = name
+                }
+            } else {
+                pendingResult = null
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "activity result failed", t)
+            pendingResult = null
+        } finally {
+            latch.countDown()
+        }
+    }
+}

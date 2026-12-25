@@ -43,8 +43,10 @@ jobs:
       - name: Verify licence index
         run: python3 tools/gen_license_index.py --check
 
-      - name: Build desktop hello-world
-        run: blood build jp.desktop.main -o bjpdict-desktop
+      - name: Build desktop host
+        run: |
+          blood build jp.desktop.main -o bjpdict-desktop
+          ./bjpdict-desktop --help | grep -q -- '--capture'
 
       - name: Build headless dictionary probe
         run: blood build jp.probe.main -o bjpdict-probe
@@ -66,6 +68,12 @@ jobs:
       - name: Set up Blood
         uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Fetch pinned Blood packages
         run: blood pkg fetch
 
@@ -80,9 +88,25 @@ jobs:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
         run: |
-          blood build jp.android.main --emit cdylib --target android-arm64 -o libbjpdict.so
+          mkdir -p apps/android/app/src/main/jniLibs/arm64-v8a
+          blood build jp.android.main --emit cdylib --target android-arm64 \
+            -o apps/android/app/src/main/jniLibs/arm64-v8a/libbjpdict.so
+          cp apps/android/app/src/main/jniLibs/arm64-v8a/libbjpdict.so libbjpdict.so
           test -f libbjpdict.so
           nm -D --defined-only libbjpdict.so | grep -q ' bjpdict_probe$'
+          for sym in blood_android_open blood_android_event blood_android_reader blood_android_editor JNI_OnLoad ANativeActivity_onCreate; do
+            nm -D --defined-only libbjpdict.so | grep -q " ${sym}$"
+          done
+
+      - name: Assemble debug APK
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: |
+          cd apps/android
+          ./gradlew --no-daemon :app:assembleDebug -PskipBloodBuild
+          cd ../..
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 apps/android/app/build/outputs/apk/debug/app-debug.apk >/dev/null
 
       - name: Verify 16 KB LOAD alignment
         run: |

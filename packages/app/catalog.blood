@@ -1,0 +1,518 @@
+/// Dictionary catalog controller and modal node builder, ported from Android
+/// `RuneCatalogScreen` and PC `SettingsWindow` catalog installs.
+namespace jp.app
+
+pub fn format_bytes(bytes: u64) -> str {
+    if bytes < 1024u64 { return "${bytes} B" }
+    let units: [str; 3] = ["KB".clone(), "MB".clone(), "GB".clone()]
+    let div: u64 = 1024u64
+    let unit: u64 = 0u64
+    let scaled10: u64 = bytes * 10u64 / div
+    while scaled10 / 10u64 >= 1024u64 && unit < 2u64 {
+        div *= 1024u64
+        unit += 1u64
+        scaled10 = bytes * 10u64 / div
+    }
+    let whole = scaled10 / 10u64
+    let frac = scaled10 % 10u64
+    "${whole}.${frac} ${units[unit]}"
+}
+
+pub fn catalog_size_label(entry: jp.data.CatalogEntry) -> str {
+    format_bytes(entry.bytes)
+}
+
+/// Last path segment of the catalog URL with query/fragment stripped.
+pub fn catalog_file_name(entry: jp.data.CatalogEntry) -> str {
+    let url = entry.url.clone()
+    let hash_opt: Option<u64> = try { .Some(std.text.find(url.clone(), "#")?) } catch { std.NotFound { .. } => .None }
+    match hash_opt {
+        .Some(at) => url = url[0u64..at].clone(),
+        .None => (),
+    }
+    let q_opt: Option<u64> = try { .Some(std.text.find(url.clone(), "?")?) } catch { std.NotFound { .. } => .None }
+    match q_opt {
+        .Some(at) => url = url[0u64..at].clone(),
+        .None => (),
+    }
+    let slash: u64 = 0u64
+    let found: bool = false
+    for i in 0..url.len {
+        if url.byte(i) == 47u8 {
+            slash = i + 1u64
+            found = true
+        }
+    }
+    let segment = if found && slash < url.len { url[slash..url.len].clone() } else { "" }
+    if segment.len() == 0u64 || segment == "/" { "${entry.id}.zip" } else { segment }
+}
+
+pub fn catalog_phase(c: CatalogUiState, id: str) -> Option<str> {
+    for item in c.phases {
+        if item.0 == id { return .Some(item.1.clone()) }
+    }
+    .None
+}
+
+pub fn catalog_progress(c: CatalogUiState, id: str) -> f32 {
+    for item in c.progress {
+        if item.0 == id { return item.1 }
+    }
+    -1.0
+}
+
+pub fn catalog_is_installed(c: CatalogUiState, id: str) -> bool {
+    for installed in c.installed {
+        if installed == id { return true }
+    }
+    false
+}
+
+pub fn catalog_is_busy(c: CatalogUiState, id: str) -> bool {
+    for busy in c.busy {
+        if busy == id { return true }
+    }
+    false
+}
+
+pub fn catalog_is_cancellable(c: CatalogUiState, id: str) -> bool {
+    for item in c.cancellable {
+        if item == id { return true }
+    }
+    false
+}
+
+pub fn catalog_find_entry(c: CatalogUiState, id: str) -> Option<jp.data.CatalogEntry> {
+    for entry in c.entries {
+        if entry.id == id { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+pub fn catalog_modal_node(s: AppState) -> jp.ui.AppNode {
+    match s.catalog.pending_remove.clone() {
+        .Some(id) => match catalog_find_entry(s.catalog, id) {
+            .Some(entry) => {
+                let kids: Vec<jp.ui.AppNode> = []
+                kids.push(text_node(
+                    "confirm-remove-text",
+                    "Delete '${entry.name}'? All of its entries and tags will be removed.",
+                ))
+                kids.push(button_node("catalog:confirmRemove", "Remove", "filled"))
+                kids.push(button_node("catalog:cancelRemove", "Cancel", "outlined"))
+                jp.ui.AppNode {
+                    id: "catalog:cancelRemove".clone(),
+                    kind: "card".clone(),
+                    title: "Remove Dictionary".clone(),
+                    compact: true,
+                    children: kids,
+                }
+            }
+            .None => catalog_modal_body(s),
+        },
+        .None => catalog_modal_body(s),
+    }
+}
+
+fn catalog_modal_body(s: AppState) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    children.push(button_node("modal:close", "Close", "outlined"))
+    children.push(text_node(
+        "catalog-intro",
+        "Single-click download and install for popular Yomitan format dictionaries.",
+    ))
+    if s.catalog.banner.len() > 0u64 {
+        children.push(text_node_style("catalog-banner", s.catalog.banner.clone(), "error"))
+    }
+    for entry in s.catalog.entries {
+        let eid = entry.id.clone()
+        let installed = catalog_is_installed(s.catalog, eid.clone())
+        let busy = catalog_is_busy(s.catalog, eid.clone())
+        let card_children: Vec<jp.ui.AppNode> = []
+        card_children.push(text_node("desc", entry.description.clone()))
+        card_children.push(text_node_style(
+            "meta",
+            "${catalog_size_label(entry.clone())} · ${entry.license} · ${entry.source}",
+            "caption",
+        ))
+        if installed {
+            card_children.push(chip_node("installed:${eid}", "Installed", true))
+        } else if entry.recommended {
+            card_children.push(chip_node("recommended:${eid}", "Recommended", false))
+        }
+        match catalog_phase(s.catalog, eid.clone()) {
+            .Some(phase) => {
+                card_children.push(progress_node(
+                    "progress:${eid}",
+                    phase.clone(),
+                    catalog_progress(s.catalog, eid.clone()),
+                ))
+            }
+            .None => (),
+        }
+        if busy {
+            let label = if installed { "Remove" } else { "Install" }
+            let target = if installed { "catalog:remove:" } else { "catalog:install:" }
+            card_children.push(button_node_disabled(
+                "${target}${eid}",
+                label,
+                "filled",
+                true,
+            ))
+            if catalog_is_cancellable(s.catalog, eid.clone()) {
+                card_children.push(button_node("catalog:cancel:${eid}", "Cancel", "text"))
+            }
+        } else {
+            let unavailable: bool = match catalog_phase(s.catalog, eid.clone()) {
+                .Some(phase) => phase.starts_with("Download unavailable"),
+                .None => false,
+            }
+            if unavailable {
+                card_children.push(button_node("catalog:install:${eid}", "Retry", "tonal"))
+            } else if installed {
+                card_children.push(button_node("catalog:remove:${eid}", "Remove", "filled"))
+            } else {
+                card_children.push(button_node("catalog:install:${eid}", "Install", "tonal"))
+            }
+        }
+        children.push(section_node(
+            "catalog:entry:${eid}",
+            entry.name.clone(),
+            card_children.view_of(),
+        ))
+    }
+    jp.ui.AppNode {
+        id: "catalog:close".clone(),
+        kind: "card".clone(),
+        title: "Dictionary Catalog".clone(),
+        children: children,
+    }
+}
+
+priv fn catalog_filter_one(values: [str], remove: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in values {
+        if v != remove { out.push(v.clone()) }
+    }
+    out
+}
+
+pub fn catalog_set_phase(c: CatalogUiState, id: str, phase: str) -> CatalogUiState {
+    let phases: Vec<(str, str)> = []
+    let replaced: bool = false
+    for item in c.phases {
+        if item.0 == id {
+            phases.push((id.clone(), phase.clone()))
+            replaced = true
+        } else {
+            phases.push(item.clone())
+        }
+    }
+    if !replaced { phases.push((id.clone(), phase.clone())) }
+    CatalogUiState { phases, ..c.clone() }
+}
+
+pub fn catalog_set_progress(c: CatalogUiState, id: str, value: f32) -> CatalogUiState {
+    let progress: Vec<(str, f32)> = []
+    let replaced: bool = false
+    for item in c.progress {
+        if item.0 == id {
+            progress.push((id.clone(), value))
+            replaced = true
+        } else {
+            progress.push(item.clone())
+        }
+    }
+    if !replaced { progress.push((id.clone(), value)) }
+    CatalogUiState { progress, ..c.clone() }
+}
+
+pub fn catalog_clear_entry(c: CatalogUiState, id: str) -> CatalogUiState {
+    let phases: Vec<(str, str)> = []
+    for item in c.phases {
+        if item.0 != id { phases.push(item.clone()) }
+    }
+    let progress: Vec<(str, f32)> = []
+    for item in c.progress {
+        if item.0 != id { progress.push(item.clone()) }
+    }
+    CatalogUiState {
+        busy: catalog_filter_one(c.busy.view_of(), id.clone()),
+        cancellable: catalog_filter_one(c.cancellable.view_of(), id.clone()),
+        phases,
+        progress,
+        ..c.clone()
+    }
+}
+
+/// User-facing failure wording shared with Android `ImportProgress.failure`.
+pub fn import_failure_text(reason: str) -> str {
+    let low = std.text.lower(reason.clone())
+    let explanation: str = if (std.text.contains(low.clone(), "hash")
+        && (std.text.contains(low.clone(), "does not match") || std.text.contains(low.clone(), "mismatch")))
+        || (std.text.contains(low.clone(), "sha-256") && std.text.contains(low.clone(), "mismatch")) {
+        "Download failed — the file does not match its pinned SHA-256, so it was discarded.".clone()
+    } else if std.text.contains(low.clone(), "bytes, expected")
+        || std.text.contains(low.clone(), "unexpected end")
+        || std.text.contains(low.clone(), "size mismatch") {
+        "Download failed — the download was interrupted, so the partial file was discarded.".clone()
+    } else if std.text.contains(low.clone(), "failed to open input stream") {
+        "Download failed — the downloaded file could not be opened.".clone()
+    } else if std.text.contains(low.clone(), "no such file") || std.text.contains(low.clone(), "filenotfound") {
+        "Download failed — the downloaded file went missing before it could be imported.".clone()
+    } else {
+        "Download failed — the file could not be downloaded.".clone()
+    }
+    "${explanation} Nothing was imported; tap Retry to try again."
+}
+
+pub fn app_catalog_refresh_installed(mut db: jp.data.DictionaryDatabase, s: AppState) -> AppState needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let catalog_ids: Vec<Option<str>> = []
+    let dicts: Vec<jp.core.DictionaryMeta> = try {
+        db.all_dictionaries()?
+    } catch { _ => [],
+    }
+    for d in dicts {
+        names.push(d.name.clone())
+        catalog_ids.push(d.catalog_id.clone())
+    }
+    let next = CatalogUiState { ..s.catalog.clone() }
+    next.installed = jp.data.installed_ids_with(
+        names.view_of(),
+        catalog_ids.view_of(),
+        s.catalog.entries.view_of(),
+    )
+    AppState { catalog: next, ..s.clone() }
+}
+
+/// Open the catalog modal: load the bundled catalog asset and resolve which
+/// entries are installed.
+pub fn app_catalog_open(mut db: jp.data.DictionaryDatabase, s: AppState) -> AppState needs { std.sys.Fs, AppPlatform } {
+    let raw = match AppPlatform.read_asset("catalog/dictionaries.json") {
+        .Some(text) => text.clone(),
+        .None => {
+            let next = AppState { screen: .Home, ..s.clone() }
+            next.status = "Could not read the dictionary catalog: missing asset".clone()
+            return next
+        }
+    }
+    let entries: Vec<jp.data.CatalogEntry> = try {
+        jp.data.parse_catalog(raw)?
+    } catch {
+        jp.data.CatalogError { message } => {
+            let next = AppState { screen: .Home, ..s.clone() }
+            next.status = "Could not read the dictionary catalog: ${message}"
+            return next
+        }
+    }
+    let next = AppState {
+        screen: .Catalog,
+        catalog: CatalogUiState {
+            entries,
+            installed: [],
+            busy: [],
+            cancellable: [],
+            phases: [],
+            progress: [],
+            banner: "".clone(),
+            pending_remove: .None,
+        },
+        ..s.clone()
+    }
+    app_catalog_refresh_installed(mut db, next)
+}
+
+/// Install one catalog entry synchronously through the downloader/import seams.
+pub fn app_catalog_install(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> AppState needs { std.sys.Fs, std.sys.Clock, AppPlatform, Downloader } {
+    let Some(entry) = catalog_find_entry(s.catalog, id.clone()) else { return s.clone() }
+    let c = s.catalog.clone()
+    if catalog_is_busy(c.clone(), id.clone()) { return s.clone() }
+    let file_name = catalog_file_name(entry.clone())
+    c.busy.push(id.clone())
+    c.cancellable.push(id.clone())
+    c = catalog_set_phase(
+        c,
+        id.clone(),
+        "Downloading ${file_name} — 0.0 B / ${catalog_size_label(entry.clone())} (0%)",
+    )
+    c = catalog_set_progress(c, id.clone(), 0.0)
+    let dir = "${AppPlatform.data_dir()}/downloads"
+    let made_ok: bool = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        true
+    } catch { _ => false,
+    }
+    if !made_ok {
+        c.busy = catalog_filter_one(c.busy.view_of(), id.clone())
+        c.cancellable = catalog_filter_one(c.cancellable.view_of(), id.clone())
+        c = catalog_set_phase(c, id.clone(), "Download failed — could not create downloads directory".clone())
+        return AppState { catalog: c, ..s.clone() }
+    }
+    let dest = "${dir}/${file_name}"
+    let fetched: bool = try {
+        Downloader.fetch(entry.url.clone(), dest.clone())?
+    } catch {
+        DownloadError { .. } => false,
+    }
+    if !fetched {
+        c.busy = catalog_filter_one(c.busy.view_of(), id.clone())
+        c.cancellable = catalog_filter_one(c.cancellable.view_of(), id.clone())
+        c.banner = "Download unavailable — no connection. Connect and tap Retry.".clone()
+        c = catalog_set_phase(c, id.clone(), "Download unavailable — no connection".clone())
+        return AppState { catalog: c, ..s.clone() }
+    }
+    c.cancellable = catalog_filter_one(c.cancellable.view_of(), id.clone())
+    c = catalog_set_phase(
+        c,
+        id.clone(),
+        "Verifying ${file_name} — checking SHA-256 against the pinned ${catalog_size_label(entry.clone())}…",
+    )
+    let verified: bool = try {
+        jp.data.verify_file(dest.clone(), entry.bytes, entry.sha256.clone())?
+        true
+    } catch {
+        jp.data.DownloadError { message } => {
+            c = catalog_set_phase(c, id.clone(), import_failure_text(message))
+            false
+        }
+    }
+    if !verified {
+        c.busy = catalog_filter_one(c.busy.view_of(), id.clone())
+        let _ = try { std.sys.Fs.remove(dest.clone())? } catch { std.sys.IoError { .. } => () }
+        return AppState { catalog: c, ..s.clone() }
+    }
+    c = catalog_set_phase(c, id.clone(), "Importing ${entry.name} — entries…".clone())
+    c = catalog_set_progress(c, id.clone(), -1.0)
+    let import_result: u64 = try {
+        jp.data.import_zip_with(mut db, dest.clone(), jp.data.ImportOptions {
+            built_in: false,
+            catalog_id: .Some(entry.id.clone()),
+        })?
+    } catch {
+        jp.data.ImportError { message } => {
+            c = catalog_set_phase(c, id.clone(), import_failure_text(message))
+            0u64
+        }
+    }
+    let _ = try { std.sys.Fs.remove(dest)? } catch { std.sys.IoError { .. } => () }
+    c.busy = catalog_filter_one(c.busy.view_of(), id.clone())
+    c = catalog_clear_entry(c, id.clone())
+    c.banner = "".clone()
+    let _ = import_result
+    app_catalog_refresh_installed(mut db, AppState { catalog: c, ..s.clone() })
+}
+
+pub fn app_catalog_remove(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> AppState needs { std.sys.Fs } {
+    let Some(entry) = catalog_find_entry(s.catalog, id.clone()) else { return s.clone() }
+    let dicts: Vec<jp.core.DictionaryMeta> = try {
+        db.all_dictionaries()?
+    } catch { _ => [],
+    }
+    let target_id: i64 = 0i64
+    let found: bool = false
+    for d in dicts {
+        let by_catalog = match d.catalog_id {
+            .Some(cid) => cid == id,
+            .None => false,
+        }
+        if by_catalog || jp.data.base_title(d.name.clone()) == entry.title {
+            target_id = d.id
+            found = true
+            break
+        }
+    }
+    let c = s.catalog.clone()
+    c.banner = "".clone()
+    if found {
+        let ok: bool = try { db.delete_dictionary(target_id)?; true } catch { _ => false }
+        if ok {
+            let _ = ok
+            c = catalog_clear_entry(c, id.clone())
+        } else {
+            c = catalog_set_phase(c, id.clone(), "Could not remove the dictionary.".clone())
+        }
+    }
+    let next = AppState { catalog: c, ..s.clone() }
+    app_catalog_refresh_installed(mut db, next)
+}
+
+/// Handle one catalog click id. Returns the updated state and any effects.
+pub fn app_catalog_click(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> AppState needs { std.sys.Fs, std.sys.Clock, AppPlatform, Downloader } {
+    let cur = s.clone()
+    if id == "catalog:close" || id == "modal:close" {
+        return AppState {
+            screen: .Home,
+            catalog: CatalogUiState {
+                entries: cur.catalog.entries.clone(),
+                installed: cur.catalog.installed.clone(),
+                banner: cur.catalog.banner.clone(),
+                ..CatalogUiState {}
+            },
+            ..cur
+        }
+    }
+    if id == "catalog:confirmRemove" {
+        match cur.catalog.pending_remove.clone() {
+            .Some(entry_id) => {
+                let cleared = AppState { catalog: CatalogUiState { pending_remove: .None, ..cur.catalog.clone() }, ..cur.clone() }
+                return app_catalog_remove(mut db, cleared, entry_id)
+            }
+            .None => return cur,
+        }
+    }
+    if id == "catalog:cancelRemove" {
+        return AppState { catalog: CatalogUiState { pending_remove: .None, ..cur.catalog.clone() }, ..cur }
+    }
+    if id.starts_with("catalog:install:") {
+        let entry_id = id[16u64..id.len].clone()
+        return app_catalog_install(mut db, cur, entry_id)
+    }
+    if id.starts_with("catalog:remove:") {
+        let entry_id = id[15u64..id.len].clone()
+        if catalog_find_entry(cur.catalog, entry_id.clone()) is .Some(_) {
+            return AppState {
+                catalog: CatalogUiState { pending_remove: .Some(entry_id), ..cur.catalog.clone() },
+                ..cur
+            }
+        }
+        return cur
+    }
+    if id.starts_with("catalog:cancel:") {
+        let entry_id = id[15u64..id.len].clone()
+        let c = catalog_clear_entry(cur.catalog, entry_id)
+        return AppState { catalog: c, ..cur }
+    }
+    cur
+}
+
+test "catalog file names and byte labels match the catalog UI" {
+    let entry = jp.data.CatalogEntry {
+        id: "jmdict-english".clone(),
+        name: "JMdict".clone(),
+        description: "desc".clone(),
+        url: "https://example.com/releases/JMdict_english.zip?download=1".clone(),
+        bytes: 15_728_640u64,
+        sha256: "a".repeat(64u64),
+        title: "JMdict".clone(),
+        recommended: true,
+        license: "CC BY-SA 4.0".clone(),
+        source: "yomidevs".clone(),
+    }
+    assert catalog_file_name(entry.clone()) == "JMdict_english.zip"
+    assert catalog_size_label(entry.clone()) == "15.0 MB"
+    assert format_bytes(1024u64) == "1.0 KB"
+    assert format_bytes(512u64) == "512 B"
+}

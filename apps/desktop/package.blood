@@ -1,12 +1,17 @@
-/// Linux desktop entry package (Stage 7 completes the native/KWin host).
+/// Linux desktop entry package: shared app/UI/overlay controllers with the
+/// native Blood window host and Linux C shims (KWin ScreenShot2, kglobalaccel,
+/// clipboard, dialogs, downloads and image conversion).
 Package {
     name: "jp.desktop"
     version: "0.1.0"
     entry: "jp.desktop.main"
-    caps: [.Clock, .Fs, .Stdio]
-    test_caps: [.Clock, .Fs, .Stdio]
+    caps: [.Clock, .Fs, .Stdio, .Env]
+    test_caps: [.Clock, .Fs, .Stdio, .Env]
     deps: [
         Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
+        Dep { name: "jp.core" },
+        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "jp.ocr", allow_ffi: true },
         Dep { name: "jp.ui" },
         Dep {
             name: "ui"
@@ -14,6 +19,28 @@ Package {
             allow_ffi: true
             allow_callbacks: ["blood_ui_live_relayout_cb"]
         },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
         Dep { name: "ui.tokens", source: .Blood },
     ]
+    ffi: Ffi {
+        symbols: [
+            "desktop_fetch",
+            "desktop_convert_image",
+            "desktop_clipboard_write",
+            "desktop_clipboard_read",
+            "desktop_pick_file",
+            "desktop_save_file",
+            "desktop_open_url",
+            "desktop_share_text",
+            "desktop_capture",
+            "desktop_save_png",
+            "desktop_setup_capture",
+        ]
+        linux: Link {
+            c_sources: ["desktop_shim.c"]
+            include_dirs: ["."]
+            c_flags: ["-std=c23"]
+            libs: ["dl", "m"]
+        }
+    }
 }

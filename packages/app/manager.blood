@@ -1,0 +1,429 @@
+/// Installed-dictionary manager controller and modal builder, ported from
+/// Android `RuneManagerScreen` and PC `SettingsWindow` library management.
+namespace jp.app
+
+pub fn group_digits(n: u64) -> str {
+    let digits = "${n}"
+    let out: str = ""
+    let len = digits.len
+    let i: u64 = 0u64
+    while i < len {
+        if i > 0u64 && (len - i) % 3u64 == 0u64 { out.push(",") }
+        out.push_scalar(digits.byte(i).to_u32())
+        i += 1u64
+    }
+    out
+}
+
+pub fn manager_busy(s: AppState) -> bool {
+    s.manager.busy_label.len() > 0u64 || s.manager.loading
+}
+
+pub fn app_manager_refresh(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs } {
+    let loaded: Vec<jp.core.DictionaryMeta> = try {
+        db.all_dictionaries()?
+    } catch { _ => [],
+    }
+    let next = ManagerUiState {
+        dictionaries: loaded,
+        loading: false,
+        ..s.manager.clone()
+    }
+    AppState { manager: next, ..s.clone() }
+}
+
+pub fn app_manager_open(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs } {
+    let next = AppState {
+        screen: .Manager,
+        manager: ManagerUiState {
+            pending_delete: .None,
+            loading: false,
+            busy_label: "".clone(),
+            status: "".clone(),
+        },
+        ..s.clone()
+    }
+    app_manager_refresh(mut db, next)
+}
+
+pub fn manager_modal_node(s: AppState) -> jp.ui.AppNode {
+    match s.manager.pending_delete.clone() {
+        .Some(dict) => {
+            let kids: Vec<jp.ui.AppNode> = []
+            kids.push(text_node(
+                "manager-confirm-text",
+                "Delete '${dict.name}'? All of its entries and tags will be removed.",
+            ))
+            kids.push(button_node("manager:confirm", "Remove", "filled"))
+            kids.push(button_node("manager:cancel", "Cancel", "outlined"))
+            jp.ui.AppNode {
+                id: "manager:cancel".clone(),
+                kind: "card".clone(),
+                title: "Remove Dictionary".clone(),
+                compact: true,
+                children: kids,
+            }
+        }
+        .None => manager_modal_body(s),
+    }
+}
+
+fn manager_modal_body(s: AppState) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    let busy = s.manager.busy_label.len() > 0u64
+    let disabled = s.manager.loading || busy
+    children.push(text_node(
+        "manager-intro",
+        "Toggle a dictionary to include it in lookups, re-order with the arrows, rename or remove it.",
+    ))
+    children.push(button_node_disabled("manager:installZip", "Install .zip", "tonal", disabled))
+    children.push(button_node_disabled(
+        "manager:gloss",
+        "Rebuild English gloss index",
+        "outlined",
+        disabled,
+    ))
+    if s.manager.status.len() > 0u64 {
+        children.push(text_node_style("manager-status", s.manager.status.clone(), "caption"))
+    }
+    if s.manager.loading {
+        children.push(progress_node("manager:loading", "Loading dictionaries…", -1.0))
+    }
+    if busy {
+        children.push(progress_node("manager:progress", s.manager.busy_label.clone(), -1.0))
+    }
+    if s.manager.dictionaries.len() == 0u64 && !s.manager.loading {
+        children.push(text_node_style("manager-empty", "No dictionaries installed yet.", "caption"))
+    }
+    let count = s.manager.dictionaries.len()
+    let index: u64 = 0u64
+    for dict in s.manager.dictionaries {
+        let title = if dict.built_in { "${dict.name} (bundled)" } else { dict.name.clone() }
+        let status_text = "${if dict.enabled { "Enabled" } else { "Disabled" }} · priority ${dict.priority} · ${if dict.gloss_indexed { "gloss indexed" } else { "gloss not indexed" }}"
+        let kids: Vec<jp.ui.AppNode> = []
+        kids.push(text_node_style("meta", status_text, "caption"))
+        kids.push(switch_node_sub(
+            "manager:enabled:${dict.id}",
+            "Enabled",
+            "",
+            dict.enabled,
+            disabled,
+        ))
+        let is_first = index == 0u64
+        let is_last = index + 1u64 >= count
+        kids.push(button_node_disabled("manager:up:${dict.id}", "↑", "outlined", disabled || is_first))
+        kids.push(button_node_disabled("manager:down:${dict.id}", "↓", "outlined", disabled || is_last))
+        kids.push(button_node_disabled(
+            "manager:rename:${dict.id}",
+            "Rename",
+            "outlined",
+            disabled || dict.built_in,
+        ))
+        kids.push(button_node_disabled(
+            "manager:delete:${dict.id}",
+            "Remove",
+            "outlined",
+            disabled || dict.built_in,
+        ))
+        children.push(section_node("manager:entry:${dict.id}", title, kids.view_of()))
+        index += 1u64
+    }
+    jp.ui.AppNode {
+        id: "manager:close".clone(),
+        kind: "card".clone(),
+        title: "Dictionary Manager".clone(),
+        children,
+    }
+}
+
+fn manager_find(s: AppState, id: i64) -> Option<jp.core.DictionaryMeta> {
+    for d in s.manager.dictionaries {
+        if d.id == id { return .Some(d.clone()) }
+    }
+    .None
+}
+
+fn manager_set_status(s: AppState, status: str) -> AppState {
+    AppState {
+        manager: ManagerUiState { status: status.clone(), ..s.manager.clone() },
+        ..s.clone()
+    }
+}
+
+/// Toggle enabled state for one dictionary.
+pub fn app_manager_toggle(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: i64,
+) -> AppState needs { std.sys.Fs } {
+    if manager_busy(s.clone()) { return s.clone() }
+    let Some(dict) = manager_find(s.clone(), id) else { return s.clone() }
+    let next_enabled = !dict.enabled
+    let res = try { db.set_dictionary_enabled(id, next_enabled)?; true } catch { _ => false }
+    let next = if res {
+        manager_set_status(s.clone(), "${dict.name} ${if next_enabled { "enabled" } else { "disabled" }}")
+    } else {
+        manager_set_status(s.clone(), "Could not update ${dict.name}".clone())
+    }
+    app_manager_refresh(mut db, next)
+}
+
+/// Move one dictionary up or down by priority and persist every priority.
+pub fn app_manager_move(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: i64,
+    up: bool,
+) -> AppState needs { std.sys.Fs } {
+    if manager_busy(s.clone()) { return s.clone() }
+    let from_found: Option<u64> = .None
+    for i in 0..s.manager.dictionaries.len() {
+        if s.manager.dictionaries[i].id == id { from_found = .Some(i) }
+    }
+    let Some(from) = from_found else { return s.clone() }
+    let len = s.manager.dictionaries.len()
+    let to: u64 = if up {
+        if from == 0u64 { return s.clone() }
+        from - 1u64
+    } else {
+        if from + 1u64 >= len { return s.clone() }
+        from + 1u64
+    }
+    let list: Vec<jp.core.DictionaryMeta> = []
+    for d in s.manager.dictionaries { list.push(d.clone()) }
+    let Some(item) = list.get_cloned(from) else { return s.clone() }
+    let _ = list.remove(from) ?? item.clone()
+    let inserted = try { list.insert(to, item.clone())?; true } catch { _ => false }
+    if !inserted { return s.clone() }
+    let saved = AppState {
+        manager: ManagerUiState { dictionaries: list.clone(), ..s.manager.clone() },
+        ..s.clone()
+    }
+    let ok: bool = try {
+        let i: u64 = 0u64
+        while i < list.len() {
+            let d = list[i].clone()
+            let _ = db.update_dictionary_priority(d.id, i.to_i32())?
+            i += 1u64
+        }
+        true
+    } catch { _ => false,
+    }
+    if !ok {
+        argv_noop()
+        return manager_set_status(s.clone(), "Could not save dictionary order".clone())
+    }
+    app_manager_refresh(mut db, saved)
+}
+
+fn argv_noop() {}
+
+/// Rename one dictionary after the host text prompt was accepted.
+pub fn app_manager_rename(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: i64,
+    name: str,
+) -> AppState needs { std.sys.Fs } {
+    if manager_busy(s.clone()) { return s.clone() }
+    let trimmed = std.text.trim(name.clone())
+    if trimmed.len() == 0u64 { return s.clone() }
+    let Some(dict) = manager_find(s.clone(), id) else { return s.clone() }
+    if trimmed == dict.name { return s.clone() }
+    let ok: bool = try { db.update_dictionary_name(id, trimmed.clone())?; true } catch { _ => false }
+    let next = if ok {
+        manager_set_status(s.clone(), "Renamed to ${trimmed}".clone())
+    } else {
+        manager_set_status(s.clone(), "Could not rename ${dict.name}".clone())
+    }
+    app_manager_refresh(mut db, next)
+}
+
+/// Delete one dictionary (unless built in) and return the manager state.
+pub fn app_manager_delete(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: i64,
+) -> AppState needs { std.sys.Fs } {
+    let Some(dict) = manager_find(s.clone(), id) else { return s.clone() }
+    if dict.built_in {
+        return manager_set_status(s.clone(), "Bundled dictionaries cannot be removed".clone())
+    }
+    let ok: bool = try { db.delete_dictionary(id)?; true } catch { _ => false }
+    let next = if ok {
+        manager_set_status(s.clone(), "Removed ${dict.name}".clone())
+    } else {
+        manager_set_status(s.clone(), "Could not remove ${dict.name}".clone())
+    }
+    app_manager_refresh(mut db, next)
+}
+
+/// Rebuild the English gloss FTS index through the shared data layer.
+pub fn app_manager_rebuild_gloss(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs } {
+    let ok: bool = try { jp.data.rebuild_gloss_index(mut db)?; true } catch { _ => false }
+    let next = if ok {
+        manager_set_status(s.clone(), "English gloss index rebuilt".clone())
+    } else {
+        manager_set_status(s.clone(), "Could not rebuild gloss index".clone())
+    }
+    app_manager_refresh(mut db, next)
+}
+
+/// Import a Yomitan `.zip` from a filesystem path and update the shared status.
+pub fn app_import_zip(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    path: str,
+) -> AppState needs { std.sys.Fs } {
+    let result: u64 = try {
+        jp.data.import_zip(mut db, path)?
+    } catch {
+        jp.data.ImportError { message } => {
+            let next = AppState {
+                status: "Error: ${message}".clone(),
+                manager: ManagerUiState { status: "Error: ${message}".clone(), ..s.manager.clone() },
+                ..s.clone()
+            }
+            return next
+        }
+    }
+    let next = AppState {
+        status: "Imported ${group_digits(result)} entries".clone(),
+        manager: ManagerUiState { status: "Imported ${group_digits(result)} entries".clone(), ..s.manager.clone() },
+        ..s.clone()
+    }
+    app_manager_refresh(mut db, next)
+}
+
+/// Handle one manager click id; returns state and any host effects.
+pub fn app_manager_click(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> (AppState, Vec<AppEffect>) needs { std.sys.Fs } {
+    let effects: Vec<AppEffect> = []
+    let cur = s.clone()
+    if id == "manager:close" || id == "modal:close" {
+        let next = AppState {
+            screen: .Home,
+            manager: ManagerUiState { pending_delete: .None, busy_label: "".clone(), ..cur.manager.clone() },
+            ..cur
+        }
+        return (next, effects)
+    }
+    if manager_busy(cur.clone()) {
+        if id == "manager:cancel" {
+            let next = AppState {
+                manager: ManagerUiState { pending_delete: .None, ..cur.manager.clone() },
+                ..cur
+            }
+            return (next, effects)
+        }
+        return (cur, effects)
+    }
+    if id == "manager:installZip" {
+        effects.push(AppEffect.ChooseImportZip)
+        let next = AppState { screen: .Home, ..cur.clone() }
+        return (next, effects)
+    }
+    if id == "manager:confirm" {
+        match cur.manager.pending_delete.clone() {
+            .Some(dict) => {
+                let cleared = AppState {
+                    manager: ManagerUiState { pending_delete: .None, ..cur.manager.clone() },
+                    ..cur.clone()
+                }
+                return (app_manager_delete(mut db, cleared, dict.id), effects)
+            }
+            .None => {
+                let next = AppState {
+                    manager: ManagerUiState { pending_delete: .None, ..cur.manager.clone() },
+                    ..cur
+                }
+                return (app_manager_refresh(mut db, next), effects)
+            }
+        }
+    }
+    if id == "manager:cancel" {
+        let next = AppState {
+            manager: ManagerUiState { pending_delete: .None, ..cur.manager.clone() },
+            ..cur
+        }
+        return (next, effects)
+    }
+    if id == "manager:gloss" {
+        return (app_manager_rebuild_gloss(mut db, cur), effects)
+    }
+    if id.starts_with("manager:enabled:") {
+        let tail = id[16u64..id.len].clone()
+        let parsed: Option<i64> = try { .Some(std.text.parse_i64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(dict_id) => return (app_manager_toggle(mut db, cur, dict_id), effects),
+            .None => return (cur, effects),
+        }
+    }
+    if id.starts_with("manager:rename:") {
+        let tail = id[15u64..id.len].clone()
+        let parsed: Option<i64> = try { .Some(std.text.parse_i64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(dict_id) => match manager_find(cur.clone(), dict_id) {
+                .Some(dict) => {
+                    effects.push(AppEffect.PromptRename { id: dict_id, current: dict.name.clone() })
+                    return (cur, effects)
+                }
+                .None => return (cur, effects),
+            },
+            .None => return (cur, effects),
+        }
+    }
+    if id.starts_with("manager:delete:") {
+        let tail = id[15u64..id.len].clone()
+        let parsed: Option<i64> = try { .Some(std.text.parse_i64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(dict_id) => match manager_find(cur.clone(), dict_id) {
+                .Some(dict) => {
+                    if dict.built_in {
+                        return (manager_set_status(cur, "Bundled dictionaries cannot be removed".clone()), effects)
+                    }
+                    let next = AppState {
+                        manager: ManagerUiState {
+                            pending_delete: .Some(dict.clone()),
+                            ..cur.manager.clone()
+                        },
+                        ..cur.clone()
+                    }
+                    return (next, effects)
+                }
+                .None => return (cur, effects),
+            },
+            .None => return (cur, effects),
+        }
+    }
+    if id.starts_with("manager:up:") || id.starts_with("manager:down:") {
+        let up = id.starts_with("manager:up:")
+        let split_at: u64 = if up { 11u64 } else { 13u64 }
+        let tail = id[split_at..id.len].clone()
+        let parsed: Option<i64> = try { .Some(std.text.parse_i64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(dict_id) => return (app_manager_move(mut db, cur, dict_id, up), effects),
+            .None => return (cur, effects),
+        }
+    }
+    (cur, effects)
+}
+
+test "group_digits inserts thousands separators" {
+    assert group_digits(0u64) == "0"
+    assert group_digits(999u64) == "999"
+    assert group_digits(1000u64) == "1,000"
+    assert group_digits(1234567u64) == "1,234,567"
+}

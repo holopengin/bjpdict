@@ -23,4 +23,5 @@ pub enum OverlayAction {
 pub enum AppAction {
     Click { id: str }
     ClickValue { id: str, value: f32 }
+    SetText { id: str, text: str }
 }

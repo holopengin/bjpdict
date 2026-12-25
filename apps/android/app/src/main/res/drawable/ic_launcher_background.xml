@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- #87 follow-up: generated from logo.svg (repo-authored), no Image-Asset tool padding. The disc. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+  <group android:scaleX="0.676" android:scaleY="0.676" android:pivotX="60" android:pivotY="60">
+    <path
+        android:fillColor="#00ffff"
+        android:pathData="M0,60A60,60 0 1 0 120,60A60,60 0 1 0 0,60Z"/>
+    <path
+        android:fillColor="#000000"
+        android:pathData="M6.115105,60A53.884895,53.884895 0 1 0 113.884895,60A53.884895,53.884895 0 1 0 6.115105,60Z"/>
+  </group>
+</vector>

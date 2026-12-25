@@ -1,11 +1,1132 @@
+/// Android entry package: shared controllers/screens rendered through BloodView
+/// (`ui.android`) with the vendored C23 host and JNI bridge.
 namespace jp.android
 
-/// Minimal exported probe used by the Stage 0 Android cdylib/NDK spike.
+priv extern service AndroidBridge {
+    fn init_vm(vm: u64) -> i32 = "bj_android_init_vm"
+    fn data_dir(mut out: [u8]) -> u64 = "bj_android_data_dir"
+    fn asset_dir(mut out: [u8]) -> u64 = "bj_android_asset_dir"
+    fn read_asset(path: [u8], mut out: [u8]) -> u64 = "bj_android_read_asset"
+    fn clipboard_write(label: [u8], value: [u8]) -> i32 = "bj_android_clipboard_write"
+    fn clipboard_read(mut out: [u8]) -> u64 = "bj_android_clipboard_read"
+    fn fetch(url: [u8], dest: [u8]) -> i32 = "bj_android_fetch"
+    fn decode_file(path: [u8], mut out: [u8]) -> u64 = "bj_android_decode_file"
+    fn capture(mut out: [u8]) -> u64 = "bj_android_capture"
+    fn open_url(url: [u8]) -> i32 = "bj_android_open_url"
+    fn open_accessibility() -> i32 = "bj_android_open_accessibility"
+    fn share_text(text: [u8]) -> i32 = "bj_android_share_text"
+    fn finish() -> i32 = "bj_android_finish"
+    fn pick_file(title: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "bj_android_pick_file"
+    fn save_file(default_name: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "bj_android_save_file"
+    fn launch_kind() -> i32 = "bj_android_launch_kind"
+    fn launch_text(mut out: [u8]) -> u64 = "bj_android_launch_text"
+    fn close_overlay() -> i32 = "bj_android_close_overlay"
+    fn open_camera() -> i32 = "bj_android_open_camera"
+}
+
+priv fn ab_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+priv fn ab_str_from(buf: buf<u8>, len: u64) -> str {
+    if len == 0u64 { return "".clone() }
+    let view: [u8] = std.buf.slice_u8(buf, 0u64, len)
+    std.text.from_utf8_lossy(view)
+}
+
+priv fn ab_query_string(fn_id: u8) -> str needs { AndroidBridge } {
+    let empty: [u8; 0] = []
+    let n: u64 = match fn_id {
+        0u8 => AndroidBridge.data_dir(mut empty),
+        1u8 => AndroidBridge.asset_dir(mut empty),
+        2u8 => AndroidBridge.clipboard_read(mut empty),
+        3u8 => AndroidBridge.launch_text(mut empty),
+        _ => 0u64,
+    }
+    if n == 0u64 { return "".clone() }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got: u64 = match fn_id {
+        0u8 => AndroidBridge.data_dir(mut dst),
+        1u8 => AndroidBridge.asset_dir(mut dst),
+        2u8 => AndroidBridge.clipboard_read(mut dst),
+        3u8 => AndroidBridge.launch_text(mut dst),
+        _ => 0u64,
+    }
+    ab_str_from(buf, got)
+}
+
+priv fn ab_read_asset(path: str) -> Option<str> needs { AndroidBridge } {
+    let p = ab_bytes(path.clone())
+    let empty: [u8; 0] = []
+    let n = AndroidBridge.read_asset(p.view_of(), mut empty)
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = AndroidBridge.read_asset(p.view_of(), mut dst)
+    if got == 0u64 { return .None }
+    .Some(ab_str_from(buf, got))
+}
+
+priv fn ab_pick_string(fn_id: u8, a: str, b: str) -> Option<str> needs { AndroidBridge } {
+    let ab = ab_bytes(a.clone())
+    let bb = ab_bytes(b.clone())
+    let empty: [u8; 0] = []
+    let n: u64 = if fn_id == 0u8 {
+        AndroidBridge.pick_file(ab.view_of(), bb.view_of(), mut empty)
+    } else {
+        AndroidBridge.save_file(ab.view_of(), bb.view_of(), mut empty)
+    }
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got: u64 = if fn_id == 0u8 {
+        AndroidBridge.pick_file(ab.view_of(), bb.view_of(), mut dst)
+    } else {
+        AndroidBridge.save_file(ab.view_of(), bb.view_of(), mut dst)
+    }
+    if got == 0u64 { return .None }
+    .Some(ab_str_from(buf, got))
+}
+
+priv fn ab_decode_frame(blob: [u8]) -> Option<jp.app.ImageFrame> {
+    if blob.len < 8u64 { return .None }
+    let w = std.bytes.load_u32_le(blob, 0u64)
+    let h = std.bytes.load_u32_le(blob, 4u64)
+    let n = w.to_u64() * h.to_u64() * 4u64
+    let expect = 8u64 + n
+    if blob.len < expect { return .None }
+    let px: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < n {
+        px.push(blob[8u64 + i])
+        i += 1u64
+    }
+    .Some(jp.app.ImageFrame { width: w, height: h, rgba: px })
+}
+
+priv fn ab_decode_path(path: str) -> Option<jp.app.ImageFrame> needs { AndroidBridge } {
+    let p = ab_bytes(path.clone())
+    let empty: [u8; 0] = []
+    let n = AndroidBridge.decode_file(p.view_of(), mut empty)
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = AndroidBridge.decode_file(p.view_of(), mut dst)
+    if got == 0u64 { return .None }
+    let view: [u8] = std.buf.slice_u8(buf, 0u64, got)
+    ab_decode_frame(view)
+}
+
+priv fn ab_capture_frame() -> Option<jp.app.ImageFrame> needs { AndroidBridge } {
+    let empty: [u8; 0] = []
+    let n = AndroidBridge.capture(mut empty)
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = AndroidBridge.capture(mut dst)
+    if got == 0u64 { return .None }
+    let view: [u8] = std.buf.slice_u8(buf, 0u64, got)
+    ab_decode_frame(view)
+}
+
+pub layer Host.Android: jp.app.Clipboard, jp.app.FileDialog, jp.app.Downloader, jp.app.Screenshot, jp.app.ImageDecode, jp.app.AppPlatform needs { AndroidBridge } {
+    fn write_text(label: str, value: str) {
+        let l = ab_bytes(label.clone())
+        let v = ab_bytes(value.clone())
+        let _ = AndroidBridge.clipboard_write(l.view_of(), v.view_of())
+    }
+
+    fn read_text() -> Option<str> {
+        let s = ab_query_string(2u8)
+        if s.len() == 0u64 { .None } else { .Some(s) }
+    }
+
+    fn pick_file(title: str, extensions: [str]) -> Option<str> {
+        let _ = extensions
+        ab_pick_string(0u8, title, "".clone())
+    }
+
+    fn pick_files(title: str, extensions: [str]) -> Vec<str> {
+        let _ = extensions
+        match ab_pick_string(0u8, title, "".clone()) {
+            .Some(path) => [path],
+            .None => [],
+        }
+    }
+
+    fn save_file(title: str, default_name: str, extensions: [str]) -> Option<str> {
+        let _ = title
+        let ext_list: Vec<str> = []
+        for e in extensions { ext_list.push(e.clone()) }
+        let ext_csv = std.text.join(ext_list, ",")
+        ab_pick_string(1u8, default_name, ext_csv)
+    }
+
+    fn fetch(url: str, dest: str) -> bool fails { jp.app.DownloadError } {
+        let u = ab_bytes(url.clone())
+        let d = ab_bytes(dest.clone())
+        let ok = AndroidBridge.fetch(u.view_of(), d.view_of())
+        if ok == 0 {
+            fail jp.app.DownloadError { message: "download failed: ${url}" }
+        }
+        true
+    }
+
+    fn capture_active_window() -> jp.app.ImageFrame fails { jp.app.CaptureError } {
+        match ab_capture_frame() {
+            .Some(f) => f,
+            .None => fail jp.app.CaptureError { message: "screen capture unavailable".clone() },
+        }
+    }
+
+    fn decode_file(path: str) -> Option<jp.app.ImageFrame> {
+        ab_decode_path(path)
+    }
+
+    fn data_dir() -> str {
+        let d = ab_query_string(0u8)
+        if d.len() == 0u64 { "/data/data/com.holopengin.instantjpdict/files".clone() } else { d }
+    }
+
+    fn asset_dir() -> str {
+        let d = ab_query_string(1u8)
+        if d.len() == 0u64 { "assets".clone() } else { d }
+    }
+
+    fn read_asset(path: str) -> Option<str> {
+        ab_read_asset(path)
+    }
+
+    fn open_url(url: str) -> bool {
+        let u = ab_bytes(url.clone())
+        AndroidBridge.open_url(u.view_of()) != 0
+    }
+
+    fn open_accessibility_settings() -> bool {
+        AndroidBridge.open_accessibility() != 0
+    }
+
+    fn share_text(text: str) -> bool {
+        let t = ab_bytes(text.clone())
+        AndroidBridge.share_text(t.view_of()) != 0
+    }
+
+    fn finish() {
+        let _ = AndroidBridge.finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App mode (home / settings / catalog / manager / bookmarks / manual)
+// ---------------------------------------------------------------------------
+
+pub struct HomeModel {
+    pub app: jp.app.AppState = jp.app.AppState {},
+    pub pending: Vec<jp.ui.AppAction> = [],
+    pub dirty: bool = false,
+    pub insets: [f32; 4] = [0.0, 0.0, 0.0, 0.0],
+    pub keyboard_inset: f32 = 0.0,
+    pub booted: bool = false,
+    pub manual_editor: ui.android.Editor = ui.android.Editor {},
+    pub manual_synced: bool = false,
+}
+
+pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
+    let theme = jp.ui.app_theme(s.app.dark)
+    let accent = jp.ui.app_accent(0u64, s.app.dark)
+    let root_st = v.style(ui.Style {
+        bg: .Some(theme.bg),
+        pad: ui.Insets {
+            left: 16.0 + s.insets[1],
+            right: 16.0 + s.insets[3],
+            top: 10.0 + s.insets[0],
+            bottom: 12.0 + s.insets[2],
+        },
+    })
+    v.col("manual-root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: root_st }, |mut v| {
+        v.row("manual-header", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            jp.ui.circle_button(
+                mut v,
+                "manual-back",
+                "←",
+                36.0,
+                theme,
+                jp.ui.AppAction.Click { id: "manual:back".clone() },
+            )
+            let tst = v.style(ui.Style {
+                font: jp.ui.type_font_pt(22.0, 700),
+                color: .Some(theme.text),
+            })
+            v.text_box("manual-title", "Manual lookup", .Fill, .Hug, tst)
+        })
+        let hint = jp.app.manual_hint(s.app.manual.en_to_jp)
+        let ed_st = ui.Style {
+            bg: .Some(theme.control_off),
+            radius: jp.ui.RADIUS_FIELD,
+            pad: ui.Insets.all(10.0),
+        }
+        s.manual_editor.declare(mut v, "manual-query", hint, ed_st)
+        v.row("manual-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let gst = v.style(ui.Style {
+                bg: .Some(accent),
+                radius: jp.ui.RADIUS_BUTTON,
+                font: jp.ui.type_font(jp.ui.TYPE_BUTTON_STRONG),
+                color: .Some(theme.knob),
+                text_align: .Some(.Center),
+            })
+            v.button_box("manual-submit", "Go", .Fill, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
+            let jp_st = v.style(ui.Style {
+                bg: .Some(if !s.app.manual.en_to_jp { accent } else { theme.control_off }),
+                radius: jp.ui.RADIUS_FIELD,
+                font: jp.ui.type_font_pt(13.0, 600),
+                color: .Some(if !s.app.manual.en_to_jp { theme.knob } else { theme.text }),
+                text_align: .Some(.Center),
+            })
+            v.button_box("manual-mode-jp", "JP → EN", .Fixed { pt: 96.0 }, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
+            let en_st = v.style(ui.Style {
+                bg: .Some(if s.app.manual.en_to_jp { accent } else { theme.control_off }),
+                radius: jp.ui.RADIUS_FIELD,
+                font: jp.ui.type_font_pt(13.0, 600),
+                color: .Some(if s.app.manual.en_to_jp { theme.knob } else { theme.text }),
+                text_align: .Some(.Center),
+            })
+            v.button_box("manual-mode-en", "EN → JP", .Fixed { pt: 96.0 }, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
+        })
+        if s.app.manual.status.len() > 0u64 {
+            let sst = v.style(ui.Style {
+                bg: .Some(theme.control_off),
+                radius: jp.ui.RADIUS_FIELD,
+                pad: ui.Insets.all(10.0),
+                font: jp.ui.type_font(jp.ui.TYPE_SECTION),
+                color: .Some(theme.text),
+            })
+            v.text("manual-status", s.app.manual.status.clone(), sst)
+        }
+        if s.app.manual.loading {
+            let ts = v.style(ui.Style { font: jp.ui.type_font(jp.ui.TYPE_SECTION), color: .Some(theme.text_secondary) })
+            v.text("manual-loading", "Looking up…", ts)
+        } else if s.app.manual.results.len() == 0u64 && std.text.trim(s.app.manual.query.clone()).len() > 0u64 {
+            let ts = v.style(ui.Style { font: jp.ui.type_font(jp.ui.TYPE_SECTION), color: .Some(theme.text_secondary) })
+            v.text("manual-empty", "No results found", ts)
+        }
+        v.scroll("manual-results", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }, |mut v| {
+            let idx: u64 = 0u64
+            for entry in s.app.manual.results {
+                let card_st = v.style(ui.Style {
+                    bg: .Some(theme.card),
+                    radius: jp.ui.RADIUS_CARD,
+                    border_w: 1.0,
+                    border: .Some(theme.card_border),
+                    pad: ui.Insets.all(jp.ui.SPACE_LG),
+                })
+                v.col("manual-entry-${idx}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }, |mut v| {
+                    let tst = v.style(ui.Style { font: jp.ui.type_font_pt(20.0, 600), color: .Some(theme.text) })
+                    v.text("term", entry.term.clone(), tst)
+                    if entry.reading_groups.len() > 0u64 {
+                        let rg = entry.reading_groups[0u64].clone()
+                        if rg.reading.len() > 0u64 && rg.reading != entry.term {
+                            let rst = v.style(ui.Style { font: jp.ui.type_font(jp.ui.TYPE_SECTION), color: .Some(theme.text_secondary) })
+                            v.text("reading", rg.reading.clone(), rst)
+                        }
+                    }
+                    let summary = jp.app.manual_entry_summary(entry.clone())
+                    if summary.len() > 0u64 {
+                        let sst = v.style(ui.Style { font: jp.ui.type_font(jp.ui.TYPE_BODY), color: .Some(theme.text) })
+                        v.text("summary", summary, sst)
+                    }
+                    match entry.dictionary_name.clone() {
+                        .Some(name) => {
+                            let dst = v.style(ui.Style { font: jp.ui.type_font(jp.ui.TYPE_SECTION), color: .Some(theme.text_secondary) })
+                            v.text("dictionary", name.clone(), dst)
+                        }
+                        .None => (),
+                    }
+                    if entry.bookmark is .Some(_) {
+                        let label = if entry.bookmark_saved { "★ Saved".clone() } else { "☆ Bookmark".clone() }
+                        v.row("manual-entry-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                            let bst = v.style(ui.Style {
+                                bg: .Some(theme.control_off),
+                                radius: jp.ui.RADIUS_BUTTON,
+                                font: jp.ui.type_font(jp.ui.TYPE_BUTTON),
+                                color: .Some(theme.text),
+                                text_align: .Some(.Center),
+                            })
+                            v.button_box("bookmark", label, .Fixed { pt: 110.0 }, .Fixed { pt: 40.0 }, bst, jp.ui.AppAction.Click { id: "manual:bookmark:${idx}".clone() })
+                            v.button_box("copy", "Copy", .Fixed { pt: 80.0 }, .Fixed { pt: 40.0 }, bst, jp.ui.AppAction.Click { id: "manual:copy:${idx}".clone() })
+                        })
+                    }
+                })
+                idx += 1u64
+            }
+        })
+        match s.app.toast.clone() {
+            .Some(t) => {
+                let ts = v.style(ui.Style {
+                    bg: .Some(theme.control_off),
+                    radius: jp.ui.RADIUS_FIELD,
+                    pad: ui.Insets.all(8.0),
+                    font: jp.ui.type_font(jp.ui.TYPE_SECTION),
+                    color: .Some(theme.text),
+                })
+                v.text("manual-toast", t, ts)
+            }
+            .None => (),
+        }
+    })
+}
+
+pub fn home_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
+    if s.app.screen == .Manual {
+        android_manual_draw(s, mut v)
+        return
+    }
+    let env = jp.ui.AppUiEnv { safe_area: s.insets, keyboard_inset: s.keyboard_inset }
+    jp.ui.app_view(mut v, jp.app.app_model(s.app.clone()), env)
+}
+
+impl ui.App<jp.ui.AppAction> for HomeModel {
+    fn draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
+        home_draw(s, mut v)
+    }
+    fn on(mut s: HomeModel, msg: jp.ui.AppAction, mut cmds: ui.Cmds<jp.ui.AppAction>) {
+        let _ = cmds
+        s.pending.push(msg.clone())
+    }
+}
+
+fn sync_manual_editor(m: HomeModel) -> HomeModel {
+    let next = m.clone()
+    if next.app.screen == .Manual {
+        let q = next.app.manual.query.clone()
+        if !next.manual_synced || next.manual_editor.value != q {
+            let len = q.len
+            next.manual_editor.set(q, len, len)
+            next.manual_synced = true
+        }
+    } else {
+        next.manual_synced = false
+    }
+    next
+}
+
+pub fn home_on(
+    mut s: HomeModel,
+    move msg: jp.ui.AppAction,
+    move cmds: ui.Cmds<jp.ui.AppAction>,
+) -> ui.Cmds<jp.ui.AppAction> {
+    s.pending.push(msg)
+    s.dirty = true
+    cmds
+}
+
+// ---------------------------------------------------------------------------
+// Overlay / share mode
+// ---------------------------------------------------------------------------
+
+pub struct OverlayState {
+    pub controller: jp.app.OverlayController = jp.app.overlay_controller_new(1u32, 1u32, 411.0, 914.0),
+    pub model: jp.ui.OverlayModel = jp.ui.OverlayModel {},
+    pub resources: jp.ui.OverlayResources = jp.ui.OverlayResources {},
+    pub layout: jp.ui.OverlayLayout = jp.ui.OverlayLayout {},
+    pub pending_effects: Vec<jp.core.Effect> = [],
+    pub dirty: bool = false,
+    pub searching: bool = false,
+    pub manual_query: str = "",
+    pub last_lines: Vec<jp.core.LineResult> = [],
+    pub last_boxes: Vec<jp.core.BoundingBox> = [],
+}
+
+pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
+    jp.ui.overlay_view(mut v, s.model.clone(), s.layout.clone(), s.resources.clone())
+}
+
+pub fn overlay_on(
+    mut s: OverlayState,
+    move msg: jp.ui.OverlayAction,
+    move cmds: ui.Cmds<jp.ui.OverlayAction>,
+) -> ui.Cmds<jp.ui.OverlayAction> {
+    let (next, out) = jp.app.overlay_controller_apply(s.controller, msg)
+    s.controller = next
+    s.model = jp.app.overlay_controller_model(s.controller)
+    for e in out.effects { s.pending_effects.push(e.clone()) }
+    s.dirty = true
+    cmds
+}
+
+pub struct AndroidHostState {
+    pub mode: u64 = 0u64,
+    pub home: HomeModel = HomeModel {},
+    pub overlay: OverlayState = OverlayState {},
+    pub surface_app: Option<ui.android.Surface<jp.ui.AppAction>> = .None,
+    pub surface_overlay: Option<ui.android.Surface<jp.ui.OverlayAction>> = .None,
+    pub fonts_loaded: bool = false,
+    pub editor: ui.android.Editor = ui.android.Editor {},
+    pub insets: jp.ui.AppUiEnv = jp.ui.AppUiEnv {},
+    pub editor_active: bool = false,
+}
+
+pub fn main() -> u8 {
+    0u8
+}
+
+@export("JNI_OnLoad")
+pub fn android_jni_onload(vm: u64, reserved: u64) -> i32 needs { AndroidBridge } {
+    let _ = reserved
+    AndroidBridge.init_vm(vm)
+}
+
 @export("bjpdict_probe")
 pub fn probe(x: i32) -> i32 {
     x + 1
 }
 
-pub fn main() -> u8 {
-    0u8
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, ui.WindowHost } {
+        let kind = AndroidBridge.launch_kind()
+        if kind == 1 {
+            let overlay = OverlayState {}
+            let surface = ui.android.Surface.new<jp.ui.OverlayAction>(256u64, .Dark)
+            let state = AndroidHostState {
+                mode: 1u64,
+                overlay,
+                surface_overlay: .Some(surface),
+            }
+            return std.hot.box_new<AndroidHostState>(move state)
+        }
+        let dir = jp.app.AppPlatform.data_dir()
+        let db_path = "${dir}/dictionary.sqlite"
+        let loaded_db: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
+        let app_state = match loaded_db {
+            .Some(db) => {
+                let loaded = jp.app.app_bootstrap(mut db, true)
+                let prepared: jp.app.AppState = if kind == 2 {
+                    let manual = jp.app.app_manual_open(loaded)
+                    let text = ab_query_string(3u8)
+                    if text.len() > 0u64 {
+                        jp.app.app_manual_prefill(mut db, manual, text)
+                    } else {
+                        manual
+                    }
+                } else {
+                    loaded
+                }
+                jp.data.DictionaryDatabase.close(move db)
+                if !prepared.settings.first_run_complete {
+                    let _ = jp.app.app_save_settings(prepared.clone())
+                }
+                prepared
+            }
+            .None => jp.app.AppState {},
+        }
+        let home = HomeModel { app: app_state, booted: true }
+        let surface = ui.android.Surface.new<jp.ui.AppAction>(512u64, .Dark)
+        let state = AndroidHostState {
+            mode: 0u64,
+            home,
+            surface_app: .Some(surface),
+        }
+        std.hot.box_new<AndroidHostState>(move state)
+    }
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool {
+    std.hot.try_box_drop<AndroidHostState>(handle)
+}
+
+priv fn load_fonts(handle: u64, state: AndroidHostState) needs { ui.WindowHost } {
+    if state.fonts_loaded { return }
+    let _ = ui.android.font(handle, ui.FACE_REGULAR, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, ui.FACE_MEDIUM, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, ui.FACE_SEMIBOLD, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, ui.FACE_BOLD, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, ui.FACE_USER, "fonts/NotoSerifJP-Regular.ttf", 0u16, false)
+}
+
+priv fn run_home_effects(effects: [jp.app.AppEffect], handle: u64) needs { jp.app.Clipboard, jp.app.AppPlatform, AndroidBridge } {
+    for e in effects {
+        match e {
+            .CopyToClipboard { label, text } => jp.app.Clipboard.write_text(label.clone(), text.clone()),
+            .ShareText { text } => {
+                let _ = jp.app.AppPlatform.share_text(text.clone())
+            }
+            .OpenUrl { url } => {
+                let _ = jp.app.AppPlatform.open_url(url.clone())
+            }
+            .OpenAccessibilitySettings => {
+                let _ = jp.app.AppPlatform.open_accessibility_settings()
+            }
+            .Finish => {
+                jp.app.AppPlatform.finish()
+                let _ = AndroidBridge.close_overlay()
+            }
+            .OpenManualLookup => {
+                let _ = handle
+            }
+            .OpenCamera => {
+                let _ = AndroidBridge.open_camera()
+            }
+            _ => (),
+        }
+    }
+}
+
+priv fn process_home_pending(
+    state: AndroidHostState,
+    handle: u64,
+) -> AndroidHostState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    jp.app.Downloader,
+    jp.app.FileDialog,
+    AndroidBridge,
+} {
+    let next_state = state.clone()
+    if next_state.home.pending.len() == 0u64 { return next_state }
+    let actions = next_state.home.pending.clone()
+    next_state.home.pending.clear()
+    let dir = jp.app.AppPlatform.data_dir()
+    let db_path = "${dir}/dictionary.sqlite"
+    for action in actions {
+        let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
+        match db_opt {
+            .None => (),
+            .Some(db) => {
+                let (next_app, effects) = jp.app.app_dispatch(mut db, next_state.home.app.clone(), action)
+                jp.data.DictionaryDatabase.close(move db)
+                next_state.home.app = next_app
+                next_state.home.dirty = true
+                let _ = handle
+                run_home_effects(effects.view_of(), handle)
+            }
+        }
+    }
+    next_state
+}
+
+priv fn execute_overlay_effects(move state: AndroidHostState, handle: u64) -> AndroidHostState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    AndroidBridge,
+} {
+    if state.overlay.pending_effects.len() == 0u64 { return state }
+    let effects = state.overlay.pending_effects.clone()
+    state.overlay.pending_effects.clear()
+    let dir = jp.app.AppPlatform.data_dir()
+    let db_path = "${dir}/dictionary.sqlite"
+    let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
+        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
+            .Some(d) => d,
+            .None => jp.core.Deinflector.empty(),
+        },
+        .None => jp.core.Deinflector.empty(),
+    }
+    for e in effects {
+        match e {
+            .Clipboard { value, label } => jp.app.Clipboard.write_text(label.clone(), value.clone()),
+            .Toast { text } => {
+                state.overlay.controller.session.toast = .Some(text.clone())
+            }
+            .RequestLookup { line, char_idx, .. } => {
+                let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
+                match db_opt {
+                    .Some(db) => {
+                        let fx = jp.data.overlay_lookup_now(
+                            mut state.overlay.controller.session,
+                            line,
+                            char_idx,
+                            mut db,
+                            deinflector.clone(),
+                        )
+                        jp.data.DictionaryDatabase.close(move db)
+                        for fe in fx {
+                            match fe {
+                                .Clipboard { value, label } => jp.app.Clipboard.write_text(label.clone(), value.clone()),
+                                .Toast { text } => {
+                                    state.overlay.controller.session.toast = .Some(text.clone())
+                                }
+                                _ => (),
+                            }
+                        }
+                    }
+                    .None => (),
+                }
+            }
+            .PersistBookmark { candidate, saved } => {
+                let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
+                match db_opt {
+                    .Some(db) => {
+                        let current = try { jp.data.is_bookmarked(mut db, candidate.key())? } catch { _ => false }
+                        if current != saved {
+                            let _ = try { jp.data.toggle_bookmark(mut db, candidate.clone())?; true } catch { _ => false }
+                        }
+                        state.overlay.controller.session.lookup_cache.clear()
+                        jp.data.DictionaryDatabase.close(move db)
+                    }
+                    .None => (),
+                }
+            }
+            .RequestPreview { .. } => (),
+            .CloseOverlay => {
+                let _ = AndroidBridge.close_overlay()
+            }
+        }
+    }
+    state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+    let _ = handle
+    state
+}
+
+priv fn apply_edges(
+    state: AndroidHostState,
+    data: [u8],
+    font_scale_milli: i32,
+) -> AndroidHostState {
+    let next = state.clone()
+    match ui.android.Edges.decode(data) {
+        .Some(edges) => {
+            let combined = edges.combined()
+            let safe = [combined.top, combined.right, combined.bottom, combined.left]
+            let next_home = next.home.clone()
+            next_home.insets = safe.clone()
+            next_home.keyboard_inset = edges.ime.bottom
+            next.home = next_home
+            next.insets = jp.ui.AppUiEnv { safe_area: safe, keyboard_inset: edges.ime.bottom }
+            next.overlay.layout = jp.ui.OverlayLayout {
+                safe_area: safe,
+                keyboard_inset: edges.ime.bottom,
+                ..next.overlay.layout.clone()
+            }
+        }
+        .None => (),
+    }
+    let _ = font_scale_milli
+    next
+}
+
+priv fn apply_pinch(state: AndroidHostState, mods: u32, a: i32, b: i32, text: [u8]) -> AndroidHostState {
+    let next = state.clone()
+    let factor = std.f32.from_bits(mods)
+    let x = a.to_f32() / 16.0
+    let y = b.to_f32() / 16.0
+    if text.len >= 8u64 {
+        let dx = std.bytes.load_u32_le(text, 0u64).to_i32().to_f32() / 16.0
+        let dy = std.bytes.load_u32_le(text, 4u64).to_i32().to_f32() / 16.0
+        if dx != 0.0 || dy != 0.0 {
+            let (c1, _) = jp.app.overlay_controller_apply(next.overlay.controller, jp.ui.OverlayAction.Pan { dx, dy })
+            next.overlay.controller = c1
+        }
+    }
+    if factor != 1.0 && factor > 0.0 {
+        let (c2, _) = jp.app.overlay_controller_apply(next.overlay.controller, jp.ui.OverlayAction.Zoom { factor, x, y })
+        next.overlay.controller = c2
+    }
+    next.overlay.model = jp.app.overlay_controller_model(next.overlay.controller)
+    next.overlay.dirty = true
+    next
+}
+
+priv fn apply_screenshot(
+    state: AndroidHostState,
+    payload: [u8],
+) -> AndroidHostState needs { std.sys.Fs, std.sys.Clock, jp.ocr.OcrNative, jp.app.AppPlatform } {
+    let next = state.clone()
+    let Some(frame) = ab_decode_frame(payload) else { return next }
+    let dir = jp.app.AppPlatform.data_dir()
+    let db_path = "${dir}/dictionary.sqlite"
+    let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
+    let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
+        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
+            .Some(d) => d,
+            .None => jp.core.Deinflector.empty(),
+        },
+        .None => jp.core.Deinflector.empty(),
+    }
+    let base_dir = jp.app.AppPlatform.asset_dir()
+    let models_opt = jp.ocr.OcrModels.load(base_dir)
+    let started = std.sys.Clock.now()
+    next.overlay.controller = jp.app.overlay_controller_new(
+        frame.width,
+        frame.height,
+        next.overlay.layout.viewport_w,
+        next.overlay.layout.viewport_h,
+    )
+    next.overlay.controller = jp.app.overlay_controller_set_status(next.overlay.controller, "Recognising…".clone(), -1.0, true)
+    next.overlay.controller.session.install_deinflector(.Some(deinflector))
+    match db_opt {
+        .Some(db) => {
+            jp.data.DictionaryDatabase.close(move db)
+        }
+        .None => (),
+    }
+    match models_opt {
+        .Some(models) => {
+            let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
+            let pairs = jp.ocr.ocr_detect_lines(models.det, img, 0.25, 0.70, false)
+            let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
+            models.close()
+            let results: Vec<jp.core.LineResult> = []
+            let boxes: Vec<jp.core.BoundingBox> = []
+            for dl in lines {
+                boxes.push(dl.bbox)
+                match dl.line {
+                    .Some(lr) => results.push(jp.ocr.apply_blank_gaps(lr)),
+                    .None => (),
+                }
+            }
+            next.overlay.controller = jp.app.overlay_controller_set_lines(
+                next.overlay.controller,
+                results.view_of(),
+                boxes.view_of(),
+            )
+            let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+            let line_count = results.len()
+            let total_chars: u64 = 0u64
+            for l in results { total_chars += std.text.char_count(l.text) }
+            let st = if line_count == 0u64 {
+                "No text found".clone()
+            } else {
+                "${line_count} ln | ${total_chars} chr | ${elapsed_ms}ms"
+            }
+            next.overlay.controller = jp.app.overlay_controller_set_status(next.overlay.controller, st, -1.0, false)
+        }
+        .None => {
+            next.overlay.controller = jp.app.overlay_controller_set_status(
+                next.overlay.controller,
+                "OCR models unavailable".clone(),
+                -1.0,
+                false,
+            )
+        }
+    }
+    next.overlay.model = jp.app.overlay_controller_model(next.overlay.controller)
+    next.overlay.dirty = true
+    next
+}
+
+@export("blood_android_event")
+pub fn android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 {
+    let _ = reduce_motion
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, ui.WindowHost } {
+        let Some(taken) = std.hot.try_box_take<AndroidHostState>(handle) else { return 0u32 }
+        let state = taken.clone()
+        load_fonts(handle, state.clone())
+        state.fonts_loaded = true
+        let result = match state.mode {
+            1u64 => handle_overlay_event(handle, state, kind, mods, a, b, now_ns, text),
+            _ => handle_home_event(handle, state, kind, mods, a, b, now_ns, text),
+        }
+        std.hot.box_put<AndroidHostState>(handle, move result.0)
+        result.1
+    }
+}
+
+priv fn handle_home_event(
+    handle: u64,
+    state: AndroidHostState,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    text: [u8],
+) -> (AndroidHostState, u32) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    jp.app.Downloader,
+    jp.app.FileDialog,
+    AndroidBridge,
+    ui.WindowHost,
+} {
+    let next = state.clone()
+    if kind == ui.android.EV_EXTERNAL {
+        let action_id = if a == 101 { "back".clone() } else { "".clone() }
+        if action_id.len() > 0u64 {
+            next.home.pending.push(jp.ui.AppAction.Click { id: action_id })
+        }
+    }
+    if kind == ui.android.EV_EDGES {
+        let next2 = apply_edges(next, text, a)
+        next.home = next2.home
+        next.insets = next2.insets
+        let req = match next.surface_app.take() {
+            .Some(s) => {
+                let r = ui.android.Surface.requests(s, 0u32, next.home.dirty)
+                next.surface_app = .Some(s)
+                r
+            }
+            .None => 0u32,
+        }
+        return (next, req)
+    }
+    let next2 = process_home_pending(next, handle)
+    next.home = sync_manual_editor(next2.home)
+    let surface = match next.surface_app.take() {
+        .Some(s) => s,
+        .None => return (next, 0u32),
+    }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    if kind == ui.android.EV_ACCESS {
+        let _ = ui.android.Surface.reader_enabled(mut surface, ev)
+        let req = ui.android.Surface.requests(surface, 0u32, true)
+        next.surface_app = .Some(surface)
+        return (next, req)
+    }
+    if kind == ui.android.EV_EDIT || kind == ui.android.EV_EDITOR_HEIGHT {
+        if next.home.app.screen == .Manual {
+            let id = ui.key("manual-root").child("manual-query")
+            let ed = next.home.manual_editor.clone()
+            let changed = ed.receive(id, ev, text)
+            if changed {
+                next.home.manual_editor = ed
+                next.home.manual_synced = true
+                next.home.app = jp.app.app_manual_set_query(
+                    next.home.app.clone(),
+                    next.home.manual_editor.value.clone(),
+                )
+                next.home.dirty = true
+                surface.inner.window.invalidate()
+            }
+        }
+        let req = ui.android.Surface.requests(surface, if next.editor_active { 1u32 } else { 0u32 }, false)
+        next.surface_app = .Some(surface)
+        return (next, req)
+    }
+    if kind == ui.android.EV_SUBMIT {
+        if next.home.app.screen == .Manual && text.len >= 16u64 {
+            let id = ui.key("manual-root").child("manual-query")
+            if std.bytes.load_u64_le(text, 0u64) == id.bits {
+                next.home.pending.push(jp.ui.AppAction.Click { id: "manual:submit".clone() })
+                let processed = process_home_pending(next.clone(), handle)
+                next.home = processed.home
+                next.home.dirty = true
+                surface.inner.window.invalidate()
+            }
+        }
+        let req = ui.android.Surface.requests(surface, if next.editor_active { 1u32 } else { 0u32 }, false)
+        next.surface_app = .Some(surface)
+        return (next, req)
+    }
+    ui.android.route_with(mut surface.inner.window, mut next.home, ev, home_draw, home_on)
+    let processed = process_home_pending(next, handle)
+    next.home = sync_manual_editor(processed.home)
+    if kind == ui.engine.EV_TICK && next.home.dirty {
+        next.home.dirty = false
+        let model = next.home.clone()
+        surface.step(model, handle)
+        let has_editor = false
+        if next.home.app.screen == .Manual {
+            has_editor = ui.android.Surface.overlay(mut surface, ui.key("manual-root").child("manual-query"))
+        }
+        next.editor_active = has_editor
+        surface.show(handle)
+    }
+    let req = ui.android.Surface.requests(
+        surface,
+        if next.editor_active { 1u32 } else { 0u32 },
+        next.home.dirty,
+    )
+    next.surface_app = .Some(surface)
+    (next, req)
+}
+
+priv fn handle_overlay_event(
+    handle: u64,
+    state: AndroidHostState,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    text: [u8],
+) -> (AndroidHostState, u32) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.app.Clipboard,
+    AndroidBridge,
+    ui.WindowHost,
+    jp.ocr.OcrNative,
+} {
+    let next = state.clone()
+    if kind == ui.engine.EV_RESIZE {
+        let w = (a.to_f32() / 16.0).max(1.0)
+        let h = (b.to_f32() / 16.0).max(1.0)
+        next.overlay.layout.viewport_w = w
+        next.overlay.layout.viewport_h = h
+        next.overlay.controller = jp.app.overlay_controller_set_window(next.overlay.controller, w, h)
+        next.overlay.model = jp.app.overlay_controller_model(next.overlay.controller)
+    }
+    if kind == ui.android.EV_EXTERNAL {
+        if a == 101 {
+            let applied = apply_screenshot(next, text)
+            next.overlay = applied.overlay
+        }
+    }
+    if kind == ui.android.EV_EDGES {
+        let rendered = apply_edges(next, text, a)
+        next.insets = rendered.insets
+        next.overlay.layout = rendered.overlay.layout
+        let req = match next.surface_overlay.take() {
+            .Some(s) => {
+                let r = ui.android.Surface.requests(s, 0u32, next.overlay.dirty)
+                next.surface_overlay = .Some(s)
+                r
+            }
+            .None => 0u32,
+        }
+        return (next, req)
+    }
+    if kind == ui.android.EV_PINCH {
+        let applied = apply_pinch(next, mods, a, b, text)
+        next.overlay = applied.overlay
+    }
+    let surface = match next.surface_overlay.take() {
+        .Some(s) => s,
+        .None => return (next, 0u32),
+    }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    if kind == ui.android.EV_ACCESS {
+        let _ = ui.android.Surface.reader_enabled(mut surface, ev)
+        let req = ui.android.Surface.requests(surface, 0u32, true)
+        next.surface_overlay = .Some(surface)
+        return (next, req)
+    }
+    if kind == ui.android.EV_EXTERNAL && a == 101 {
+        match ab_decode_frame(text) {
+            .Some(frame) => {
+                let wsh = ui.Window.adopt(handle, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+                if wsh.is_open() {
+                    match next.overlay.resources.image {
+                        .Some(old) => wsh.release_image(old),
+                        .None => (),
+                    }
+                    let id = wsh.upload_image(
+                        frame.rgba.view_of(),
+                        frame.width.to_u64(),
+                        frame.height.to_u64(),
+                    )
+                    next.overlay.resources.image = .Some(id)
+                }
+            }
+            .None => (),
+        }
+    }
+    if kind != ui.android.EV_PINCH {
+        ui.android.route_with(mut surface.inner.window, mut next.overlay, ev, overlay_draw, overlay_on)
+    }
+    let processed = execute_overlay_effects(next.clone(), handle)
+    next.overlay = processed.overlay
+    if kind == ui.engine.EV_TICK && next.overlay.dirty {
+        next.overlay.dirty = false
+        let model = next.overlay.clone()
+        surface.frame_with(model, handle, overlay_draw)
+    }
+    let req = ui.android.Surface.requests(surface, 0u32, next.overlay.dirty)
+    next.surface_overlay = .Some(surface)
+    (next, req)
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    if out.len < 1u64 { return 1u64 }
+    match std.hot.try_box_take<AndroidHostState>(handle) {
+        .Some(state) => {
+            let mode = state.mode
+            std.hot.box_put<AndroidHostState>(handle, move state)
+            out[0u64] = mode.to_u8()
+            1u64
+        }
+        .None => 0u64,
+    }
+}
+
+@export("blood_android_editor")
+pub fn android_editor(handle: u64, mut out: [u8]) -> u64 {
+    let Some(state) = std.hot.try_box_take<AndroidHostState>(handle) else { return 0u64 }
+    if state.mode != 0u64 || state.home.app.screen != .Manual {
+        std.hot.box_put<AndroidHostState>(handle, move state)
+        return 0u64
+    }
+    let Some(surface) = state.surface_app.take() else {
+        std.hot.box_put<AndroidHostState>(handle, move state)
+        return 0u64
+    }
+    let n = ui.android.Editor.write(
+        state.home.manual_editor.clone(),
+        surface,
+        ui.key("manual-root").child("manual-query"),
+        mut out,
+    )
+    let next = state.clone()
+    next.surface_app = .Some(surface)
+    std.hot.box_put<AndroidHostState>(handle, move next)
+    n
+}
+
+@export("blood_android_reader")
+pub fn android_reader(handle: u64, mut out: [u8]) -> u64 {
+    let Some(state) = std.hot.try_box_take<AndroidHostState>(handle) else { return 0u64 }
+    let actions: [ui.android.ReaderAction; 0] = []
+    let mut_bytes: Vec<u8> = []
+    if state.mode == 1u64 {
+        match state.surface_overlay.take() {
+            .Some(s) => {
+                mut_bytes = ui.android.Surface.project_reader(s, actions)
+                let state2 = state.clone()
+                state2.surface_overlay = .Some(s)
+                std.hot.box_put<AndroidHostState>(handle, move state2)
+            }
+            .None => {
+                std.hot.box_put<AndroidHostState>(handle, move state)
+                return 0u64
+            }
+        }
+    } else {
+        match state.surface_app.take() {
+            .Some(s) => {
+                mut_bytes = ui.android.Surface.project_reader(s, actions)
+                let state2 = state.clone()
+                state2.surface_app = .Some(s)
+                std.hot.box_put<AndroidHostState>(handle, move state2)
+            }
+            .None => {
+                std.hot.box_put<AndroidHostState>(handle, move state)
+                return 0u64
+            }
+        }
+    }
+    let n = mut_bytes.len()
+    if out.len >= n {
+        let i: u64 = 0u64
+        while i < n {
+            out[i] = mut_bytes[i]
+            i += 1u64
+        }
+    }
+    n
 }

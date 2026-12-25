@@ -1,0 +1,539 @@
+/// Manual lookup screen controller and result-card builder, ported from
+/// Android `RuneManualModel` and PC search overlay.
+namespace jp.app
+
+fn man_collapse(raw: str) -> str {
+    std.text.join(std.text.split_whitespace(raw), " ")
+}
+
+fn man_flat_nodes(nodes: [jp.core.DefinitionNode]) -> str {
+    let out: str = ""
+    for node in nodes {
+        match node {
+            .Text(t) => out.push(t.clone()),
+            .Ruby { term, reading } => out.push("${term}（${reading}）"),
+            .Tag { text } => out.push("［${text}］"),
+            .Citation(t) => out.push(t.clone()),
+            .Example(ex) => {
+                let has = false
+                match ex.japanese {
+                    .Some(j) => {
+                        out.push(j.clone())
+                        has = true
+                    }
+                    .None => (),
+                }
+                match ex.english {
+                    .Some(e) => {
+                        if has { out.push(" / ") }
+                        out.push(e.clone())
+                        has = true
+                    }
+                    .None => (),
+                }
+                let _ = has
+            }
+            .ListBlock { items, .. } => {
+                let first = true
+                for item in items {
+                    if !first { out.push(" / ") }
+                    out.push(man_flat_nodes(item.view_of()))
+                    first = false
+                }
+            }
+            .Table { rows } => {
+                let first_row = true
+                for row in rows {
+                    if !first_row { out.push(" / ") }
+                    let first_cell = true
+                    for cell in row {
+                        if !first_cell { out.push(" | ") }
+                        out.push(man_flat_nodes(cell.view_of()))
+                        first_cell = false
+                    }
+                    first_row = false
+                }
+            }
+            .Group { nodes: inner, .. } => out.push(man_flat_nodes(inner.view_of())),
+        }
+    }
+    out
+}
+
+fn man_collect_examples(node: jp.core.DefinitionNode, mut out: Vec<str>) {
+    match node {
+        .Example(ex) => {
+            let line: str = ""
+            match ex.japanese {
+                .Some(j) => {
+                    if std.text.trim(j.clone()).len() > 0u64 { line.push(j.clone()) }
+                }
+                .None => (),
+            }
+            match ex.english {
+                .Some(e) => {
+                    if std.text.trim(e.clone()).len() > 0u64 {
+                        if line.len() > 0u64 { line.push(" / ") }
+                        line.push(e.clone())
+                    }
+                }
+                .None => (),
+            }
+            if std.text.trim(line.clone()).len() > 0u64 {
+                let dup = false
+                for existing in out {
+                    if existing == line { dup = true }
+                }
+                if !dup { out.push(line) }
+            }
+        }
+        .ListBlock { items, .. } => {
+            for item in items {
+                for inner in item { man_collect_examples(inner.clone(), mut out) }
+            }
+        }
+        .Table { rows } => {
+            for row in rows {
+                for cell in row {
+                    for inner in cell { man_collect_examples(inner.clone(), mut out) }
+                }
+            }
+        }
+        .Group { nodes, .. } => {
+            for inner in nodes { man_collect_examples(inner.clone(), mut out) }
+        }
+        _ => (),
+    }
+}
+
+pub fn deinflection_label(chain: jp.core.DeinflectionChain, term: str) -> str {
+    if chain.steps.len() == 0u64 {
+        return "${chain.surface} → ${term}"
+    }
+    let out = "${chain.surface} → ${term} · "
+    let first = true
+    for step in chain.steps {
+        if !first { out.push(" · ") }
+        out.push(step.clone())
+        first = false
+    }
+    out
+}
+
+/// Flatten one manual result into the app node tree (the generic app renderer
+/// has no rich-entry node, matching the mobile Rune screen).
+pub fn manual_entry_card(index: u64, entry: jp.core.FormattedEntry, saved: bool) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    children.push(text_node_style("term", entry.term.clone(), "title"))
+    if entry.reading_groups.len() > 0u64 {
+        let rg = entry.reading_groups[0u64].clone()
+        if rg.reading.len() > 0u64 && rg.reading != entry.term {
+            children.push(text_node_style("reading", rg.reading.clone(), "caption"))
+        }
+        for hw in rg.headwords {
+            let parts: Vec<str> = []
+            match hw.onyomi {
+                .Some(o) => {
+                    if std.text.trim(o.clone()).len() > 0u64 { parts.push("音 ${o}") }
+                }
+                .None => (),
+            }
+            match hw.kunyomi {
+                .Some(k) => {
+                    if std.text.trim(k.clone()).len() > 0u64 { parts.push("訓 ${k}") }
+                }
+                .None => (),
+            }
+            if parts.len() > 0u64 {
+                children.push(text_node_style("reading-parts", std.text.join(parts, " · "), "caption"))
+            }
+        }
+    }
+    match entry.deinflection.clone() {
+        .Some(chain) => children.push(text_node_style(
+            "deinflection",
+            deinflection_label(chain, entry.term.clone()),
+            "caption",
+        )),
+        .None => (),
+    }
+    for group in entry.reading_groups {
+        if !group.render_senses { continue }
+        for sense_group in group.sense_groups {
+            let header_text = man_collapse(man_flat_nodes(sense_group.header.view_of()))
+            if header_text.len() > 0u64 {
+                children.push(text_node_style("sense-header", header_text, "caption"))
+            }
+            if sense_group.tags.len() > 0u64 {
+                children.push(text_node_style(
+                    "tags",
+                    std.text.join(sense_group.tags.clone(), " · "),
+                    "caption",
+                ))
+            }
+            let sense_index: u64 = 0u64
+            for sense in sense_group.senses {
+                let text = man_collapse(man_flat_nodes(sense.nodes.view_of()))
+                if text.len() > 0u64 {
+                    children.push(text_node("sense-${sense_index}", "${sense_index + 1u64}. ${text}"))
+                }
+                sense_index += 1u64
+            }
+            let examples: Vec<str> = []
+            for sense in sense_group.senses {
+                for node in sense.nodes {
+                    man_collect_examples(node.clone(), mut examples)
+                }
+            }
+            for example in examples {
+                children.push(text_node_style("example", "例: ${example}", "caption"))
+            }
+            let trailing = man_collapse(man_flat_nodes(sense_group.trailing.view_of()))
+            if trailing.len() > 0u64 {
+                children.push(text_node_style("sense-trailing", trailing, "caption"))
+            }
+        }
+    }
+    match entry.dictionary_name.clone() {
+        .Some(name) => {
+            if std.text.trim(name.clone()).len() > 0u64 {
+                children.push(text_node_style("dictionary", name, "caption"))
+            }
+        }
+        .None => (),
+    }
+    if entry.bookmark is .Some(_) {
+        let label = if saved { "★ Saved".clone() } else { "☆ Bookmark".clone() }
+        children.push(button_node("manual:bookmark:${index}", label, "outlined"))
+    }
+    children.push(button_node("manual:copy:${index}", "Copy", "text"))
+    card_node("manual:entry:${index}", "", children.view_of())
+}
+
+/// Flat sense text for compact host screens that do not mount the rich card.
+pub fn manual_entry_summary(entry: jp.core.FormattedEntry) -> str {
+    let parts: Vec<str> = []
+    for group in entry.reading_groups {
+        if !group.render_senses { continue }
+        for sg in group.sense_groups {
+            for sense in sg.senses {
+                let text = man_collapse(man_flat_nodes(sense.nodes.view_of()))
+                if text.len() > 0u64 { parts.push(text) }
+            }
+        }
+    }
+    std.text.join(parts, " / ")
+}
+
+pub fn manual_result_nodes(m: ManualUiState) -> Vec<jp.ui.AppNode> {
+    let nodes: Vec<jp.ui.AppNode> = []
+    if m.loading {
+        nodes.push(text_node_style("manual-loading-text", "Looking up…", "caption"))
+    } else if m.results.len() == 0u64 && std.text.trim(m.query.clone()).len() > 0u64 {
+        nodes.push(text_node_style("manual-empty", "No results found", "caption"))
+    }
+    let index: u64 = 0u64
+    for entry in m.results {
+        let saved = entry.bookmark_saved
+        nodes.push(manual_entry_card(index, entry.clone(), saved))
+        index += 1u64
+    }
+    nodes
+}
+
+fn app_state_with_manual(s: AppState, m: ManualUiState) -> AppState {
+    AppState { manual: m.clone(), ..s.clone() }
+}
+
+pub fn app_manual_open(s: AppState) -> AppState {
+    let en_to_jp = s.settings.manual_lookup_mode == "en_to_jp"
+    AppState {
+        screen: .Manual,
+        manual: ManualUiState {
+            query: "".clone(),
+            en_to_jp,
+            loading: false,
+            results: [],
+            status: "".clone(),
+            index_notice_shown: false,
+        },
+        ..s.clone()
+    }
+}
+
+pub fn app_manual_set_query(s: AppState, query: str) -> AppState {
+    let q = query.clone()
+    let m = s.manual.clone()
+    m.query = q.clone()
+    if std.text.trim(q.clone()).len() == 0u64 {
+        m.loading = false
+        m.status = "".clone()
+        m.results = []
+    } else {
+        m.loading = true
+        m.status = "".clone()
+    }
+    app_state_with_manual(s, m)
+}
+
+pub fn app_manual_set_mode(s: AppState, en_to_jp: bool) -> AppState {
+    let m = s.manual.clone()
+    m.en_to_jp = en_to_jp
+    m.loading = false
+    m.results = []
+    let next = AppState {
+        settings: jp.data.AppSettings {
+            manual_lookup_mode: if en_to_jp { "en_to_jp".clone() } else { "jp_to_en".clone() },
+            ..s.settings.clone()
+        },
+        ..app_state_with_manual(s, m)
+    }
+    next
+}
+
+fn app_manual_deinflector() -> jp.core.Deinflector needs { AppPlatform } {
+    match AppPlatform.read_asset("deinflect.json") {
+        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
+            .Some(d) => d,
+            .None => jp.core.Deinflector.empty(),
+        },
+        .None => jp.core.Deinflector.empty(),
+    }
+}
+
+/// Run the current query synchronously through the shared lookup chain.
+pub fn app_manual_run(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+) -> AppState needs { std.sys.Fs, AppPlatform } {
+    let query = std.text.trim(s.manual.query.clone())
+    if query.len() == 0u64 {
+        let m = s.manual.clone()
+        m.loading = false
+        m.status = "".clone()
+        m.results = []
+        return app_state_with_manual(s.clone(), m)
+    }
+    let unused_loading = true
+    let _ = unused_loading
+    if s.manual.en_to_jp {
+        let pending: bool = try {
+            jp.data.gloss_index_pending(mut db)?
+        } catch { _ => false,
+        }
+        let notice_m = s.manual.clone()
+        if pending && !notice_m.index_notice_shown {
+            notice_m.index_notice_shown = true
+            return AppState {
+                toast: .Some("Preparing the English index. This search uses the slow path.".clone()),
+                ..s.clone()
+            }
+        }
+        let res: Vec<jp.core.FormattedEntry> = try {
+            jp.data.lookup_definition_text(mut db, query.clone())?
+        } catch { _ => {
+                let m = s.manual.clone()
+                m.loading = false
+                m.status = "Lookup failed".clone()
+                return app_state_with_manual(s.clone(), m)
+            }
+        }
+        let m = s.manual.clone()
+        m.loading = false
+        m.status = "".clone()
+        m.results = res
+        return app_state_with_manual(s.clone(), m)
+    }
+    let deinflector = app_manual_deinflector()
+    let outcome = jp.data.lookup_japanese_text(mut db, deinflector, query.clone())
+    let entries: Vec<jp.core.FormattedEntry> = match outcome {
+        .Some(o) => o.matches,
+        .None => [],
+    }
+    let m = s.manual.clone()
+    m.loading = false
+    m.status = "".clone()
+    m.results = entries
+    app_state_with_manual(s.clone(), m)
+}
+
+/// Prefill (share/PROCESS_TEXT launch) and run immediately.
+pub fn app_manual_prefill(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    text: str,
+) -> AppState needs { std.sys.Fs, AppPlatform } {
+    let trimmed = std.text.trim(text.clone())
+    if trimmed.len() == 0u64 { return s.clone() }
+    let m = s.manual.clone()
+    m.query = trimmed
+    let with_q = AppState { screen: .Manual, manual: m, ..s.clone() }
+    app_manual_run(mut db, with_q)
+}
+
+pub fn app_manual_toggle_bookmark(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    index: u64,
+) -> AppState needs { std.sys.Fs, std.sys.Clock } {
+    if index >= s.manual.results.len() { return s.clone() }
+    let entry = s.manual.results[index].clone()
+    let Some(candidate) = entry.bookmark.clone() else { return s.clone() }
+    let saved: bool = try {
+        jp.data.toggle_bookmark(mut db, candidate.clone())?
+    } catch { _ => return s.clone()
+    }
+    let m = s.manual.clone()
+    let updated: Vec<jp.core.FormattedEntry> = []
+    let i: u64 = 0u64
+    while i < m.results.len() {
+        let e = m.results[i].clone()
+        if i == index {
+            updated.push(jp.core.FormattedEntry { bookmark_saved: saved, ..e })
+        } else {
+            updated.push(e)
+        }
+        i += 1u64
+    }
+    m.results = updated
+    let toast = if saved {
+        "Bookmarked ${candidate.kanji}".clone()
+    } else {
+        "Removed ${candidate.kanji}".clone()
+    }
+    AppState {
+        manual: m,
+        toast: .Some(toast.clone()),
+        status: toast,
+        ..s.clone()
+    }
+}
+
+pub fn app_manual_copy(s: AppState, index: u64) -> (AppState, Vec<AppEffect>) {
+    let effects: Vec<AppEffect> = []
+    if index >= s.manual.results.len() { return (s.clone(), effects) }
+    let term = s.manual.results[index].term.clone()
+    effects.push(AppEffect.CopyToClipboard { label: term.clone(), text: term.clone() })
+    effects.push(AppEffect.Toast { text: "Copied ${term}".clone() })
+    let next = AppState { toast: .Some("Copied ${term}".clone()), ..s.clone() }
+    (next, effects)
+}
+
+/// Handle one manual screen click id; returns state and effects.
+pub fn app_manual_click(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> (AppState, Vec<AppEffect>) needs { std.sys.Fs, std.sys.Clock, AppPlatform } {
+    let effects: Vec<AppEffect> = []
+    let cur = s.clone()
+    if id == "manual:back" || id == "back" || id == "modal:close" {
+        effects.push(AppEffect.Finish)
+        return (cur, effects)
+    }
+    if id == "manual:submit" {
+        return (app_manual_run(mut db, cur), effects)
+    }
+    if id == "manual:mode:jp" {
+        let next = app_manual_set_mode(cur, false)
+        if std.text.trim(next.manual.query.clone()).len() > 0u64 {
+            return (app_manual_run(mut db, next), effects)
+        }
+        return (next, effects)
+    }
+    if id == "manual:mode:en" {
+        let next = app_manual_set_mode(cur, true)
+        if std.text.trim(next.manual.query.clone()).len() > 0u64 {
+            return (app_manual_run(mut db, next), effects)
+        }
+        return (next, effects)
+    }
+    if id.starts_with("manual:bookmark:") {
+        let tail = id[16u64..id.len].clone()
+        let parsed: Option<u64> = try { .Some(std.text.parse_u64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(index) => return (app_manual_toggle_bookmark(mut db, cur, index), effects),
+            .None => return (cur, effects),
+        }
+    }
+    if id.starts_with("manual:copy:") {
+        let tail = id[12u64..id.len].clone()
+        let parsed: Option<u64> = try { .Some(std.text.parse_u64(tail)?) } catch { _ => .None }
+        match parsed {
+            .Some(index) => return app_manual_copy(cur, index),
+            .None => return (cur, effects),
+        }
+    }
+    (cur, effects)
+}
+
+test "manual result card flattens senses, examples and bookmark actions" {
+    let blank = jp.core.FormattedEntry {
+        term: "食べる".clone(),
+        reading_groups: [
+            jp.core.FormattedReadingGroup {
+                reading: "たべる".clone(),
+                headwords: [],
+                sense_groups: [
+                    jp.core.FormattedSenseGroup {
+                        tags: ["v1".clone(), "common".clone()],
+                        senses: [
+                            jp.core.FormattedSense {
+                                index: 0u64,
+                                nodes: [
+                                    jp.core.DefinitionNode.Text("to eat".clone()),
+                                    jp.core.DefinitionNode.Example(jp.core.ExampleNode {
+                                        japanese: .Some("ご飯を食べる".clone()),
+                                        english: .Some("eat rice".clone()),
+                                        content: [],
+                                        parts: [],
+                                    }),
+                                ],
+                            },
+                        ],
+                        is_forms: false,
+                        header: [],
+                        trailing: [],
+                    },
+                ],
+                is_kanji_entry: false,
+                pitch_positions: [],
+                render_senses: true,
+            },
+        ],
+        deinflection: .Some(jp.core.DeinflectionChain {
+            surface: "食べた".clone(),
+            steps: ["past".clone()],
+        }),
+        dictionary_name: .Some("JMdict".clone()),
+        bookmark: .Some(jp.core.BookmarkCandidate {
+            kanji: "食べる".clone(),
+            reading: "たべる".clone(),
+            dictionary_name: "JMdict".clone(),
+            definitions_text: "to eat".clone(),
+        }),
+        bookmark_saved: false,
+    }
+    let card = manual_entry_card(0u64, blank.clone(), false)
+    assert card.id == "manual:entry:0" && card.kind == "card"
+    let m = find_node([card.clone()], "deinflection")
+    assert m is .Some(_)
+    let m = find_node([card.clone()], "sense-0")
+    match m {
+        .Some(node) => assert node.value == "1. to eatご飯を食べる / eat rice",
+        .None => assert false,
+    }
+    let ex = find_node([card.clone()], "example")
+    match ex {
+        .Some(node) => assert node.value == "例: ご飯を食べる / eat rice",
+        .None => assert false,
+    }
+    let bm = find_node([card.clone()], "manual:bookmark:0")
+    assert bm is .Some(_)
+    let cp = find_node([card], "manual:copy:0")
+    assert cp is .Some(_)
+    assert deinflection_label(jp.core.DeinflectionChain {
+        surface: "食べた".clone(),
+        steps: [],
+    }, "食べる".clone()) == "食べた → 食べる"
+}

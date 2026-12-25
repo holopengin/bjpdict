@@ -1,0 +1,216 @@
+/// Top-level shared app controller: bootstraps settings/dictionary state,
+/// dispatches `jp.ui.AppAction`s to the screen controllers, persists settings
+/// changes and executes the platform effects through the shared services.
+namespace jp.app
+
+pub fn app_save_settings(s: AppState) -> bool needs { std.sys.Fs, AppPlatform } {
+    let dir = AppPlatform.data_dir()
+    try {
+        s.settings.save(dir)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+/// Load settings and the first-run state for the home screen.
+pub fn app_bootstrap(
+    mut db: jp.data.DictionaryDatabase,
+    dark: bool,
+) -> AppState needs { std.sys.Fs, AppPlatform } {
+    let dir = AppPlatform.data_dir()
+    let loaded = jp.data.AppSettings.load(dir.clone())
+    let dicts: Vec<jp.core.DictionaryMeta> = try {
+        db.all_dictionaries()?
+    } catch {
+        _ => [],
+    }
+    let has_dictionary: bool = false
+    for d in dicts {
+        if !d.built_in {
+            has_dictionary = true
+            break
+        }
+    }
+    let settings = loaded.clone()
+    if !settings.first_run_complete && has_dictionary {
+        settings.first_run_complete = true
+        let _ = try { settings.save(dir.clone())?; true } catch { _ => false }
+    }
+    let show_wizard = !settings.first_run_complete && !has_dictionary
+    AppState {
+        screen: .Home,
+        settings: settings.clone(),
+        dark,
+        wizard: show_wizard,
+        ..AppState {}
+    }
+}
+
+/// Execute the OS-facing subset of effects through the provided host services.
+pub fn app_execute_effects(effects: [AppEffect]) needs { Clipboard, AppPlatform } {
+    for e in effects {
+        match e {
+            .CopyToClipboard { label, text } => Clipboard.write_text(label.clone(), text.clone()),
+            .ShareText { text } => {
+                let _ = AppPlatform.share_text(text.clone())
+            }
+            .OpenUrl { url } => {
+                let _ = AppPlatform.open_url(url.clone())
+            }
+            .OpenAccessibilitySettings => {
+                let _ = AppPlatform.open_accessibility_settings()
+            }
+            .Finish => AppPlatform.finish(),
+            .OpenManualLookup => {
+                let _ = AppPlatform.share_text("".clone())
+            }
+            _ => (),
+        }
+    }
+}
+
+/// Dispatch one shared app UI action. Returns the new state and the effects
+/// the host still needs to execute (dialogs, camera, file pickers, etc.).
+pub fn app_dispatch(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    action: jp.ui.AppAction,
+) -> (AppState, Vec<AppEffect>) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    AppPlatform,
+    Downloader,
+    FileDialog,
+} {
+    let cur = s.clone()
+    let (next, effects) = match action {
+        .Click { id } => app_dispatch_click(mut db, cur.clone(), id),
+        .ClickValue { id, value } => app_dispatch_value(mut db, cur.clone(), id, value),
+        .SetText { id, text } => {
+            let empty_effects: Vec<AppEffect> = []
+            if id == "manual:query" {
+                (jp.app.app_manual_set_query(cur.clone(), text), empty_effects)
+            } else {
+                (cur.clone(), empty_effects)
+            }
+        }
+    }
+    if next.settings != cur.settings {
+        let _ = app_save_settings(next.clone())
+    }
+    (next, effects)
+}
+
+fn app_dispatch_click(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+) -> (AppState, Vec<AppEffect>) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    AppPlatform,
+    Downloader,
+    FileDialog,
+} {
+    match s.screen {
+        .Catalog => {
+            let next = app_catalog_click(mut db, s, id)
+            return (next, [])
+        }
+        .Manager => return app_manager_click(mut db, s, id),
+        .Bookmarks => return app_bookmarks_click(mut db, s, id),
+        .Manual => return app_manual_click(mut db, s, id),
+        .Licenses => {
+            let next = app_licenses_click(s, id)
+            return (next, [])
+        }
+        .Gamepad => {
+            let next = app_gamepad_click(s, id)
+            return (next, [])
+        }
+        .Debug => return app_debug_click(s, id, false, 0.0),
+        _ => (),
+    }
+    let effects: Vec<AppEffect> = []
+    if id == "catalog" {
+        return (app_catalog_open(mut db, s), effects)
+    }
+    if id == "manager" {
+        return (app_manager_open(mut db, s), effects)
+    }
+    if id == "bookmarks" {
+        return (app_bookmarks_open(mut db, s), effects)
+    }
+    if id == "gamepad" {
+        return (AppState { screen: .Gamepad, ..s.clone() }, effects)
+    }
+    if id == "licenses" {
+        return (app_licenses_open(s), effects)
+    }
+    if id == "debug" {
+        return (AppState { screen: .Debug, ..s.clone() }, effects)
+    }
+    if id == "manual" {
+        return (app_manual_open(s), effects)
+    }
+    if id == "accessibility" {
+        effects.push(AppEffect.OpenAccessibilitySettings)
+        return (s.clone(), effects)
+    }
+    if id == "denial" {
+        return (AppState { denial_shown: !s.denial_shown, ..s.clone() }, effects)
+    }
+    if id == "serif" {
+        let next_font = if s.settings.overlay_font == .Serif { jp.core.FontFace.Sans } else { jp.core.FontFace.Serif }
+        let settings = jp.data.AppSettings { overlay_font: next_font, ..s.settings.clone() }
+        return (AppState { settings, ..s.clone() }, effects)
+    }
+    if id == "pitch" {
+        let settings = jp.data.AppSettings { pitch_accent: !s.settings.pitch_accent, ..s.settings.clone() }
+        return (AppState { settings, ..s.clone() }, effects)
+    }
+    if id == "diffButton" {
+        let settings = jp.data.AppSettings {
+            show_overlay_diff_button: !s.settings.show_overlay_diff_button,
+            ..s.settings.clone()
+        }
+        return (AppState { settings, ..s.clone() }, effects)
+    }
+    if id == "feedback" {
+        effects.push(AppEffect.OpenFeedback)
+        return (s.clone(), effects)
+    }
+    if id == "camera" {
+        effects.push(AppEffect.OpenCamera)
+        return (s.clone(), effects)
+    }
+    if id == "back" {
+        effects.push(AppEffect.Finish)
+        return (s.clone(), effects)
+    }
+    (s.clone(), effects)
+}
+
+fn app_dispatch_value(
+    mut db: jp.data.DictionaryDatabase,
+    s: AppState,
+    id: str,
+    value: f32,
+) -> (AppState, Vec<AppEffect>) needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    AppPlatform,
+    Downloader,
+    FileDialog,
+} {
+    if id.starts_with("gamepad:") {
+        return (app_gamepad_slider(s, id, value), [])
+    }
+    if id.starts_with("debug:tuning:") {
+        return app_debug_click(s, id, true, value)
+    }
+    let _ = db
+    (s.clone(), [])
+}
+

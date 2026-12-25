@@ -1,0 +1,282 @@
+/// Desktop host capability adapters: Linux C shims for capture, dialogs,
+/// clipboard, downloads and KWin/kglobalaccel setup; filesystem-backed assets
+/// and OCR decoding through the shared image/ocr packages.
+namespace jp.desktop
+
+priv extern service DesktopBridge {
+    fn fetch(url: [u8], dest: [u8]) -> i32 = "desktop_fetch"
+    fn convert_image(src: [u8], dst: [u8]) -> i32 = "desktop_convert_image"
+    fn clipboard_write(label: [u8], value: [u8]) -> i32 = "desktop_clipboard_write"
+    fn clipboard_read(mut out: [u8]) -> u64 = "desktop_clipboard_read"
+    fn pick_file(title: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "desktop_pick_file"
+    fn save_file(default_name: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "desktop_save_file"
+    fn open_url(url: [u8]) -> i32 = "desktop_open_url"
+    fn share_text(text: [u8]) -> i32 = "desktop_share_text"
+    fn capture(mut out: [u8]) -> u64 = "desktop_capture"
+    fn save_png(path: [u8], w: u32, h: u32, rgba: [u8]) -> i32 = "desktop_save_png"
+    fn setup_capture(launch: [u8], runtime: [u8], mut out: [u8]) -> u64 = "desktop_setup_capture"
+}
+
+priv fn db_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+priv fn db_str_from(buf: buf<u8>, len: u64) -> str {
+    if len == 0u64 { return "".clone() }
+    let view: [u8] = std.buf.slice_u8(buf, 0u64, len)
+    std.text.from_utf8_lossy(view)
+}
+
+priv fn db_clipboard_read() -> str needs { DesktopBridge } {
+    let empty: [u8; 0] = []
+    let n = DesktopBridge.clipboard_read(mut empty)
+    if n == 0u64 { return "".clone() }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = DesktopBridge.clipboard_read(mut dst)
+    db_str_from(buf, got)
+}
+
+priv fn db_dialog(fn_id: u8, a: str, b: str) -> Option<str> needs { DesktopBridge } {
+    let ab = db_bytes(a.clone())
+    let bb = db_bytes(b.clone())
+    let empty: [u8; 0] = []
+    let n: u64 = if fn_id == 0u8 {
+        DesktopBridge.pick_file(ab.view_of(), bb.view_of(), mut empty)
+    } else {
+        DesktopBridge.save_file(ab.view_of(), bb.view_of(), mut empty)
+    }
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got: u64 = if fn_id == 0u8 {
+        DesktopBridge.pick_file(ab.view_of(), bb.view_of(), mut dst)
+    } else {
+        DesktopBridge.save_file(ab.view_of(), bb.view_of(), mut dst)
+    }
+    if got == 0u64 { return .None }
+    .Some(db_str_from(buf, got))
+}
+
+pub fn desktop_capture_frame() -> Option<jp.app.ImageFrame> needs { DesktopBridge } {
+    let empty: [u8; 0] = []
+    let n = DesktopBridge.capture(mut empty)
+    if n < 8u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = DesktopBridge.capture(mut dst)
+    if got < 8u64 { return .None }
+    let blob: [u8] = std.buf.slice_u8(buf, 0u64, got)
+    let w = std.bytes.load_u32_le(blob, 0u64)
+    let h = std.bytes.load_u32_le(blob, 4u64)
+    let px_len = w.to_u64() * h.to_u64() * 4u64
+    if blob.len < 8u64 + px_len { return .None }
+    let px: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < px_len {
+        px.push(blob[8u64 + i])
+        i += 1u64
+    }
+    .Some(jp.app.ImageFrame { width: w, height: h, rgba: px })
+}
+
+pub fn desktop_save_frame_png(path: str, frame: jp.app.ImageFrame) -> bool needs { DesktopBridge } {
+    let p = db_bytes(path.clone())
+    DesktopBridge.save_png(p.view_of(), frame.width, frame.height, frame.rgba.view_of()) != 0
+}
+
+pub fn desktop_setup_capture(launch: str, runtime: str) -> str needs { DesktopBridge } {
+    let l = db_bytes(launch.clone())
+    let r = db_bytes(runtime.clone())
+    let empty: [u8; 0] = []
+    let n = DesktopBridge.setup_capture(l.view_of(), r.view_of(), mut empty)
+    if n == 0u64 { return "".clone() }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = DesktopBridge.setup_capture(l.view_of(), r.view_of(), mut dst)
+    db_str_from(buf, got)
+}
+
+pub fn desktop_asset_dir() -> str needs { std.sys.Fs, std.sys.Env } {
+    let appdir = std.sys.Env.var_non_empty("APPDIR")
+    match appdir {
+        .Some(dir) => {
+            let p1 = "${dir}/assets"
+            let e1: bool = try { std.sys.Fs.exists(p1.clone())? } catch { _ => false }
+            if e1 { return p1 }
+            let p2 = "${dir}/usr/bin/assets"
+            let e2: bool = try { std.sys.Fs.exists(p2.clone())? } catch { _ => false }
+            if e2 { return p2 }
+        }
+        .None => (),
+    }
+    let local: bool = try { std.sys.Fs.exists("assets")? } catch { _ => false }
+    if local { return "./assets".clone() }
+    "assets".clone()
+}
+
+pub fn desktop_data_dir() -> str needs { std.sys.Fs, std.sys.Env } {
+    let base = match std.sys.Env.var_non_empty("XDG_DATA_HOME") {
+        .Some(v) => v.clone(),
+        .None => match std.sys.Env.var_non_empty("HOME") {
+            .Some(home) => "${home}/.local/share",
+            .None => ".".clone(),
+        },
+    }
+    let dir = "${base}/instantjpdict"
+    let exists: bool = try { std.sys.Fs.exists(dir.clone())? } catch { _ => false }
+    if exists { return dir }
+    let legacy = "${base}/accessibility_daemon"
+    let legacy_exists: bool = try { std.sys.Fs.exists(legacy.clone())? } catch { _ => false }
+    if legacy_exists {
+        let moved: bool = try { std.sys.Fs.rename(legacy.clone(), dir.clone())?; true } catch { _ => false }
+        if moved { return dir }
+        return legacy
+    }
+    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+    dir
+}
+
+pub fn desktop_exe_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("APPIMAGE") {
+        .Some(p) => return p,
+        .None => (),
+    }
+    match std.sys.Env.var_non_empty("_") {
+        .Some(p) => p,
+        .None => "instantjpdict".clone(),
+    }
+}
+
+pub fn desktop_asset_path(rel: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    "${desktop_asset_dir()}/${rel}"
+}
+
+pub layer Host.Desktop: jp.app.Clipboard, jp.app.FileDialog, jp.app.Downloader, jp.app.Screenshot, jp.app.ImageDecode, jp.app.AppPlatform needs { std.sys.Fs, std.sys.Env, DesktopBridge } {
+    fn write_text(label: str, value: str) {
+        let l = db_bytes(label.clone())
+        let v = db_bytes(value.clone())
+        let _ = DesktopBridge.clipboard_write(l.view_of(), v.view_of())
+    }
+
+    fn read_text() -> Option<str> {
+        let s = db_clipboard_read()
+        if s.len() == 0u64 { .None } else { .Some(s) }
+    }
+
+    fn pick_file(title: str, extensions: [str]) -> Option<str> {
+        let ext: Vec<str> = []
+        for e in extensions { ext.push(e.clone()) }
+        let csv = std.text.join(ext, ",")
+        db_dialog(0u8, title, csv)
+    }
+
+    fn pick_files(title: str, extensions: [str]) -> Vec<str> {
+        let ext: Vec<str> = []
+        for e in extensions { ext.push(e.clone()) }
+        let csv = std.text.join(ext, ",")
+        match db_dialog(0u8, title, csv) {
+            .Some(p) => [p],
+            .None => [],
+        }
+    }
+
+    fn save_file(title: str, default_name: str, extensions: [str]) -> Option<str> {
+        let _ = title
+        let ext: Vec<str> = []
+        for e in extensions { ext.push(e.clone()) }
+        let csv = std.text.join(ext, ",")
+        db_dialog(1u8, default_name, csv)
+    }
+
+    fn fetch(url: str, dest: str) -> bool fails { jp.app.DownloadError } {
+        let u = db_bytes(url.clone())
+        let d = db_bytes(dest.clone())
+        let ok = DesktopBridge.fetch(u.view_of(), d.view_of())
+        if ok == 0 {
+            fail jp.app.DownloadError { message: "download failed: ${url}" }
+        }
+        true
+    }
+
+    fn capture_active_window() -> jp.app.ImageFrame fails { jp.app.CaptureError } {
+        match desktop_capture_frame() {
+            .Some(f) => f,
+            .None => fail jp.app.CaptureError {
+                message: "KWin ScreenShot2 capture failed (is this a KDE Plasma session?)".clone(),
+            },
+        }
+    }
+
+    fn decode_file(path: str) -> Option<jp.app.ImageFrame> {
+        let bytes: Vec<u8> = try { std.sys.Fs.read(path.clone())? } catch { _ => return .None }
+        match jp.ocr.ocr_decode_image(bytes.view_of()) {
+            .Some(img) => {
+                return .Some(jp.app.ImageFrame { width: img.w, height: img.h, rgba: img.pixels })
+            }
+            .None => (),
+        }
+        // JXL and other formats without a native decoder: try an external
+        // converter into a temporary PNG next to the data directory.
+        let tmp = "${desktop_data_dir()}/convert-tmp.png"
+        let src = db_bytes(path.clone())
+        let dst = db_bytes(tmp.clone())
+        if DesktopBridge.convert_image(src.view_of(), dst.view_of()) == 0 { return .None }
+        let alt: Vec<u8> = try { std.sys.Fs.read(tmp.clone())? } catch { _ => return .None }
+        let _ = try { std.sys.Fs.remove(tmp)? } catch { _ => () }
+        match jp.ocr.ocr_decode_image(alt.view_of()) {
+            .Some(img) => .Some(jp.app.ImageFrame { width: img.w, height: img.h, rgba: img.pixels }),
+            .None => .None,
+        }
+    }
+
+    fn data_dir() -> str {
+        desktop_data_dir()
+    }
+
+    fn asset_dir() -> str {
+        desktop_asset_dir()
+    }
+
+    fn read_asset(path: str) -> Option<str> {
+        let full = "${desktop_asset_dir()}/${path}"
+        try { .Some(std.sys.Fs.read_text(full)?) } catch { _ => .None }
+    }
+
+    fn open_url(url: str) -> bool {
+        let u = db_bytes(url.clone())
+        DesktopBridge.open_url(u.view_of()) != 0
+    }
+
+    fn open_accessibility_settings() -> bool {
+        false
+    }
+
+    fn share_text(text: str) -> bool {
+        let t = db_bytes(text.clone())
+        DesktopBridge.share_text(t.view_of()) != 0
+    }
+
+    fn finish() {
+    }
+}
+
+test "desktop asset/data path helpers resolve APPDIR and data dir" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.set("HOME", "/home/user")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
+        std.sys.Fs.make_dir_all("/data/instantjpdict")?
+        assert desktop_data_dir() == "/data/instantjpdict"
+        assert desktop_exe_path() == "instantjpdict"
+        std.sys.Env.Test.set("APPDIR", "/app")
+        std.sys.Fs.make_dir_all("/app/assets")?
+        assert desktop_asset_dir() == "/app/assets"
+    }
+}

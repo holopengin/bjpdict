@@ -1,0 +1,157 @@
+/// Bundled licence index parser/renderer ported from Android
+/// `util/LicenseIndex.kt` and shared by both hosts.
+namespace jp.app
+
+pub struct LicenseEntry {
+    pub name: str
+    pub license: str
+    pub version: Option<str>
+    pub text_files: Vec<str>
+    pub notice_file: Option<str>
+    pub provenance: Option<str>
+}
+
+pub struct LicenseIndexError {
+    pub message: str
+}
+
+pub fn LicenseEntry.summary(entry: LicenseEntry) -> str {
+    match entry.version {
+        .Some(v) => "${entry.name} ${v} — ${entry.license}",
+        .None => "${entry.name} — ${entry.license}",
+    }
+}
+
+fn li_absent(s: str) -> Option<str> {
+    let t = std.text.trim(s)
+    if t.len() == 0u64 || t == "-" { .None } else { .Some(t) }
+}
+
+/// Parse `assets/licenses/INDEX.txt`: six tab-separated columns, `#` comments,
+/// blank lines ignored; a malformed line fails rather than being skipped.
+pub fn parse_license_index(index: str) -> Vec<LicenseEntry> fails { LicenseIndexError } {
+    let entries: Vec<LicenseEntry> = []
+    let line_no: u64 = 0u64
+    for raw in index.split("\n") {
+        line_no += 1u64
+        let line = std.text.trim_end(raw.clone())
+        let trimmed = std.text.trim(line.clone())
+        if trimmed.len() == 0u64 || trimmed.starts_with("#") { continue }
+        let cols = line.split("\t")
+        if cols.len() < 6u64 {
+            fail LicenseIndexError {
+                message: "licenses/INDEX.txt line ${line_no}: expected 6 tab-separated columns, got ${cols.len()}",
+            }
+        }
+        let name = std.text.trim(cols[0u64].clone())
+        let license = std.text.trim(cols[1u64].clone())
+        if name.len() == 0u64 || license.len() == 0u64 {
+            fail LicenseIndexError {
+                message: "licenses/INDEX.txt line ${line_no}: empty component name or licence",
+            }
+        }
+        let texts: Vec<str> = []
+        for part in cols[3u64].split(",") {
+            let t = std.text.trim(part.clone())
+            if t.len() > 0u64 && t != "-" { texts.push(t) }
+        }
+        let notice = li_absent(cols[4u64].clone())
+        if texts.len() == 0u64 && notice is .None {
+            fail LicenseIndexError {
+                message: "licenses/INDEX.txt line ${line_no}: '${name}' has neither a licence text nor a notice",
+            }
+        }
+        entries.push(LicenseEntry {
+            name,
+            license,
+            version: li_absent(cols[2u64].clone()),
+            text_files: texts,
+            notice_file: notice,
+            provenance: li_absent(cols[5u64].clone()),
+        })
+    }
+    entries
+}
+
+/// Render one component's licence screen exactly like the Android dialog.
+pub fn render_license_entry(entry: LicenseEntry) -> str needs { AppPlatform } {
+    let out: str = ""
+    out.push(entry.name.clone())
+    match entry.version {
+        .Some(v) => {
+            out.push("  ")
+            out.push(v.clone())
+        }
+        .None => (),
+    }
+    out.push("\n")
+    out.push("Licence: ")
+    out.push(entry.license.clone())
+    out.push("\n")
+    match entry.provenance {
+        .Some(p) => {
+            out.push("Licence verified from: ")
+            out.push(p.clone())
+            out.push("\n")
+        }
+        .None => (),
+    }
+    let files: Vec<str> = []
+    match entry.notice_file {
+        .Some(n) => files.push(n.clone()),
+        .None => (),
+    }
+    for f in entry.text_files { files.push(f.clone()) }
+    if files.len() == 0u64 {
+        out.push("\nNo licence text is bundled for this component; see the notice above.\n")
+        return out
+    }
+    for path in files {
+        out.push("\n----- ")
+        out.push(path.clone())
+        out.push(" -----\n\n")
+        match AppPlatform.read_asset("licenses/${path}") {
+            .Some(body) => {
+                out.push(body.clone())
+                if !body.ends_with("\n") { out.push("\n") }
+            }
+            .None => {
+                out.push("(not found in the APK: ${path})\n")
+            }
+        }
+    }
+    out
+}
+
+test "licence index parses components and rejects malformed rows" {
+    let index = "# comment\n\nA\tMIT\t1.0\ttexts/a.txt\t-\tprovenance\nB\tCC0\t-\t-\tnotices/b.txt\t-\n"
+    let rows = parse_license_index(index)?
+    assert rows.len() == 2u64
+    assert rows[0u64].summary() == "A 1.0 — MIT"
+    assert rows[0u64].text_files.len() == 1u64 && rows[0u64].notice_file is .None
+    assert rows[1u64].summary() == "B — CC0"
+    assert rows[1u64].text_files.len() == 0u64 && rows[1u64].notice_file is .Some(_)
+    let bad: bool = try {
+        let _ = parse_license_index("bad\tline")?
+        false
+    } catch {
+        LicenseIndexError { .. } => true,
+    }
+    assert bad
+}
+
+test "licence render reads notice and text files" {
+    provide { std.sys.MemFs, Host.Memory } {
+        MemoryHostCtrl.reset()
+        MemoryHostCtrl.set_asset("licenses/notices/b.txt", "notice b")
+        MemoryHostCtrl.set_asset("licenses/texts/a.txt", "licence a")
+        let rows = parse_license_index("A\tMIT\t1.0\ttexts/a.txt\t-\turl\nB\tCC0\t-\t-\tnotices/b.txt\t-\n")?
+        let a = render_license_entry(rows[0u64])
+        assert a.contains("Licence: MIT")
+        assert a.contains("Licence verified from: url")
+        assert a.contains("----- texts/a.txt -----")
+        assert a.contains("licence a")
+        let b = render_license_entry(rows[1u64])
+        assert b.contains("notice b")
+    }
+}

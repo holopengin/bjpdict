@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=InstantJPDict
+Comment=Japanese OCR overlay with dictionary lookup
+Exec=instantjpdict
+Icon=instantjpdict
+Terminal=false
+Categories=Utility;Accessibility;

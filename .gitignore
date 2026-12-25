@@ -12,3 +12,11 @@ third_party/
 packages/ocr/native/lib/*/*.a
 apps/android/native/lib/*.a
 /native/build/
+# Unified Android Gradle shell outputs
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+apps/android/app/src/main/jniLibs/arm64-v8a/libbjpdict.so
+# Desktop packaging build output
+apps/desktop/build/

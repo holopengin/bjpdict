@@ -9,5 +9,6 @@ Package {
         Dep { name: "jp.ocr", allow_ffi: true },
         Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio] },
         Dep { name: "jp.ui" },
+        Dep { name: "zip", source: .Blood },
     ]
 }

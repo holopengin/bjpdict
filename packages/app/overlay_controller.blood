@@ -357,3 +357,50 @@ test "overlay controller lookup action opens session panel and returns effects" 
     assert c2.session.panel is .Closed
     assert out2.manual_reset
 }
+
+/// Apply persisted app settings to an overlay controller (font, pitch, diff
+/// button, blank gaps/alpha, density, status bar and back chrome).
+pub fn overlay_controller_apply_settings(
+    c: OverlayController,
+    settings: jp.data.AppSettings,
+    show_back: bool,
+    density: f32,
+    status_bar_height: f32,
+) -> OverlayController {
+    let next = OverlayController { ..c.clone() }
+    next.session.show_pitch = settings.pitch_accent
+    next.session.face = settings.overlay_font
+    next.session.show_diff = settings.show_overlay_diff_button
+    next.session.set_overlay_screenshot_alpha(settings.overlay_screenshot_alpha)
+    next.session.show_back = show_back
+    next.session.density = if density > 0.0 { density } else { 1.0 }
+    next.session.status_bar_height = status_bar_height
+    next.show_diff_button = settings.show_overlay_diff_button
+    if !settings.show_overlay_diff_button {
+        next.diff_active = false
+    }
+    next
+}
+
+pub fn overlay_controller_set_status(
+    c: OverlayController,
+    status: str,
+    progress: f32,
+    loading: bool,
+) -> OverlayController {
+    let next = OverlayController { ..c.clone() }
+    next.session.status = status.clone()
+    next.session.progress = if progress < 0.0 { .None } else { .Some(progress) }
+    next.session.loading = loading
+    next
+}
+
+pub fn overlay_controller_model(c: OverlayController) -> jp.ui.OverlayModel {
+    let model = jp.ui.overlay_model_from_snapshot(c.session.view_snapshot())
+    jp.ui.OverlayModel {
+        diff: c.diff_active,
+        show_diff: c.show_diff_button,
+        overlay_screenshot_alpha: c.session.overlay_screenshot_alpha,
+        ..model
+    }
+}

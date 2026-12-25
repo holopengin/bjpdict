@@ -1,0 +1,16 @@
+#!/bin/sh
+# AppRun: set APPDIR (for asset resolution) and run the binary through a stable
+# copy so KWin's executable-path authorization and the global shortcut survive
+# AppImage mount-path changes.
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="$HERE"
+BIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/instantjpdict/bin"
+BIN="$BIN_DIR/instantjpdict"
+mkdir -p "$BIN_DIR"
+if [ ! -x "$BIN" ] || [ "$HERE/instantjpdict" -nt "$BIN" ]; then
+	NEW="$BIN.new.$$"
+	cp "$HERE/instantjpdict" "$NEW"
+	chmod +x "$NEW"
+	mv -f "$NEW" "$BIN"
+fi
+exec "$BIN" "$@"
