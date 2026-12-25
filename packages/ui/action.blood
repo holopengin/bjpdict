@@ -34,6 +34,7 @@ pub enum OverlayAction {
 
 @derive(std.Eq)
 pub enum AppAction {
+    Noop
     Click { id: str }
     ClickValue { id: str, value: f32 }
     SetText { id: str, text: str }

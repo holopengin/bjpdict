@@ -337,6 +337,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 font: jp.ui.type_font(jp.ui.TYPE_BUTTON_STRONG),
                 color: .Some(theme.knob),
                 text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
             })
             v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
             let jp_st = v.style(ui.Style {
@@ -345,6 +346,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 font: jp.ui.type_font_pt(13.0, 600),
                 color: .Some(if !s.app.manual.en_to_jp { theme.knob } else { theme.text }),
                 text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
             })
             v.button_box("manual-mode-jp", "JP → EN", .Fill, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
             let en_st = v.style(ui.Style {
@@ -353,6 +355,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 font: jp.ui.type_font_pt(13.0, 600),
                 color: .Some(if s.app.manual.en_to_jp { theme.knob } else { theme.text }),
                 text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
             })
             v.button_box("manual-mode-en", "EN → JP", .Fill, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
         })
@@ -414,6 +417,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                                 font: jp.ui.type_font(jp.ui.TYPE_BUTTON),
                                 color: .Some(theme.text),
                                 text_align: .Some(.Center),
+                                text_trim: ui.TextTrim.Cap,
                             })
                             v.button_box("bookmark", label, .Fixed { pt: 110.0 }, .Fixed { pt: 40.0 }, bst, jp.ui.AppAction.Click { id: "manual:bookmark:${idx}".clone() })
                             v.button_box("copy", "Copy", .Fixed { pt: 80.0 }, .Fixed { pt: 40.0 }, bst, jp.ui.AppAction.Click { id: "manual:copy:${idx}".clone() })
@@ -945,6 +949,7 @@ priv fn process_home_pending(
     for action in actions {
         let async_handled = false
         match action.clone() {
+            .Noop => { async_handled = true }
             .Click { id } => {
                 if id == "catalog" && state.home.app.screen == .Home
                     && state.home.app.catalog.entries.len() > 0u64 {

@@ -61,6 +61,7 @@ pub struct AppUiModel {
     pub status: str = ""
     pub toast: Option<str> = .None
     pub dark: bool = false
+    pub mobile: bool = false
     pub fab: Option<AppNode> = .None
     pub nodes: Vec<AppNode> = []
     pub modal: Option<AppNode> = .None
@@ -212,7 +213,7 @@ pub fn app_view(
         }
 
         match model.modal {
-            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe),
+            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe, model.mobile),
             .None => (),
         }
     })
@@ -279,6 +280,7 @@ priv fn au_node_view(
             border: if outlined { .Some(accent) } else { .None },
             opacity: if n.disabled { 0.45 } else { 1.0 },
             text_align: .Some(.Center),
+            text_trim: ui.TextTrim.Cap,
         })
         if n.disabled {
             v.row(key, ui.Box {
@@ -421,6 +423,7 @@ priv fn au_modal_view(
     theme: Theme,
     accent: ui.Color,
     safe: [f32; 4],
+    mobile: bool,
 ) {
     let top = if safe[0] > 0.0 { safe[0] } else { 0.0 }
     let bottom = if safe[2] > 0.0 { safe[2] } else { 0.0 }
@@ -474,14 +477,16 @@ priv fn au_modal_view(
                     color: .Some(theme.text),
                 })
                 v.text_box("modal-title", n.title.clone(), .Fill, .Hug, tst)
-                circle_button(
-                    mut v,
-                    "modal-close-${n.id}",
-                    "×",
-                    34.0,
-                    theme,
-                    AppAction.Click { id: n.id.clone() },
-                )
+                if !mobile {
+                    circle_button(
+                        mut v,
+                        "modal-close-${n.id}",
+                        "×",
+                        34.0,
+                        theme,
+                        AppAction.Click { id: n.id.clone() },
+                    )
+                }
             })
             if n.compact {
                 for i in 0..n.children.len() {
@@ -500,8 +505,15 @@ priv fn au_modal_view(
                 })
             }
         })
+        if mobile {
+            // Swallow taps inside the card so only the scrim dismisses the modal.
+            v.on_click(AppAction.Noop)
+        }
         })
     })
+    if mobile {
+        v.on_click(AppAction.Click { id: n.id.clone() })
+    }
 }
 
 priv fn au_manual_view(
@@ -571,6 +583,7 @@ priv fn au_manual_view(
                 font: type_font(TYPE_BUTTON_STRONG),
                 color: .Some(theme.knob),
                 text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
             })
             v.button_box(
                 "manual-submit",
@@ -590,6 +603,7 @@ priv fn au_manual_view(
                 font: type_font_pt(13.0, 600),
                 color: .Some(if jp_selected { theme.knob } else { theme.text }),
                 text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
             })
             v.button_box(
                 "manual-mode-jp",
@@ -605,6 +619,7 @@ priv fn au_manual_view(
                 font: type_font_pt(13.0, 600),
                 color: .Some(if manual.en_to_jp { theme.knob } else { theme.text }),
                 text_align: .Some(.Center),
+                text_trim: ui.TextTrim.Cap,
             })
             v.button_box(
                 "manual-mode-en",
@@ -700,6 +715,7 @@ priv fn au_test_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
 
 priv fn au_test_on(mut s: AuTestState, move msg: AppAction, move cmds: ui.Cmds<AppAction>) -> ui.Cmds<AppAction> {
     match msg {
+        .Noop => ()
         .Click { id } => {
             s.clicks += 1u64
             s.last_id = id.clone()
@@ -750,6 +766,43 @@ test "app modal renders scrim and card" {
     let modal = ui.key("app-root").child("modal-confirm")
     assert w.slab.v.decl.find(modal) is Option.Some(_)
     assert w.slab.v.decl.find(modal.child("modal-center").child("modal-card").child("modal-header").child("modal-close-confirm")) is Option.Some(_)
+}
+
+priv fn au_mobile_modal_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
+    let model = AppUiModel {
+        mobile: true,
+        modal: .Some(AppNode {
+            children: [app_node("ok", "button").with_title("Remove")],
+            ..app_node("catalog:close", "card").with_title("Dictionary Catalog")
+        }),
+        ..au_sample_model()
+    }
+    app_view(mut v, model, AppUiEnv {})
+}
+
+test "mobile modal omits close button and dismisses on scrim tap only" {
+    let app = AuTestState {}
+    let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_mobile_modal_draw)
+    let modal = ui.key("app-root").child("modal-catalog:close")
+    let card = modal.child("modal-center").child("modal-card")
+    assert w.slab.v.decl.find(modal) is Option.Some(_)
+    assert w.slab.v.decl.find(card) is Option.Some(_)
+    assert w.slab.v.decl.find(card.child("modal-header").child("modal-close-catalog:close")) is Option.None
+    let .Some(card_ix) = w.slab.shown.find(card) else { assert false; return }
+    let cr = w.slab.shown.presented[card_ix]
+    let state = AuTestState {}
+    w.input_with(mut state, .Move { x: 4.0, y: 4.0 }, au_mobile_modal_draw, au_test_on)
+    w.input_with(mut state, .Down { x: 4.0, y: 4.0 }, au_mobile_modal_draw, au_test_on)
+    w.input_with(mut state, .Up { x: 4.0, y: 4.0 }, au_mobile_modal_draw, au_test_on)
+    assert state.clicks == 1u64 && state.last_id == "catalog:close"
+    let cx = cr.x + cr.w * 0.5
+    let cy = cr.y + cr.h * 0.5
+    w.input_with(mut state, .Move { x: cx, y: cy }, au_mobile_modal_draw, au_test_on)
+    w.input_with(mut state, .Down { x: cx, y: cy }, au_mobile_modal_draw, au_test_on)
+    w.input_with(mut state, .Up { x: cx, y: cy }, au_mobile_modal_draw, au_test_on)
+    assert state.clicks == 1u64
 }
 
 priv fn au_manual_draw(_s: AuTestState, mut v: ui.View<AppAction>) {

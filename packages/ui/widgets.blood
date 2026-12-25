@@ -326,6 +326,7 @@ pub fn fab_button_w<Msg>(
         font: type_font(TYPE_BUTTON_STRONG),
         color: .Some(theme.knob),
         text_align: .Some(.Center),
+        text_trim: ui.TextTrim.Cap,
     })
     v.button_box(key, label.clone(), w, .Fixed { pt: CONTROL_FAB_HEIGHT }, st, move msg)
 }

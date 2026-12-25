@@ -116,7 +116,9 @@ pub fn catalog_modal_node(s: AppState) -> jp.ui.AppNode {
 
 fn catalog_modal_body(s: AppState) -> jp.ui.AppNode {
     let children: Vec<jp.ui.AppNode> = []
-    children.push(button_node("modal:close", "Close", "outlined"))
+    if !s.mobile {
+        children.push(button_node("modal:close", "Close", "outlined"))
+    }
     children.push(text_node(
         "catalog-intro",
         "Single-click download and install for popular Yomitan format dictionaries.",

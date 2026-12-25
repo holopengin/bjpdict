@@ -272,6 +272,7 @@ fn launcher_process(
         let is_click = action is .Click { .. }
         let mut_click_id = ""
         let click_id: str = match action {
+            .Noop => "".clone(),
             .Click { id } => id.clone(),
             .ClickValue { .. } => "".clone(),
             .SetText { .. } => "".clone(),

@@ -84,7 +84,9 @@ pub fn app_dispatch(
     FileDialog,
 } {
     let cur = s.clone()
+    let noop_effects: Vec<AppEffect> = []
     let (next, effects) = match action {
+        .Noop => (cur.clone(), noop_effects),
         .Click { id } => app_dispatch_click(mut db, cur.clone(), id),
         .ClickValue { id, value } => app_dispatch_value(mut db, cur.clone(), id, value),
         .SetText { id, text } => {

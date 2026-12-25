@@ -309,6 +309,27 @@ fn oc_resolve_bookmark_term(session: jp.core.OverlaySession, term_or_key: str) -
     }
 }
 
+priv fn oc_toggle_alternatives(
+    c: OverlayController,
+    line: u64,
+    char_idx: u64,
+) -> (OverlayController, Vec<jp.core.Effect>) {
+    let same_anchor = c.session.panel == .Alternatives
+        && match c.session.alternatives_anchor {
+            .Some(a) => a.line == line && a.char_idx == char_idx,
+            .None => false,
+        }
+    let next = OverlayController { ..c.clone() }
+    if same_anchor {
+        next.session.manual_active = false
+        let effects = next.session.close_panel()
+        (next, effects)
+    } else {
+        let effects = next.session.open_alternatives(line, char_idx)
+        (next, effects)
+    }
+}
+
 /// Dispatch one shared overlay UI action through the core session, camera and
 /// effect seams. Effects are returned for the host to execute (DB lookup,
 /// clipboard, preview crop, bookmark persistence, toast).
@@ -342,7 +363,9 @@ pub fn overlay_controller_apply(
         .Alternatives { line, char } => {
             manual_reset = true
             result = overlay_controller_refresh_gravity(result, line, char)
-            for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
+            let (next, alt_effects) = oc_toggle_alternatives(result, line, char)
+            result = next
+            for e in alt_effects { effects.push(e.clone()) }
         }
         .Candidate { line, char, ch, .. } => {
             manual_reset = true
@@ -491,7 +514,9 @@ pub fn overlay_controller_apply(
                 manual_reset = true
                 result = overlay_controller_refresh_gravity(result, line, char)
                 if is_current {
-                    for e in result.session.open_alternatives(line, char) { effects.push(e.clone()) }
+                    let (next, alt_effects) = oc_toggle_alternatives(result, line, char)
+                    result = next
+                    for e in alt_effects { effects.push(e.clone()) }
                 } else {
                     for e in result.session.tap_glyph(line, char) { effects.push(e.clone()) }
                 }
@@ -785,6 +810,45 @@ test "overlay controller pans on pointer drag and looks up on tap" {
         x: 190.0, y: 280.0, copy_mod: false,
     })
     assert out_tap.effects.len() > 0u64
+}
+
+test "overlay controller focused neighbor toggles alternatives" {
+    let c = overlay_controller_new(400u32, 800u32, 100.0, 200.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あいう".clone()
+    lr.char_boxes = [
+        jp.core.BoundingBox.new(10, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(50, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(90, 20, 30, 40, 1.0),
+    ]
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborDown { x: 16.0 })
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborUp {
+        x: 16.0,
+        line: 0u64,
+        char: 0u64,
+    })
+    assert c.session.panel == .Alternatives
+    assert c.session.alternatives_anchor == .Some(jp.core.Cursor.new(0u64, 0u64))
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborDown { x: 16.0 })
+    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.NeighborUp {
+        x: 16.0,
+        line: 0u64,
+        char: 0u64,
+    })
+    assert c.session.panel == .Lookup
+    assert c.session.alternatives_anchor is .None
+    assert out.effects.len() == 0u64
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.Alternatives {
+        line: 0u64,
+        char: 0u64,
+    })
+    assert c.session.panel == .Alternatives
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.Alternatives {
+        line: 0u64,
+        char: 0u64,
+    })
+    assert c.session.panel == .Lookup
 }
 
 test "overlay controller neighbor tap selects and drag scrolls without lookup" {
