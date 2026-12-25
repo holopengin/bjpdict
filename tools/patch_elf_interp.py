@@ -27,7 +27,10 @@ def main() -> int:
         p_type = struct.unpack_from("<I", data, off)[0]
         if p_type != 3:  # PT_INTERP
             continue
-        p_offset, p_filesz = struct.unpack_from("<QQ", data, off + 8)
+        # ELF64 Phdr: p_type(4) p_flags(4) p_offset(8) p_vaddr(8) p_paddr(8)
+        # p_filesz(8) p_memsz(8) p_align(8). p_filesz is at +32, not +16.
+        p_offset = struct.unpack_from("<Q", data, off + 8)[0]
+        p_filesz = struct.unpack_from("<Q", data, off + 32)[0]
         if p_offset + p_filesz > len(data):
             print(f"{path}: invalid PT_INTERP range", file=sys.stderr)
             return 1

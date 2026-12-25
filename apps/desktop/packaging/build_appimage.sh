@@ -16,6 +16,12 @@ APPDIR="${APPDIR:-$ROOT/apps/desktop/build/AppDir}"
 export BLOOD_CC="${BLOOD_CC:-$HOME/.local/share/bjpdict/nix-cc/bin/clang}"
 blood build jp.desktop.main --release -o "$ROOT/apps/desktop/build/instantjpdict"
 BIN="$ROOT/apps/desktop/build/instantjpdict"
+# Refuse to package a headless-stub build: without Wayland/XCB/xkbcommon headers
+# ui.run returns 2 and the AppImage silently exits without a window.
+if strings "$BIN" | grep -q "built without Wayland/XCB/xkbcommon headers"; then
+  echo "error: desktop binary was built without GUI headers; set BLOOD_CC to a Linux GUI wrapper" >&2
+  exit 1
+fi
 # Built on NixOS the binary embeds a /nix/store loader path, which Bazzite
 # does not have. Use the standard x86_64 glibc loader in the packaged binary.
 if [ "$(uname -m)" = "x86_64" ]; then
@@ -23,8 +29,24 @@ if [ "$(uname -m)" = "x86_64" ]; then
 fi
 
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR"
+mkdir -p "$APPDIR" "$APPDIR/lib"
 cp "$BIN" "$APPDIR/instantjpdict"
+# The rest of the GUI stack comes from the host (Wayland, XCB, xkbcommon,
+# FreeType, HarfBuzz, Fontconfig). wgpu-native is not a distro package, so
+# ship it beside the binary and let AppRun put lib/ on LD_LIBRARY_PATH.
+WGPU_LIB="${WGPU_NATIVE_LIB:-}"
+if [ -z "$WGPU_LIB" ] && command -v ldd >/dev/null 2>&1; then
+  WGPU_LIB="$(ldd "$BIN" 2>/dev/null | awk '/libwgpu_native\.so/{print $3; exit}')"
+  [ -f "$WGPU_LIB" ] || WGPU_LIB=""
+fi
+if [ -z "$WGPU_LIB" ] && [ -f "$HOME/.local/share/bjpdict/wgpu-native/lib/libwgpu_native.so" ]; then
+  WGPU_LIB="$HOME/.local/share/bjpdict/wgpu-native/lib/libwgpu_native.so"
+fi
+if [ -z "$WGPU_LIB" ] || [ ! -f "$WGPU_LIB" ]; then
+  echo "error: libwgpu_native.so not found; set WGPU_NATIVE_LIB" >&2
+  exit 1
+fi
+cp "$WGPU_LIB" "$APPDIR/lib/libwgpu_native.so"
 cp -r "$ROOT/assets" "$APPDIR/assets"
 cp "$HERE/AppRun" "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun"
