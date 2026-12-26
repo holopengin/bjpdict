@@ -201,7 +201,7 @@ pub fn neighbors_strip(
                                     w: .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
                                     h: .Fixed { pt: CHIPS_NEIGHBOR_SIZE },
                                 })
-                                blood_drips(mut v, "drip", CHIPS_NEIGHBOR_SIZE, CHIPS_NEIGHBOR_SIZE, app_accent(0u64, true), blood_seed(key.clone()))
+                                blood_drips(mut v, "drip", CHIPS_NEIGHBOR_SIZE, CHIPS_NEIGHBOR_SIZE, app_accent(0u64, true), blood_seed(key.clone()), CHIPS_NEIGHBOR_RADIUS)
                                 v.button_box(
                                     key.clone(),
                                     label.clone(),

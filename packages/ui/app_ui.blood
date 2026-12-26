@@ -337,7 +337,7 @@ priv fn au_node_view(
                 w: .Fixed { pt: avail_w },
                 h: .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
             })
-            blood_drips(mut v, "drip", avail_w, CONTROL_BUTTON_MIN_HEIGHT, accent, blood_seed(key.clone()))
+            blood_drips(mut v, "drip", avail_w, CONTROL_BUTTON_MIN_HEIGHT, accent, blood_seed(key.clone()), RADIUS_BUTTON)
             v.button_box(
                 key.clone(),
                 display.clone(),
@@ -436,7 +436,7 @@ priv fn au_node_view(
                 w: .Fixed { pt: chip_w },
                 h: .Fixed { pt: 27.0 },
             })
-            blood_drips(mut v, "drip", chip_w, 27.0, accent, blood_seed(key.clone()))
+            blood_drips(mut v, "drip", chip_w, 27.0, accent, blood_seed(key.clone()), RADIUS_CHIP)
             v.row(key.clone(), ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }, |mut v| {
                 let ts = v.style(ui.Style {
                     font: type_font(TYPE_SECTION),
@@ -794,7 +794,7 @@ priv fn au_manual_view(
                     w: .Fixed { pt: 58.0 },
                     h: .Fixed { pt: CONTROL_FIELD_HEIGHT },
                 })
-                blood_drips(mut v, "drip", 58.0, CONTROL_FIELD_HEIGHT, accent, blood_seed("manual-submit".clone()))
+                blood_drips(mut v, "drip", 58.0, CONTROL_FIELD_HEIGHT, accent, blood_seed("manual-submit".clone()), RADIUS_BUTTON)
                 v.button_box(
                     "manual-submit",
                     "Go",
@@ -832,7 +832,7 @@ priv fn au_manual_view(
                     w: .Fixed { pt: mode_w },
                     h: .Fixed { pt: 40.0 },
                 })
-                blood_drips(mut v, "drip", mode_w, 40.0, accent, blood_seed("manual-mode-jp".clone()))
+                blood_drips(mut v, "drip", mode_w, 40.0, accent, blood_seed("manual-mode-jp".clone()), RADIUS_FIELD)
                 v.button_box(
                     "manual-mode-jp",
                     "JP → EN",
@@ -865,7 +865,7 @@ priv fn au_manual_view(
                     w: .Fixed { pt: mode_w },
                     h: .Fixed { pt: 40.0 },
                 })
-                blood_drips(mut v, "drip", mode_w, 40.0, accent, blood_seed("manual-mode-en".clone()))
+                blood_drips(mut v, "drip", mode_w, 40.0, accent, blood_seed("manual-mode-en".clone()), RADIUS_FIELD)
                 v.button_box(
                     "manual-mode-en",
                     "EN → JP",

@@ -55,6 +55,8 @@ priv fn blood_trail(
     len: f32,
     width: f32,
     ink: ui.Color,
+    left_limit: f32,
+    right_limit: f32,
 ) {
     if len <= 0.15 || width <= 0.05 { return }
     let st = ui.canvas.StrokeStyle {
@@ -63,11 +65,14 @@ priv fn blood_trail(
         caps: ui.CAP_ROUND,
     }
     c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, top + len), st)
-    // Organic fillet radius between the trail and the spawning surface, proportional to its length.
-    let r = len * 0.35
+    // Organic fillet radius between the trail and the spawning surface, proportional to its length
+    // and capped so it stays on the straight part of a rounded surface.
+    let fil_w = width * 0.88
+    let room = std.f32.min(x - left_limit - fil_w * 0.5, right_limit - x - fil_w * 0.5)
+    let r = std.f32.min(len * 0.35, room)
     if r > 0.4 {
         let fil_st = ui.canvas.StrokeStyle {
-            width: width * 0.88,
+            width: fil_w,
             ink,
             caps: ui.CAP_ROUND,
         }
@@ -93,9 +98,15 @@ pub fn blood_drips<Msg>(
     height: f32,
     accent: ui.Color,
     seed: u32,
+    surface_radius: f32,
 ) {
     let w = if std.f32.is_finite(width) && width > 2.0 { width } else { 2.0 }
     let h = if std.f32.is_finite(height) && height > 0.0 { height } else { 0.0 }
+    let corner = if std.f32.is_finite(surface_radius) && surface_radius > 0.0 {
+        std.f32.min(surface_radius, w * 0.5)
+    } else { 0.0 }
+    let flat_left = corner
+    let flat_right = w - corner
     let total_h = h + BLOOD_DRIP_EXTENT
     v.canvas(key, ui.Size { w, h: total_h }, |mut c, t| {
         let now_ms: f64 = ui.Time.millis(t)
@@ -126,9 +137,16 @@ pub fn blood_drips<Msg>(
             let hc = blood_mix(blood_mix(seed, i.to_u32()), cyc_u)
             let hx = blood_mix(hc, 0xA511E9B3u32)
             let frac = (hc % 1000u32).to_f32() / 1000.0
-            let x = if w > 8.0 { 3.0 + frac * (w - 6.0) } else { w * 0.5 }
             let max_len = 4.0 + ((hx % 100u32).to_f32() / 100.0) * 8.5
             let sw = 1.6 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 1.9
+            let edge_pad = corner + (sw + 1.8) * 0.5 + 0.5
+            let spawn_l = edge_pad
+            let spawn_r = w - edge_pad
+            let x = if spawn_r > spawn_l + 0.5 {
+                spawn_l + frac * (spawn_r - spawn_l)
+            } else {
+                w * 0.5
+            }
             let bead = ui.canvas.StrokeStyle {
                 width: sw + 1.8,
                 ink: accent,
@@ -141,7 +159,7 @@ pub fn blood_drips<Msg>(
                 let grow = blood_smooth(local / grow_end)
                 let head_y = top + max_len * grow
                 if head_y > top + 0.5 {
-                    blood_trail(mut c, x, top, head_y - top, sw, accent)
+                    blood_trail(mut c, x, top, head_y - top, sw, accent, flat_left, flat_right)
                     let drop = ui.canvas.StrokeStyle {
                         width: sw + 1.4,
                         ink: accent,
@@ -178,7 +196,7 @@ pub fn blood_drips<Msg>(
                 let inv = if retract_t >= 1.0 { 0.0 } else { 1.0 - retract_t }
                 let scale = inv * inv
                 let trail_len = max_len * scale
-                blood_trail(mut c, x, top, trail_len, sw * scale, accent)
+                blood_trail(mut c, x, top, trail_len, sw * scale, accent, flat_left, flat_right)
             }
             i += 1u64
         }
@@ -260,7 +278,7 @@ pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, checked
             w: .Fixed { pt: CONTROL_SWITCH_WIDTH },
             h: .Fixed { pt: CONTROL_SWITCH_HEIGHT },
         })
-        blood_drips(mut v, "drip", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed("${seed_key}:${key}".clone()))
+        blood_drips(mut v, "drip", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed("${seed_key}:${key}".clone()), 11.0)
         switch_inner(mut v, key.clone(), checked, theme, accent)
         v.end(move g)
     } else {
@@ -300,7 +318,7 @@ pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, selected
             w: .Fixed { pt: CONTROL_RADIO_SIZE },
             h: .Fixed { pt: CONTROL_RADIO_SIZE },
         })
-        blood_drips(mut v, "drip", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed("${seed_key}:${key}".clone()))
+        blood_drips(mut v, "drip", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed("${seed_key}:${key}".clone()), CONTROL_RADIO_SIZE * 0.5)
         radio_inner(mut v, key.clone(), selected, theme, accent)
         v.end(move g)
     } else {
@@ -342,7 +360,7 @@ pub fn checkbox_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, check
             w: .Fixed { pt: 22.0 },
             h: .Fixed { pt: 22.0 },
         })
-        blood_drips(mut v, "drip", 22.0, 22.0, accent, blood_seed("${seed_key}:${key}".clone()))
+        blood_drips(mut v, "drip", 22.0, 22.0, accent, blood_seed("${seed_key}:${key}".clone()), 5.0)
         checkbox_inner(mut v, key.clone(), checked, theme, accent)
         v.end(move g)
     } else {
@@ -381,7 +399,7 @@ pub fn progress_bar<Msg>(
                     w: .Fixed { pt: 16.0 },
                     h: .Fixed { pt: 16.0 },
                 })
-                blood_drips(mut v, "drip", 16.0, 16.0, accent, blood_seed("${key}:spinner".clone()))
+                blood_drips(mut v, "drip", 16.0, 16.0, accent, blood_seed("${key}:spinner".clone()), 0.0)
                 v.canvas("spinner", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
                     paint_indeterminate_spinner(accent, mut c)
                 })
@@ -431,7 +449,7 @@ pub fn progress_bar<Msg>(
                 w: .Fixed { pt: width },
                 h: .Fixed { pt: CONTROL_PROGRESS_HEIGHT },
             })
-            blood_drips(mut v, "drip", width, CONTROL_PROGRESS_HEIGHT, accent, blood_seed(key.clone()))
+            blood_drips(mut v, "drip", width, CONTROL_PROGRESS_HEIGHT, accent, blood_seed(key.clone()), CONTROL_PROGRESS_HEIGHT * 0.5)
             v.row("track", ui.Box {
                 w: .Fixed { pt: width },
                 h: .Fixed { pt: CONTROL_PROGRESS_HEIGHT },
@@ -516,7 +534,7 @@ pub fn slider<Msg>(
                     w: .Fixed { pt: w },
                     h: .Fixed { pt: CONTROL_PROGRESS_HEIGHT },
                 })
-                blood_drips(mut v, "drip", w, CONTROL_PROGRESS_HEIGHT, accent, blood_seed(key.clone()))
+                blood_drips(mut v, "drip", w, CONTROL_PROGRESS_HEIGHT, accent, blood_seed(key.clone()), CONTROL_PROGRESS_HEIGHT * 0.5)
                 v.row("track", ui.Box {
                     w: .Fixed { pt: w },
                     h: .Fixed { pt: CONTROL_PROGRESS_HEIGHT },
@@ -629,7 +647,7 @@ pub fn fab_button_w<Msg>(
             w: .Fixed { pt: bw },
             h: .Fixed { pt: CONTROL_FAB_HEIGHT },
         })
-        blood_drips(mut v, "drip", bw, CONTROL_FAB_HEIGHT, accent, blood_seed(key.clone()))
+        blood_drips(mut v, "drip", bw, CONTROL_FAB_HEIGHT, accent, blood_seed(key.clone()), RADIUS_FAB)
         v.button_box(key.clone(), label.clone(), w, .Fixed { pt: CONTROL_FAB_HEIGHT }, st, move msg)
         v.end(move g)
     } else {

@@ -822,7 +822,7 @@ pub fn overlay_view(
                             w: .Fixed { pt: 288.0 },
                             h: .Fixed { pt: CONTROL_BUTTON_MIN_HEIGHT },
                         })
-                        blood_drips(mut v, "drip", 288.0, CONTROL_BUTTON_MIN_HEIGHT, app_accent(0u64, true), blood_seed("copy-cancel".clone()))
+                        blood_drips(mut v, "drip", 288.0, CONTROL_BUTTON_MIN_HEIGHT, app_accent(0u64, true), blood_seed("copy-cancel".clone()), RADIUS_BUTTON)
                         v.button_box(
                             "copy-cancel",
                             "Cancel",

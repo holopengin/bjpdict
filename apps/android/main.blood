@@ -365,7 +365,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                     w: .Fixed { pt: 72.0 },
                     h: .Fixed { pt: 44.0 },
                 })
-                jp.ui.blood_drips(mut v, "drip", 72.0, 44.0, accent, jp.ui.blood_seed("manual-submit".clone()))
+                jp.ui.blood_drips(mut v, "drip", 72.0, 44.0, accent, jp.ui.blood_seed("manual-submit".clone()), jp.ui.RADIUS_BUTTON)
                 v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
                 v.end(move g)
             } else {
@@ -385,7 +385,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                     w: .Fixed { pt: mode_w },
                     h: .Fixed { pt: 44.0 },
                 })
-                jp.ui.blood_drips(mut v, "drip", mode_w, 44.0, accent, jp.ui.blood_seed("manual-mode-jp".clone()))
+                jp.ui.blood_drips(mut v, "drip", mode_w, 44.0, accent, jp.ui.blood_seed("manual-mode-jp".clone()), jp.ui.RADIUS_FIELD)
                 v.button_box("manual-mode-jp", "JP → EN", .Fill, .Fixed { pt: 44.0 }, jp_st, jp.ui.AppAction.Click { id: "manual:mode:jp".clone() })
                 v.end(move g)
             } else {
@@ -404,7 +404,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                     w: .Fixed { pt: mode_w },
                     h: .Fixed { pt: 44.0 },
                 })
-                jp.ui.blood_drips(mut v, "drip", mode_w, 44.0, accent, jp.ui.blood_seed("manual-mode-en".clone()))
+                jp.ui.blood_drips(mut v, "drip", mode_w, 44.0, accent, jp.ui.blood_seed("manual-mode-en".clone()), jp.ui.RADIUS_FIELD)
                 v.button_box("manual-mode-en", "EN → JP", .Fill, .Fixed { pt: 44.0 }, en_st, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
                 v.end(move g)
             } else {
