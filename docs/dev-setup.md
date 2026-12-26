@@ -1,5 +1,8 @@
 # Development environment notes
 
+For checks, APK/AppImage builds and artifact delivery, see
+[`runbook.md`](runbook.md).
+
 ## Toolchain
 
 - Blood `0.0.23` (pinned in `workspace.blood`): `~/.local/bin/blood --version`.

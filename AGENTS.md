@@ -6,8 +6,13 @@
 - This is a Blood workspace (`workspace.blood`), pinned to Blood `0.0.23`.
   Run `blood check` and `blood test` after edits. `blood test` must pass;
   CI runs on Linux with a standard Clang/header installation.
+- For the check, build, verify and artifact-delivery loop, read
+  [`docs/runbook.md`](docs/runbook.md) before building or handing off builds.
 - Read `README.md`, `docs/blood-port/00-porting-plan.md` and
   `docs/adr/0001-decisions.md` before changing structure.
+- When adding Android JNI hooks, keep `apps/android/package.blood`
+  `ffi.symbols` in sync with `@export("blood_android_...")` and
+  `bj_android_*`; `blood check` does not prove the cdylib links.
 - Keep the shared layer platform-free: `packages/core`, `packages/data`,
   `packages/ocr`, `packages/ui` and `packages/app` must not import Android or
   desktop host code. Host seams belong in `apps/android` and `apps/desktop`.
