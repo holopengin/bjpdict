@@ -110,12 +110,11 @@ pub fn blood_drips<Msg>(
     let total_h = h + BLOOD_DRIP_EXTENT
     v.canvas(key, ui.Size { w, h: total_h }, |mut c, t| {
         let now_ms: f64 = ui.Time.millis(t)
-        let count: u64 = if w >= 300.0 { 26u64 }
-            else if w >= 180.0 { 18u64 }
-            else if w >= 100.0 { 13u64 }
-            else if w >= 50.0 { 9u64 }
-            else if w >= 28.0 { 5u64 }
-            else { 3u64 }
+        let surface_len = if flat_right > flat_left { flat_right - flat_left } else { 0.0 }
+        let density_count = std.f32.round(surface_len / 11.0).to_u64()
+        let count: u64 = if density_count < 1u64 { 1u64 }
+            else if density_count > 28u64 { 28u64 }
+            else { density_count }
         let top = if h > 1.0 { h - 1.0 } else { 0.0 }
         // Clip to the spawning surface edge so beads and fillets never poke above it.
         c.set_clip(ui.Rect.new(0.0, top, w, total_h - top))
