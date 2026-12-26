@@ -55,7 +55,7 @@ open class MainActivity : Activity() {
 
     override fun onDestroy() {
         HostBridge.detachView(bloodView)
-        HostBridge.attachActivity(null)
+        HostBridge.detachActivity(this)
         super.onDestroy()
     }
 }

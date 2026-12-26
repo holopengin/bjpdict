@@ -1,6 +1,6 @@
 # ADR 0002 — Parity scope and deferred areas
 
-Status: accepted (2026-12-25)
+Status: accepted (2026-12-25); amended 2026-12-26
 
 ## Context
 
@@ -15,10 +15,11 @@ as release-blocking and what is documented as deferred.
    on phone and desktop instead of pixel-identical copies of the legacy
    Android/PC screens. Visual goldens are useful but **not release-blocking**
    for now.
-2. **Deferred feature list.** Defer Android screen-text/accessibility-tree
-   mode, full CameraX live viewfinder/crosshair/rotation-lock camera parity
-   (simple system camera handoff is acceptable), desktop drag-and-drop (file
-   picker fallback is acceptable), and in-app feedback/crash-report flows.
+2. **Deferred feature list.** Defer full CameraX live
+   viewfinder/crosshair/rotation-lock camera parity (simple system camera
+   handoff is acceptable) and desktop drag-and-drop (file picker fallback is
+   acceptable). Android screen-text/accessibility-tree mode was dropped on
+   2026-12-26; feedback and crash-report flows are implemented.
 3. **Android host boundary.** Stay **AndroidX-free** for now: keep the
    Kotlin/Java shell + `BloodView`/`WindowManager` host and accept a simpler
    camera/share implementation. Do **not** rewrite the host as a native Blood
@@ -34,7 +35,8 @@ as release-blocking and what is documented as deferred.
    narrow local patches under `patches/blood/` are allowed only for
    release-blocking gaps (ncnn host patches live under `patches/ncnn/`).
 8. **Release artifacts.** One repo tag publishes independent APK and AppImage
-   artifact names. Feedback/crash-report surfaces are skipped for now.
+   artifact names. Feedback/crash-report surfaces are implemented on Android
+   and feedback opens a `mailto:` link on desktop.
 9. **Quality gates.** Keep recognition numerically accurate to the ncnn/Rust
    baseline; do not over-optimize speed/performance in this pass (fix obvious
    issues, hill-climb later). Physical phone/Bazzite tests happen after the
@@ -49,5 +51,5 @@ as release-blocking and what is documented as deferred.
 - `apps/android` intentionally has no AndroidX dependencies and keeps the
   simple camera/share host; Android missing UX is listed instead of treated as
   accidental drift.
-- The desktop host does not expose a file-drop hook from Blood `v0.0.22`; the
+- The desktop host does not expose a file-drop hook from the Blood shell; the
   file picker is the supported path for now.

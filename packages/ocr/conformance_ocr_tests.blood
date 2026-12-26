@@ -570,7 +570,7 @@ test "ocr conformance: detection post-processing" {
             )
             let pairs: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
             for q in kept { pairs.push((rect_of(q), q)) }
-            let merged = merge_straight_boxes(pairs)
+            let merged = merge_straight_boxes(pairs, DET_X_OVERLAP_THRESHOLD)
             let sorted = sort_detected_boxes(merged.view_of())
             let expect_json = match case.get_view("expect_lines") {
                 .Some(e) => e,

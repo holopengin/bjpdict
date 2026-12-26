@@ -1,6 +1,6 @@
 # Porting status
 
-Updated: 2026-12-25
+Updated: 2026-12-26
 
 ## Stage 0 — Unified repo, toolchain, CI skeleton: done
 
@@ -123,12 +123,8 @@ fixture tests using `std.sys.SystemFs`):
   connectivity repair, fallback ring and `navigate` bounds; ports the
   horizontal/vertical/single-row/long-row/mixed/corpus/near-square tests and
   strong-connectivity checks.
-- `screen_text.blood`: accessibility-node routing/planning, visual and
-  text-row extraction, proportional fullwidth/halfwidth char boxes, measured
-  advance/line-range/ink-height layouts (host callbacks passed as precomputed
-  slices), elision fit checks, sampled-ink threshold, ink-profile larger runs
-  and scales, route recovery/dedup policy and whitespace-collapsed route char
-  boxes; ports the full Rust screen-text regression suite.
+- Screen-text/accessibility-tree mode was dropped on 2026-12-26; its
+  experimental `screen_text.blood` path was removed.
 - `overlay_session.blood`: shared pure overlay state machine (installed lines
   and derived global streams, cursor/selection/highlights, panels and tap/back
   layer semantics, alternatives/OOV/variant/gap candidates, inline manual
@@ -244,7 +240,7 @@ lookup paths are ported).
   byte-identical on Intel and AMD runners.
 - `packages/ocr/conformance_ocr_tests.blood` runs 27 OCR conformance cases
   (18 pure/stand-in + 9 hosted recognition); **48 / 48** conformance cases now
-  pass in Blood. `blood test` workspace: 326 tests passing; Android arm64
+  pass in Blood. `blood test` workspace: 333 tests passing; Android arm64
   cdylib links the OCR native archives and keeps 16 KiB LOAD alignment.
 
 ## Stage 3 — Shared Blood UI foundation + rich entry cards: in progress
@@ -312,7 +308,7 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 
 ## Stage 5 — Shared app controllers/screens: started
 
-- Shared tests now **326 workspace tests** passing (core 184, data 72, ocr 14, ui 36,
+- Shared tests now **333 workspace tests** passing (core 184, data 72, ocr 14, ui 36,
   app 15, desktop 2).
 - `packages/app/services.blood`: platform service contracts (`Clipboard`,
   `FileDialog`, `Downloader`, `Screenshot`, `ImageDecode`, `AppPlatform`) and

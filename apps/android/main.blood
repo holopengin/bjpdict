@@ -83,6 +83,7 @@ priv fn ab_query_string(fn_id: u8) -> str needs { AndroidBridge } {
         3u8 => AndroidBridge.launch_text(mut dst),
         _ => 0u64,
     }
+    if got > n { return "".clone() }
     ab_str_from(buf, got)
 }
 
@@ -94,7 +95,7 @@ priv fn ab_read_asset(path: str) -> Option<str> needs { AndroidBridge } {
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = AndroidBridge.read_asset(p.view_of(), mut dst)
-    if got == 0u64 { return .None }
+    if got == 0u64 || got > n { return .None }
     .Some(ab_str_from(buf, got))
 }
 
@@ -106,7 +107,7 @@ priv fn ab_read_asset_bytes(path: str) -> Option<Vec<u8>> needs { AndroidBridge 
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = AndroidBridge.read_asset(p.view_of(), mut dst)
-    if got == 0u64 { return .None }
+    if got == 0u64 || got > n { return .None }
     let out: Vec<u8> = []
     let i: u64 = 0u64
     while i < got {
@@ -133,7 +134,7 @@ priv fn ab_pick_string(fn_id: u8, a: str, b: str) -> Option<str> needs { Android
     } else {
         AndroidBridge.save_file(ab.view_of(), bb.view_of(), mut dst)
     }
-    if got == 0u64 { return .None }
+    if got == 0u64 || got > n { return .None }
     .Some(ab_str_from(buf, got))
 }
 
@@ -194,7 +195,7 @@ priv fn ab_decode_path(path: str) -> Option<jp.app.ImageFrame> needs { AndroidBr
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = AndroidBridge.decode_file(p.view_of(), mut dst)
-    if got == 0u64 { return .None }
+    if got == 0u64 || got > n { return .None }
     let view: [u8] = std.buf.slice_u8(buf, 0u64, got)
     ab_decode_frame(view)
 }
@@ -206,7 +207,7 @@ priv fn ab_capture_frame() -> Option<jp.app.ImageFrame> needs { AndroidBridge } 
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = AndroidBridge.capture(mut dst)
-    if got == 0u64 { return .None }
+    if got == 0u64 || got > n { return .None }
     let view: [u8] = std.buf.slice_u8(buf, 0u64, got)
     ab_decode_frame(view)
 }
@@ -590,6 +591,7 @@ pub struct OverlayState {
     pub gamepad_repeat_code: i32 = 0i32,
     pub gamepad_repeat_action: Option<jp.core.GamepadAction> = .None,
     pub gamepad_repeat_next_ns: u64 = 0u64,
+    pub ocr_camera: bool = false,
 }
 
 pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
@@ -705,7 +707,7 @@ pub fn android_open(snapshot: [u8]) -> u64 {
     let _ = snapshot
     provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, ui.WindowHost } {
         let kind = AndroidBridge.launch_kind()
-        if kind == 1 || kind == 3 {
+        if kind == 1 || kind == 3 || kind == 4 {
             let loading_ctl = jp.app.overlay_controller_set_status(
                 jp.app.overlay_controller_new(1u32, 1u32, 411.0, 914.0),
                 "Recognising…".clone(),
@@ -720,9 +722,10 @@ pub fn android_open(snapshot: [u8]) -> u64 {
                 blood_wave_pending: kind == 3,
                 layout: jp.ui.OverlayLayout {
                     translucent: kind == 3,
-                    share_rotate: kind == 1,
+                    share_rotate: kind == 1 || kind == 4,
                     ..jp.ui.OverlayLayout {}
                 },
+                ocr_camera: kind == 4,
                 ..OverlayState {}
             }
             let surface = ui.android.Surface.new<jp.ui.OverlayAction>(256u64, .Dark)
@@ -1361,7 +1364,10 @@ priv fn start_overlay_ocr(
 ) needs { AndroidBridge } {
     state.overlay.ocr_token = state.overlay.ocr_token.wrapping_add(1u64)
     state.overlay.ocr_in_flight = true
-    if AndroidBridge.start_ocr(payload, handle, state.overlay.ocr_token) == 0 {
+    let job: Vec<u8> = Vec.with_capacity<u8>(payload.len + 1u64)
+    job.push(if state.overlay.ocr_camera { 1u8 } else { 0u8 })
+    for b in payload { job.push(b) }
+    if AndroidBridge.start_ocr(job.view_of(), handle, state.overlay.ocr_token) == 0 {
         state.overlay.ocr_in_flight = false
         state.overlay.controller = jp.app.overlay_controller_set_status(
             state.overlay.controller,
@@ -1705,10 +1711,24 @@ priv fn apply_ocr_result(mut state: AndroidHostState, handle: u64, blob: [u8]) {
 pub fn android_ocr_run(payload: [u8], host_handle: u64, token: u64) -> i32 {
     provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative } {
         let started = std.sys.Clock.now()
-        let frame_opt = ab_decode_frame(payload)
+        let camera_capture = payload.len > 0u64 && payload[0u64] == 1u8
+        let frame_bytes: [u8] = if payload.len > 1u64 { payload[1u64..payload.len] } else { [] }
+        let frame_opt = ab_decode_frame(frame_bytes)
         let base_dir = jp.app.AppPlatform.asset_dir()
         let dir = jp.app.AppPlatform.data_dir()
         let settings = jp.data.AppSettings.load(dir.clone())
+        let tuning = settings.ocr_tuning
+        let furigana = if camera_capture { settings.furigana_filter_camera } else { settings.furigana_filter }
+        let ocr_opts = jp.ocr.OcrOptions {
+            det_thresh: tuning.det_thresh,
+            det_unclip: tuning.det_unclip,
+            furigana,
+            x_overlap: tuning.x_overlap,
+            det_rotated: tuning.det_rotated,
+            det_long_side: tuning.det_long_side,
+            rec_squish: tuning.rec_squish,
+            box_placement_cap: tuning.box_placement_cap,
+        }
         let results: Vec<jp.core.LineResult> = []
         let boxes: Vec<jp.core.BoundingBox> = []
         let err: u8 = 0u8
@@ -1718,14 +1738,8 @@ pub fn android_ocr_run(payload: [u8], host_handle: u64, token: u64) -> i32 {
                 match models_opt {
                     .Some(models) => {
                         let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
-                        let pairs = jp.ocr.ocr_detect_lines(
-                            models.det,
-                            img,
-                            settings.ocr_tuning.det_thresh,
-                            settings.ocr_tuning.det_unclip,
-                            settings.furigana_filter_camera,
-                        )
-                        let lines = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
+                        let pairs = jp.ocr.ocr_detect_lines_tuned(models.det, img, ocr_opts)
+                        let lines = jp.ocr.ocr_recognize_boxes_tuned(models, img, pairs.view_of(), ocr_opts)
                         models.close()
                         for dl in lines {
                             boxes.push(dl.bbox)
@@ -2112,6 +2126,11 @@ priv fn handle_overlay_event(
 } {
     let gamepad_scroll: f32 = 0.0
     let skip_route = false
+    if kind == ui.engine.EV_BLUR {
+        state.overlay.gamepad_repeat_code = 0i32
+        state.overlay.gamepad_repeat_action = .None
+        state.overlay.gamepad_repeat_next_ns = 0u64
+    }
     if kind == ui.engine.EV_TICK && state.overlay.gamepad_repeat_code != 0i32 {
         if now_ns >= state.overlay.gamepad_repeat_next_ns {
             match state.overlay.gamepad_repeat_action {
@@ -2304,7 +2323,7 @@ priv fn handle_overlay_event(
         state.surface_overlay = .Some(surface)
         return req
     }
-    if kind == ui.android.EV_EXTERNAL && a == 101 {
+    if kind == ui.android.EV_EXTERNAL && (a == 101 || a == 109) {
         let source = state.overlay_source.take()
         match source {
             .Some(frame) => {

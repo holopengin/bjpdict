@@ -84,6 +84,7 @@ priv struct QuickHit {
     entry: jp.core.DictionaryEntry
     exactness: u8
     offset_ratio: f64
+    priority: i32 = 0
 }
 
 priv struct Hit {
@@ -91,6 +92,7 @@ priv struct Hit {
     exactness: u8
     sense_index: u64
     offset_ratio: f64
+    priority: i32 = 0
 }
 
 priv fn quick_hit(entry: jp.core.DictionaryEntry, needle: str) -> Option<QuickHit> {
@@ -116,10 +118,11 @@ priv fn quick_hit(entry: jp.core.DictionaryEntry, needle: str) -> Option<QuickHi
         entry: entry.clone(),
         exactness,
         offset_ratio: index.to_f64() / denom.to_f64(),
+        priority: 0i32,
     })
 }
 
-priv fn gloss_hit_plain(entry: jp.core.DictionaryEntry, plain: str, normalized_query: str) -> Option<Hit> {
+priv fn gloss_hit_plain(entry: jp.core.DictionaryEntry, plain: str, normalized_query: str, priority: i32) -> Option<Hit> {
     if plain.len == 0u64 { return .None }
     let lower = std.text.lower(plain)
     let index_opt: Option<u64> = try {
@@ -144,12 +147,13 @@ priv fn gloss_hit_plain(entry: jp.core.DictionaryEntry, plain: str, normalized_q
         exactness,
         sense_index,
         offset_ratio: index.to_f64() / denom.to_f64(),
+        priority,
     })
 }
 
 priv fn gloss_hit(entry: jp.core.DictionaryEntry, normalized_query: str) -> Option<Hit> {
     let plain = jp.core.plain_text(entry.definitions)
-    gloss_hit_plain(entry, plain, normalized_query)
+    gloss_hit_plain(entry, plain, normalized_query, 0i32)
 }
 
 priv fn gloss_has_exact_line_lower(lower: str, normalized_query: str) -> bool {
@@ -166,12 +170,14 @@ priv fn compare_hits(a: Hit, b: Hit) -> std.Ordering {
         .then(a.sense_index.cmp(b.sense_index))
         .then(gloss_cmp_ratio(a.offset_ratio, b.offset_ratio))
         .then(b.entry.popularity.cmp(a.entry.popularity))
+        .then(a.priority.cmp(b.priority))
 }
 
 priv fn compare_quick_hits(a: QuickHit, b: QuickHit) -> std.Ordering {
     b.exactness.cmp(a.exactness)
         .then(gloss_cmp_ratio(a.offset_ratio, b.offset_ratio))
         .then(b.entry.popularity.cmp(a.entry.popularity))
+        .then(a.priority.cmp(b.priority))
 }
 
 priv fn prefilter(entries: [jp.core.DictionaryEntry], needle: str) -> Vec<jp.core.DictionaryEntry> {
@@ -259,7 +265,7 @@ pub fn rank_candidate_ids(
     let index_of: std.Map<str, u64> = std.Map.new<str, u64>()
     let hits: Vec<Hit> = []
     for cand in candidates {
-        let hit_opt = gloss_hit_plain(cand.entry.clone(), cand.plain, needle)
+        let hit_opt = gloss_hit_plain(cand.entry.clone(), cand.plain, needle, cand.priority)
         let Some(h) = hit_opt else { continue }
         let key = if cand.entry.id != 0i64 {
             "id:${cand.entry.id}"

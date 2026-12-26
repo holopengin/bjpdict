@@ -609,8 +609,6 @@ pub fn overlay_view(
                     circle_button(mut v, "overlay-rotate-ccw", "⟲", 44.0, theme, OverlayAction.Rotate { clockwise: false })
                     circle_button(mut v, "overlay-rotate-cw", "⟳", 44.0, theme, OverlayAction.Rotate { clockwise: true })
                 })
-                // Keep near misses around the pair inert instead of dismissing the overlay.
-                v.on_click(OverlayAction.PointerCancel)
             })
         }
 
@@ -1200,6 +1198,7 @@ struct OvTestState {
     lookups: u64 = 0u64
     copies: u64 = 0u64
     rotates: u64 = 0u64
+    pointers: u64 = 0u64
     last_clockwise: bool = false
 }
 
@@ -1219,6 +1218,7 @@ priv fn ov_test_on(mut s: OvTestState, move msg: OverlayAction, move cmds: ui.Cm
         .ClosePanel => s.closes += 1u64,
         .Lookup { .. } => s.lookups += 1u64,
         .Copy { .. } => s.copies += 1u64,
+        .PointerDown { .. } => s.pointers += 1u64,
         .Rotate { clockwise } => { s.rotates += 1u64; s.last_clockwise = clockwise },
         _ => (),
     }
@@ -1247,6 +1247,22 @@ test "share rotate controls emit clockwise and counterclockwise actions" {
     assert state.rotates == 1u64 && !state.last_clockwise
     w.input_with(mut state, .Activate { id: bar.child("overlay-rotate-cw") }, ov_rotate_draw, ov_test_on)
     assert state.rotates == 2u64 && state.last_clockwise
+}
+
+test "share rotate controls leave glyph and back taps working" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_rotate_draw)
+    let state = OvTestState {}
+    // Glyph box [0,0,40,40] at density 2 fits to (0..41, 46..87) in this scene.
+    w.input_with(mut state, .Down { x: 20.0, y: 65.0 }, ov_rotate_draw, ov_test_on)
+    w.input_with(mut state, .Up { x: 20.0, y: 65.0 }, ov_rotate_draw, ov_test_on)
+    assert state.pointers > 0u64
+    // Top-left back button: (8..48) x (8..48) in viewport points.
+    w.input_with(mut state, .Down { x: 28.0, y: 28.0 }, ov_rotate_draw, ov_test_on)
+    w.input_with(mut state, .Up { x: 28.0, y: 28.0 }, ov_rotate_draw, ov_test_on)
+    assert state.tapaways > 0u64
 }
 
 test "overlay composes panel neighbours status toast and chrome" {

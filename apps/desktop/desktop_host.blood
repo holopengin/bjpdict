@@ -40,6 +40,7 @@ priv fn db_clipboard_read() -> str needs { DesktopBridge } {
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = DesktopBridge.clipboard_read(mut dst)
+    if got > n { return "".clone() }
     db_str_from(buf, got)
 }
 
@@ -60,7 +61,7 @@ priv fn db_dialog(fn_id: u8, a: str, b: str) -> Option<str> needs { DesktopBridg
     } else {
         DesktopBridge.save_file(ab.view_of(), bb.view_of(), mut dst)
     }
-    if got == 0u64 { return .None }
+    if got == 0u64 || got > n { return .None }
     .Some(db_str_from(buf, got))
 }
 
@@ -71,7 +72,7 @@ pub fn desktop_capture_frame() -> Option<jp.app.ImageFrame> needs { DesktopBridg
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = DesktopBridge.capture(mut dst)
-    if got < 8u64 { return .None }
+    if got < 8u64 || got > n { return .None }
     let blob: [u8] = std.buf.slice_u8(buf, 0u64, got)
     let w = std.bytes.load_u32_le(blob, 0u64)
     let h = std.bytes.load_u32_le(blob, 4u64)
@@ -100,6 +101,7 @@ pub fn desktop_setup_capture(launch: str, runtime: str) -> str needs { DesktopBr
     let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
     let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
     let got = DesktopBridge.setup_capture(l.view_of(), r.view_of(), mut dst)
+    if got > n { return "".clone() }
     db_str_from(buf, got)
 }
 

@@ -38,11 +38,15 @@ pub enum CatalogJob {
         title: str
         db_path: str
     }
+    IndexGloss {
+        db_path: str
+    }
 }
 
 pub enum CatalogJobEvent {
     Progress { id: str, phase: str, progress: f32 }
     Done { id: str, kind: u32, ok: bool, message: str }
+    GlossIndexDone { ok: bool }
 }
 
 priv fn catalog_worker(
@@ -172,6 +176,27 @@ priv fn catalog_worker(
                         }
                     }
                 }
+                .IndexGloss { db_path } => {
+                    let db_opt: Option<jp.data.DictionaryDatabase> = try {
+                        Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?)
+                    } catch {
+                        _ => Option<jp.data.DictionaryDatabase>.None,
+                    }
+                    let ok = match db_opt {
+                        .Some(db) => {
+                            let built: bool = try {
+                                jp.data.ensure_gloss_indexed(mut db)?
+                                true
+                            } catch {
+                                _ => false,
+                            }
+                            jp.data.DictionaryDatabase.close(move db)
+                            built
+                        }
+                        .None => false,
+                    }
+                    let _ = sink.try_send(CatalogJobEvent.GlossIndexDone { ok })
+                }
             },
             .None => { running = false }
         }
@@ -187,6 +212,8 @@ pub struct LauncherState {
     pub quit: bool = false,
     pub open_frame: Option<jp.app.ImageFrame> = .None,
     pub open_path: Option<str> = .None,
+    pub gloss_index_queued: bool = false,
+    pub gloss_index_done: bool = false,
 }
 
 pub enum LauncherOutcome {
@@ -357,6 +384,12 @@ fn launcher_process(
         }
         let (next_app, effects) = jp.app.app_dispatch(mut db, next.app.clone(), action)
         next.app = next_app
+        if next.app.screen == .Manual && next.app.manual.en_to_jp &&
+            !next.gloss_index_queued && !next.gloss_index_done {
+            next.gloss_index_queued = true
+            let dir = jp.app.AppPlatform.data_dir()
+            next.pending_jobs.push(CatalogJob.IndexGloss { db_path: "${dir}/dictionary.sqlite" })
+        }
         for e in effects {
             match e {
                 .ChooseImportZip => {
@@ -410,6 +443,10 @@ priv fn apply_catalog_job_event(mut state: LauncherState, ev: CatalogJobEvent) {
             let c = jp.app.catalog_set_progress(c, id, progress)
             state.app.catalog = c
         }
+        .GlossIndexDone { ok } => {
+            state.gloss_index_queued = false
+            if ok { state.gloss_index_done = true }
+        }
         .Done { id, kind, ok, message } => {
             let c = state.app.catalog.clone()
             if kind == 1u32 {
@@ -431,6 +468,7 @@ priv fn apply_catalog_job_event(mut state: LauncherState, ev: CatalogJobEvent) {
                 if !jp.app.catalog_is_installed(c.clone(), id.clone()) { c.installed.push(id.clone()) }
                 c.banner = "".clone()
                 state.app.catalog = c
+                state.gloss_index_done = false
             } else {
                 c.busy = jp.app.catalog_filter_one(c.busy.view_of(), id.clone())
                 c.cancellable = jp.app.catalog_filter_one(c.cancellable.view_of(), id.clone())
@@ -716,14 +754,19 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
     match models_opt {
         .Some(models) => {
             let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
-            let pairs = jp.ocr.ocr_detect_lines(
-                models.det,
-                img,
-                settings.ocr_tuning.det_thresh,
-                settings.ocr_tuning.det_unclip,
-                settings.furigana_filter,
-            )
-            let recognized = jp.ocr.ocr_recognize_boxes(models, img, pairs.view_of())
+            let tuning = settings.ocr_tuning
+            let ocr_opts = jp.ocr.OcrOptions {
+                det_thresh: tuning.det_thresh,
+                det_unclip: tuning.det_unclip,
+                furigana: settings.furigana_filter,
+                x_overlap: tuning.x_overlap,
+                det_rotated: tuning.det_rotated,
+                det_long_side: tuning.det_long_side,
+                rec_squish: tuning.rec_squish,
+                box_placement_cap: tuning.box_placement_cap,
+            }
+            let pairs = jp.ocr.ocr_detect_lines_tuned(models.det, img, ocr_opts)
+            let recognized = jp.ocr.ocr_recognize_boxes_tuned(models, img, pairs.view_of(), ocr_opts)
             models.close()
             for dl in recognized {
                 boxes.push(dl.bbox)

@@ -14,7 +14,8 @@ Status as of 2026-12-26. Scope decisions are recorded in
   background on first EN→JP use.
 - Shared app flows: home/first-run, catalog/install/remove, dictionary
   manager, bookmarks + CSV export, settings/tuning/gamepad/debug, licences,
-  manual JP→EN/EN→JP lookup, share controller, overlay controller.
+  manual JP→EN/EN→JP lookup, share image decode/rotation/re-OCR chrome,
+  overlay controller.
 - Android: arm64 cdylib + signed release APK builds; JNI exports and 16 KiB
   LOAD alignment verified. Manual lookup editor, overlay screenshot OCR/lookup/
   bookmark/copy, system camera handoff, EXIF-aware share decode/rotate/re-OCR,
@@ -65,6 +66,11 @@ Explicitly deferred or simplified (documented by ADR 0002):
 - Gamepad settings are wired: hardware D-pad/A/B/L1/L2/R1/R2 controls the
   overlay (including layout swap and hold-repeat), and L1+R1 opens the overlay
   from any app when the global shortcut is enabled.
+- OCR tuning is wired through the engine for screenshots/share and camera
+  capture: `det_thresh`, `det_unclip`, `x_overlap`, `rec_squish`,
+  `det_rotated`, `box_placement_cap`, `det_long_side` and the separate
+  screenshot vs camera furigana switches. `crosshair_gap` remains part of the
+  deferred live camera viewfinder/crosshair UI.
 - Feedback opens the maintainer email flow with version/device diagnostics;
   crash capture writes bounded cache reports and CrashReportActivity offers to
   email the log with a checkbox.

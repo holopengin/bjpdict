@@ -121,18 +121,29 @@ pub fn OcrModels.close(m: OcrModels) needs { OcrNative } {
     if m.kana != 0u64 { OcrNative.bj_kana_destroy(m.kana) }
 }
 
-pub fn ocr_detect_lines(
+@derive(Copy)
+pub struct OcrOptions {
+    pub det_thresh: f32 = 0.25
+    pub det_unclip: f32 = 0.70
+    pub furigana: bool = false
+    pub x_overlap: f32 = 0.40
+    pub det_rotated: bool = true
+    pub det_long_side: i32 = 960
+    pub rec_squish: f32 = 0.5
+    pub box_placement_cap: bool = true
+}
+
+pub fn ocr_detect_lines_tuned(
     det: u64,
     image: RgbaImage,
-    det_thresh: f32,
-    det_unclip: f32,
-    furigana: bool,
+    opts: OcrOptions,
 ) -> Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> needs { OcrNative } {
     if det == 0u64 || image.w == 0u32 || image.h == 0u32 { return [] }
     let orig_w = image.w.to_f32()
     let orig_h = image.h.to_f32()
     let model_size: u32 = 896u32
-    let long_side: u32 = 960u32
+    let long_side_raw = opts.det_long_side
+    let long_side: u32 = if long_side_raw > 0 { long_side_raw.to_u32() } else { 960u32 }
     let target_long = if long_side < model_size { long_side } else { model_size }
     let longest = std.f32.max(orig_w, orig_h)
     let scale = target_long.to_f32() / longest
@@ -233,8 +244,8 @@ pub fn ocr_detect_lines(
         prob_final.view_of(),
         out_w,
         out_h,
-        det_thresh,
-        det_unclip,
+        opts.det_thresh,
+        opts.det_unclip,
         std.f32.INFINITY,
         img_left,
         img_top,
@@ -246,7 +257,7 @@ pub fn ocr_detect_lines(
         fitted.1.view_of(),
         image.w.to_i32(),
         image.h.to_i32(),
-        furigana,
+        opts.furigana,
     )
     let pairs: Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> = []
     for quad in kept {
@@ -257,17 +268,40 @@ pub fn ocr_detect_lines(
         let bh = jp.core.round_to_i32(a.3)
         pairs.push((jp.core.BoundingBox.new(bx, by, bw, bh, 0.8), quad))
     }
-    let merged = merge_straight_boxes(pairs.view_of())
-    sort_detected_boxes(merged.view_of())
+    if opts.det_rotated {
+        sort_detected_boxes(pairs.view_of())
+    } else {
+        let merged = merge_straight_boxes(pairs.view_of(), opts.x_overlap)
+        sort_detected_boxes(merged.view_of())
+    }
 }
 
-pub fn ocr_recognize_boxes(
+pub fn ocr_detect_lines(
+    det: u64,
+    image: RgbaImage,
+    det_thresh: f32,
+    det_unclip: f32,
+    furigana: bool,
+) -> Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> needs { OcrNative } {
+    ocr_detect_lines_tuned(det, image, OcrOptions {
+        det_thresh,
+        det_unclip,
+        furigana,
+        det_rotated: false,
+        ..OcrOptions {}
+    })
+}
+
+pub fn ocr_recognize_boxes_tuned(
     models: OcrModels,
     image: RgbaImage,
     pairs: [(jp.core.BoundingBox, jp.core.RotatedBox)],
+    opts: OcrOptions,
 ) -> Vec<DetectedLine> needs { OcrNative } {
     let out: Vec<DetectedLine> = []
     let n = pairs.len
+    let squish_raw = opts.rec_squish
+    let squish: f32 = if squish_raw < 0.2 { 0.2 } else if squish_raw > 1.0 { 1.0 } else { squish_raw }
     let i: u64 = 0u64
     while i < n {
         let bbox = pairs[i].0
@@ -318,7 +352,7 @@ pub fn ocr_recognize_boxes(
                 crop.clone(),
                 models.vocab.view_of(),
                 models.remap.view_of(),
-                0.5f32,
+                squish,
             ) {
                 .Some(res) => {
                     let result = res
@@ -342,18 +376,31 @@ pub fn ocr_recognize_boxes(
                             .Some(r) => {
                                 let lw = std.f32.max(std.f32.round(r.w), 4.0).to_u32()
                                 let lh = std.f32.max(std.f32.round(r.h), 4.0).to_u32()
-                                let local = compute_char_boxes_cap(
-                                    text.clone(),
-                                    char_cols.view_of(),
-                                    seq_len_total,
-                                    0i32,
-                                    0i32,
-                                    lw,
-                                    lh,
-                                    is_vertical,
-                                    lum_opt,
-                                    raw_alternatives.view_of(),
-                                )
+                                let local = if opts.box_placement_cap {
+                                    compute_char_boxes_cap(
+                                        text.clone(),
+                                        char_cols.view_of(),
+                                        seq_len_total,
+                                        0i32,
+                                        0i32,
+                                        lw,
+                                        lh,
+                                        is_vertical,
+                                        lum_opt,
+                                        raw_alternatives.view_of(),
+                                    )
+                                } else {
+                                    compute_char_boxes_legacy(
+                                        text.clone(),
+                                        char_cols.view_of(),
+                                        seq_len_total,
+                                        0i32,
+                                        0i32,
+                                        lw,
+                                        lh,
+                                        is_vertical,
+                                    )
+                                }
                                 for b in local {
                                     char_boxes.push(r.map_local_rect(
                                         b.x.to_f32(),
@@ -364,18 +411,31 @@ pub fn ocr_recognize_boxes(
                                 }
                             }
                             .None => {
-                                let local = compute_char_boxes_cap(
-                                    text.clone(),
-                                    char_cols.view_of(),
-                                    seq_len_total,
-                                    crop_x.to_i32(),
-                                    crop_y.to_i32(),
-                                    crop_w,
-                                    crop_h,
-                                    is_vertical,
-                                    lum_opt,
-                                    raw_alternatives.view_of(),
-                                )
+                                let local = if opts.box_placement_cap {
+                                    compute_char_boxes_cap(
+                                        text.clone(),
+                                        char_cols.view_of(),
+                                        seq_len_total,
+                                        crop_x.to_i32(),
+                                        crop_y.to_i32(),
+                                        crop_w,
+                                        crop_h,
+                                        is_vertical,
+                                        lum_opt,
+                                        raw_alternatives.view_of(),
+                                    )
+                                } else {
+                                    compute_char_boxes_legacy(
+                                        text.clone(),
+                                        char_cols.view_of(),
+                                        seq_len_total,
+                                        crop_x.to_i32(),
+                                        crop_y.to_i32(),
+                                        crop_w,
+                                        crop_h,
+                                        is_vertical,
+                                    )
+                                }
                                 for b in local { char_boxes.push(b) }
                             }
                         }
@@ -413,4 +473,16 @@ pub fn ocr_recognize_boxes(
         i += 1u64
     }
     out
+}
+
+pub fn ocr_recognize_boxes(
+    models: OcrModels,
+    image: RgbaImage,
+    pairs: [(jp.core.BoundingBox, jp.core.RotatedBox)],
+) -> Vec<DetectedLine> needs { OcrNative } {
+    ocr_recognize_boxes_tuned(models, image, pairs, OcrOptions {
+        rec_squish: 0.5,
+        box_placement_cap: true,
+        ..OcrOptions {}
+    })
 }

@@ -93,7 +93,12 @@ object Feedback {
             putExtra(Intent.EXTRA_TEXT, body)
             putExtra(
                 Intent.EXTRA_STREAM,
-                Uri.parse("content://${context.packageName}$FILE_PROVIDER_SUFFIX/${file.name}")
+                Uri.Builder()
+                    .scheme("content")
+                    .authority("${context.packageName}$FILE_PROVIDER_SUFFIX")
+                    .appendPath("crashes")
+                    .appendPath(file.name)
+                    .build()
             )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

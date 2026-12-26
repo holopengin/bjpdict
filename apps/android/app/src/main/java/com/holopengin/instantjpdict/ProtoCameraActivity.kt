@@ -61,6 +61,7 @@ class ProtoCameraActivity : MainActivity() {
             action = Intent.ACTION_SEND
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, pendingUri)
+            putExtra(ShareImageActivity.EXTRA_CAMERA_CAPTURE, true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(share)

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -52,6 +53,10 @@ object HostBridge {
         if (activity != null) init(activity)
     }
 
+    @JvmStatic fun detachActivity(activity: Activity?) {
+        if (currentActivity === activity) currentActivity = null
+    }
+
     @JvmStatic fun attachService(service: OcrAccessibilityService?) {
         currentService = service
         if (service != null) init(service)
@@ -81,30 +86,85 @@ object HostBridge {
         return dir.absolutePath
     }
 
+    private val assetLock = Object()
+
+    private fun assetVersion(ctx: Context): String {
+        return try {
+            val manager = ctx.packageManager
+            val info = if (Build.VERSION.SDK_INT >= 33) {
+                manager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                manager.getPackageInfo(ctx.packageName, 0)
+            }
+            "${info.longVersionCode}:${info.lastUpdateTime}"
+        } catch (_: Throwable) {
+            "unknown"
+        }
+    }
+
+    private fun assetReady(root: File, version: String): Boolean = try {
+        val marker = File(root, ".asset-version")
+        marker.isFile && marker.readText() == version
+    } catch (_: Throwable) {
+        false
+    }
+
     @JvmStatic fun assetsDir(): String {
         val ctx = appContext ?: return "assets"
         val root = File(ctx.filesDir, "assets")
-        if (!root.exists() || extracting) {
-            synchronized(this) {
-                if (!root.exists()) extractAssets(ctx, root)
+        val version = assetVersion(ctx)
+        if (assetReady(root, version)) return root.absolutePath
+        var mine = false
+        while (!mine) {
+            synchronized(assetLock) {
+                if (assetReady(root, version)) return root.absolutePath
+                if (!extracting) {
+                    extracting = true
+                    mine = true
+                } else {
+                    try {
+                        assetLock.wait(20)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return root.absolutePath
+                    }
+                }
             }
-        } else if (extracting) {
-            synchronized(this) { while (extracting) (this as Object).wait(20) }
+        }
+        try {
+            extractAssets(ctx, root, version)
+        } finally {
+            synchronized(assetLock) {
+                extracting = false
+                assetLock.notifyAll()
+            }
         }
         return root.absolutePath
     }
 
-    private fun extractAssets(ctx: Context, root: File) {
-        extracting = true
+    private fun extractAssets(ctx: Context, root: File, version: String) {
+        val tmp = File(ctx.filesDir, "assets.tmp-${System.nanoTime()}")
+        val old = File(ctx.filesDir, "assets.old")
         try {
-            root.mkdirs()
+            tmp.deleteRecursively()
+            tmp.mkdirs()
             for (dir in listOf("PP-OCRv6_small_ncnn", "kana_size")) {
-                copyAssetDir(ctx, dir, File(root, dir))
+                copyAssetDir(ctx, dir, File(tmp, dir))
             }
+            File(tmp, ".asset-version").writeText(version)
+            old.deleteRecursively()
+            if (root.exists() && !root.renameTo(old)) root.deleteRecursively()
+            if (!tmp.renameTo(root)) {
+                tmp.deleteRecursively()
+                if (old.exists()) old.renameTo(root)
+                throw IllegalStateException("asset promotion failed")
+            }
+            old.deleteRecursively()
         } catch (t: Throwable) {
+            tmp.deleteRecursively()
+            if (!root.exists() && old.exists()) old.renameTo(root)
             Log.w(TAG, "asset extraction failed", t)
-        } finally {
-            extracting = false
         }
     }
 
@@ -371,19 +431,19 @@ object HostBridge {
 
     private fun orientBitmap(source: Bitmap, orientation: Int): Bitmap {
         val degrees = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90
             ExifInterface.ORIENTATION_ROTATE_180 -> 180
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> -90
             else -> 0
         }
-        val flip = orientation == ExifInterface.ORIENTATION_FLIP_HORIZONTAL ||
-            orientation == ExifInterface.ORIENTATION_TRANSPOSE
-        val flipV = orientation == ExifInterface.ORIENTATION_FLIP_VERTICAL ||
+        val flipH = orientation == ExifInterface.ORIENTATION_FLIP_HORIZONTAL ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
             orientation == ExifInterface.ORIENTATION_TRANSVERSE
-        if (degrees == 0 && !flip && !flipV) return source
+        val flipV = orientation == ExifInterface.ORIENTATION_FLIP_VERTICAL
+        if (degrees == 0 && !flipH && !flipV) return source
         val matrix = android.graphics.Matrix()
         if (degrees != 0) matrix.postRotate(degrees.toFloat())
-        if (flip) matrix.postScale(-1f, 1f)
+        if (flipH) matrix.postScale(-1f, 1f)
         if (flipV) matrix.postScale(1f, -1f)
         val out = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
         if (out !== source) source.recycle()

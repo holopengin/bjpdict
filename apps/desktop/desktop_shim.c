@@ -16,23 +16,71 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 #include <dlfcn.h>
 
 #define MAX_OUT 1048576u
 
-static void put_string(uint8_t *out, size_t cap, const char *s, size_t *len) {
-    size_t n = strlen(s);
-    if (out && cap >= n) memcpy(out, s, n);
-    *len = n;
+// One logical Blood two-call FFI read: the first call (out == NULL or cap == 0)
+// runs the side effect and stores the result; the second copies it out without
+// running the side effect again. Per-thread so concurrent callers do not
+// overwrite one another's pending result.
+static _Thread_local uint8_t *g_reply_buf = NULL;
+static _Thread_local size_t g_reply_len = 0;
+static _Thread_local bool g_reply_valid = false;
+
+static void reply_clear(void) {
+    free(g_reply_buf);
+    g_reply_buf = NULL;
+    g_reply_len = 0;
+    g_reply_valid = false;
 }
 
-static int run_capture(const char *const argv[], const char *input, size_t input_len,
-                       uint8_t *out, size_t cap, size_t *out_len) {
+static size_t reply_store(uint8_t *data, size_t len) {
+    reply_clear();
+    if (!data || len == 0) { free(data); return 0; }
+    g_reply_buf = data;
+    g_reply_len = len;
+    g_reply_valid = true;
+    return len;
+}
+
+static size_t reply_copy(uint8_t *out, size_t cap) {
+    size_t len = g_reply_len;
+    if (out && cap >= len) {
+        if (len) memcpy(out, g_reply_buf, len);
+        reply_clear();
+    }
+    return len;
+}
+
+static size_t reply_deliver(uint8_t *data, size_t len, uint8_t *out, size_t cap) {
+    if (out == NULL || cap == 0) return reply_store(data, len);
+    if (g_reply_valid) {
+        free(data);
+        return reply_copy(out, cap);
+    }
+    if (data && len > 0 && cap >= len) memcpy(out, data, len);
+    free(data);
+    return len;
+}
+
+static int run_capture_alloc(const char *const argv[], const char *input, size_t input_len,
+                             uint8_t **out_buf, size_t *out_len) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
     int in_pipe[2] = { -1, -1 }, out_pipe[2] = { -1, -1 };
     if (input && pipe(in_pipe) != 0) return -1;
-    if (pipe(out_pipe) != 0) return -1;
+    if (pipe(out_pipe) != 0) {
+        if (input) { close(in_pipe[0]); close(in_pipe[1]); }
+        return -1;
+    }
     pid_t pid = fork();
-    if (pid < 0) return -1;
+    if (pid < 0) {
+        if (input) { close(in_pipe[0]); close(in_pipe[1]); }
+        close(out_pipe[0]); close(out_pipe[1]);
+        return -1;
+    }
     if (pid == 0) {
         if (input) { dup2(in_pipe[0], STDIN_FILENO); close(in_pipe[0]); close(in_pipe[1]); }
         dup2(out_pipe[1], STDOUT_FILENO);
@@ -44,24 +92,89 @@ static int run_capture(const char *const argv[], const char *input, size_t input
     }
     if (input) {
         close(in_pipe[0]);
-        ssize_t ignored = write(in_pipe[1], input, input_len);
-        (void)ignored;
+        signal(SIGPIPE, SIG_IGN);
+        size_t written = 0;
+        while (written < input_len) {
+            ssize_t n = write(in_pipe[1], input + written, input_len - written);
+            if (n > 0) written += (size_t)n;
+            else if (n < 0 && errno == EINTR) continue;
+            else break;
+        }
         close(in_pipe[1]);
     }
     close(out_pipe[1]);
+    size_t cap = 4096;
     size_t total = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) { close(out_pipe[0]); waitpid(pid, NULL, 0); return -1; }
     for (;;) {
-        uint8_t tmp[4096];
-        ssize_t n = read(out_pipe[0], tmp, sizeof(tmp));
-        if (n <= 0) break;
-        if (out && cap >= total + (size_t)n) memcpy(out + total, tmp, (size_t)n);
-        total += (size_t)n;
+        if (total + 4096 > cap) {
+            size_t next_cap = cap * 2;
+            while (next_cap < total + 4096) next_cap *= 2;
+            uint8_t *grown = (uint8_t *)realloc(buf, next_cap);
+            if (!grown) { free(buf); close(out_pipe[0]); waitpid(pid, NULL, 0); return -1; }
+            buf = grown;
+            cap = next_cap;
+        }
+        ssize_t n = read(out_pipe[0], buf + total, cap - total);
+        if (n > 0) total += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
     }
     close(out_pipe[0]);
     int status = 0;
-    waitpid(pid, &status, 0);
+    for (;;) {
+        pid_t done = waitpid(pid, &status, 0);
+        if (done == pid) break;
+        if (done < 0 && errno == EINTR) continue;
+        status = 0;
+        break;
+    }
     if (out_len) *out_len = total;
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return 1;
+    if (out_buf) *out_buf = buf;
+    else free(buf);
+    if (!WIFEXITED(status)) return 1;
+    int code = WEXITSTATUS(status);
+    if (code == 0) return 0;
+    return code == 127 ? 127 : 1;
+}
+
+static int run_capture(const char *const argv[], const char *input, size_t input_len,
+                       uint8_t *out, size_t cap, size_t *out_len) {
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    int rc = run_capture_alloc(argv, input, input_len, &buf, &len);
+    if (out && cap >= len && len) memcpy(out, buf, len);
+    free(buf);
+    if (out_len) *out_len = len;
+    return rc;
+}
+
+static int run_capture_cached(const char *const argv[], bool trim_newlines,
+                              uint8_t *out, size_t cap, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (out != NULL && cap > 0 && g_reply_valid) {
+        size_t len = reply_copy(out, cap);
+        if (out_len) *out_len = len;
+        return 0;
+    }
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    int rc = run_capture_alloc(argv, NULL, 0, &buf, &len);
+    if (rc != 0) {
+        free(buf);
+        return rc;
+    }
+    if (trim_newlines) {
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) len--;
+    }
+    if (out == NULL || cap == 0) {
+        if (out_len) *out_len = reply_store(buf, len);
+        return 0;
+    }
+    if (buf && len > 0 && cap >= len) memcpy(out, buf, len);
+    free(buf);
+    if (out_len) *out_len = len;
     return 0;
 }
 
@@ -107,11 +220,11 @@ int32_t desktop_clipboard_write(const uint8_t *label, size_t label_len,
 size_t desktop_clipboard_read(uint8_t *out, size_t cap) {
     size_t len = 0;
     const char *wl[] = { "wl-paste", "--no-newline", "--type", "text/plain", NULL };
-    if (run_capture(wl, NULL, 0, out, cap, &len) == 0 && len > 0) return len;
+    if (run_capture_cached(wl, false, out, cap, &len) == 0 && len > 0) return len;
     const char *xclip[] = { "xclip", "-selection", "clipboard", "-o", NULL };
-    if (run_capture(xclip, NULL, 0, out, cap, &len) == 0 && len > 0) return len;
+    if (run_capture_cached(xclip, false, out, cap, &len) == 0 && len > 0) return len;
     const char *xsel[] = { "xsel", "--clipboard", "--output", NULL };
-    if (run_capture(xsel, NULL, 0, out, cap, &len) == 0 && len > 0) return len;
+    if (run_capture_cached(xsel, false, out, cap, &len) == 0 && len > 0) return len;
     return 0;
 }
 
@@ -124,15 +237,9 @@ size_t desktop_pick_file(const uint8_t *title, size_t title_len,
     if (ext_csv && ext_len < sizeof(ext)) { memcpy(ext, ext_csv, ext_len); ext[ext_len] = 0; }
     size_t len = 0;
     const char *zenity[] = { "zenity", "--file-selection", "--title", t, NULL };
-    if (run_capture(zenity, NULL, 0, out, cap, &len) == 0) {
-        while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
-        return len;
-    }
+    if (run_capture_cached(zenity, true, out, cap, &len) == 0) return len;
     const char *kdialog[] = { "kdialog", "--getopenfilename", ".", "*", "--title", t, NULL };
-    if (run_capture(kdialog, NULL, 0, out, cap, &len) == 0) {
-        while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
-        return len;
-    }
+    if (run_capture_cached(kdialog, true, out, cap, &len) == 0) return len;
     (void)ext;
     return 0;
 }
@@ -146,15 +253,9 @@ size_t desktop_save_file(const uint8_t *default_name, size_t name_len,
     if (ext_csv && ext_len < sizeof(ext)) { memcpy(ext, ext_csv, ext_len); ext[ext_len] = 0; }
     size_t len = 0;
     const char *zenity[] = { "zenity", "--file-selection", "--save", "--confirm-overwrite", "--filename", name, NULL };
-    if (run_capture(zenity, NULL, 0, out, cap, &len) == 0) {
-        while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
-        return len;
-    }
+    if (run_capture_cached(zenity, true, out, cap, &len) == 0) return len;
     const char *kdialog[] = { "kdialog", "--getsavefilename", name, "*", NULL };
-    if (run_capture(kdialog, NULL, 0, out, cap, &len) == 0) {
-        while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
-        return len;
-    }
+    if (run_capture_cached(kdialog, true, out, cap, &len) == 0) return len;
     (void)ext;
     return 0;
 }
@@ -252,6 +353,7 @@ static bool load_dbus(void) {
 #define DBUS_TYPE_ARRAY 97
 #define DBUS_TYPE_DICT_ENTRY 101
 #define DBUS_TYPE_VARIANT 118
+#define DBUS_BUS_SESSION 0
 
 // Opaque scratch big enough for DBusMessageIter (live fields are much smaller).
 typedef struct { uint64_t raw[32]; } Iter;
@@ -315,7 +417,7 @@ static int capture_kwin(uint32_t *out_w, uint32_t *out_h, uint8_t **out_rgba) {
     setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     DBusError err;
     g_dbus.error_init(&err);
-    void *conn = g_dbus.bus_get(1, &err);
+    void *conn = g_dbus.bus_get(DBUS_BUS_SESSION, &err);
     if (!conn || g_dbus.error_is_set(&err)) {
         if (g_dbus.error_is_set(&err)) g_dbus.error_free(&err);
         close(sv[0]); close(sv[1]);
@@ -403,19 +505,20 @@ static int capture_kwin(uint32_t *out_w, uint32_t *out_h, uint8_t **out_rgba) {
 }
 
 size_t desktop_capture(uint8_t *out, size_t cap) {
+    if (out != NULL && cap > 0 && g_reply_valid) return reply_copy(out, cap);
     uint32_t w = 0, h = 0;
     uint8_t *rgba = NULL;
     if (capture_kwin(&w, &h, &rgba) != 0 || !rgba) return 0;
     size_t need = 8u + (size_t)w * h * 4u;
-    if (out && cap >= need) {
-        out[0] = (uint8_t)(w & 0xFF); out[1] = (uint8_t)((w >> 8) & 0xFF);
-        out[2] = (uint8_t)((w >> 16) & 0xFF); out[3] = (uint8_t)((w >> 24) & 0xFF);
-        out[4] = (uint8_t)(h & 0xFF); out[5] = (uint8_t)((h >> 8) & 0xFF);
-        out[6] = (uint8_t)((h >> 16) & 0xFF); out[7] = (uint8_t)((h >> 24) & 0xFF);
-        memcpy(out + 8u, rgba, (size_t)w * h * 4u);
-    }
+    uint8_t *blob = (uint8_t *)malloc(need);
+    if (!blob) { free(rgba); return 0; }
+    blob[0] = (uint8_t)(w & 0xFF); blob[1] = (uint8_t)((w >> 8) & 0xFF);
+    blob[2] = (uint8_t)((w >> 16) & 0xFF); blob[3] = (uint8_t)((w >> 24) & 0xFF);
+    blob[4] = (uint8_t)(h & 0xFF); blob[5] = (uint8_t)((h >> 8) & 0xFF);
+    blob[6] = (uint8_t)((h >> 16) & 0xFF); blob[7] = (uint8_t)((h >> 24) & 0xFF);
+    memcpy(blob + 8u, rgba, (size_t)w * h * 4u);
     free(rgba);
-    return need;
+    return reply_deliver(blob, need, out, cap);
 }
 
 // ---------------------------------------------------------------------------
@@ -595,8 +698,11 @@ static int32_t register_live_shortcut(const char *combo) {
     if (!key_sequence(combo, &key)) return -1;
     DBusError err;
     g_dbus.error_init(&err);
-    void *conn = g_dbus.bus_get(1, &err);
-    if (!conn || g_dbus.error_is_set(&err)) return -1;
+    void *conn = g_dbus.bus_get(DBUS_BUS_SESSION, &err);
+    if (!conn || g_dbus.error_is_set(&err)) {
+        if (g_dbus.error_is_set(&err)) g_dbus.error_free(&err);
+        return -1;
+    }
     // doRegister(desktop id, name, "", "")
     {
         void *msg = g_dbus.message_new_method_call("org.kde.kglobalaccel", "/kglobalaccel",
@@ -701,6 +807,7 @@ static char *existing_shortcut(void) {
 size_t desktop_setup_capture(const uint8_t *launch, size_t launch_len,
                              const uint8_t *runtime, size_t runtime_len,
                              uint8_t *out, size_t cap) {
+    if (out != NULL && cap > 0 && g_reply_valid) return reply_copy(out, cap);
     char lexe[4096], rexe[4096];
     memcpy(lexe, launch, launch_len < 4095 ? launch_len : 4095); lexe[launch_len < 4095 ? launch_len : 4095] = 0;
     memcpy(rexe, runtime, runtime_len < 4095 ? runtime_len : 4095); rexe[runtime_len < 4095 ? runtime_len : 4095] = 0;
@@ -738,7 +845,9 @@ size_t desktop_setup_capture(const uint8_t *launch, size_t launch_len,
     }
     char text[9000];
     snprintf(text, sizeof(text), "%s\n%s\n%d", canonical, combo, live);
-    size_t len = 0;
-    put_string(out, cap, text, &len);
-    return len;
+    size_t len = strlen(text);
+    uint8_t *copy = (uint8_t *)malloc(len);
+    if (!copy) return 0;
+    memcpy(copy, text, len);
+    return reply_deliver(copy, len, out, cap);
 }

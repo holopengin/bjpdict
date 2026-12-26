@@ -6,17 +6,20 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import java.util.concurrent.Executors
 
 /** Shared/camera image reader with rotate-and-re-OCR chrome rendered by Blood. */
 class ShareImageActivity : MainActivity() {
-    override val launchKind: Int get() = 1
+    override val launchKind: Int
+        get() = if (intent?.getBooleanExtra(EXTRA_CAMERA_CAPTURE, false) == true) 4 else 1
 
     private val lock = Object()
     private var baseBitmap: Bitmap? = null
     private var targetTurns = 0
     private var renderedTurns = 0
     private var rotateScheduled = false
+    private var destroyed = false
     private val rotateWorker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bjp-share-rotate").apply { isDaemon = true }
     }
@@ -29,18 +32,54 @@ class ShareImageActivity : MainActivity() {
             return
         }
         val maxSide = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        val view = bloodView
+        if (view == null) {
+            finish()
+            return
+        }
+        val startDecode = {
+            if (!destroyed) decodeInitial(uri, maxSide)
+        }
+        if (view.isAttachedToWindow) {
+            startDecode()
+        } else {
+            view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    startDecode()
+                }
+                override fun onViewDetachedFromWindow(v: View) {}
+            })
+        }
+    }
+
+    private fun decodeInitial(uri: Uri, maxSide: Int) {
         Thread {
             val bitmap = HostBridge.decodeUriBitmap(uri, maxSide) ?: run {
                 Log.w(TAG, "shared image decode failed")
                 runOnUiThread { finish() }
                 return@Thread
             }
+            val bytes = HostBridge.encodeBitmapFrame(bitmap)
+            if (bytes == null) {
+                bitmap.recycle()
+                runOnUiThread { finish() }
+                return@Thread
+            }
             synchronized(lock) {
+                if (destroyed) {
+                    bitmap.recycle()
+                    return@Thread
+                }
                 baseBitmap = bitmap
                 renderedTurns = 0
             }
-            val bytes = HostBridge.encodeBitmapFrame(bitmap) ?: return@Thread
-            bloodView?.postEvent(101, bytes)
+            val view = bloodView
+            if (view == null || !view.postEvent(101, bytes)) {
+                Log.w(TAG, "shared image view unavailable")
+                runOnUiThread { finish() }
+                return@Thread
+            }
             requestPendingRotationIfNeeded()
         }.start()
     }
@@ -53,6 +92,7 @@ class ShareImageActivity : MainActivity() {
 
     fun requestRotate(clockwise: Boolean) {
         synchronized(lock) {
+            if (destroyed) return
             targetTurns = ((targetTurns + if (clockwise) 1 else 3) % 4 + 4) % 4
             if (!rotateScheduled) {
                 rotateScheduled = true
@@ -111,7 +151,12 @@ class ShareImageActivity : MainActivity() {
             }
             val bytes = HostBridge.encodeBitmapFrame(rotated)
             if (rotated !== base) rotated.recycle()
-            if (bytes != null) bloodView?.postEvent(109, bytes)
+            if (bytes != null && !destroyed) {
+                val view = bloodView
+                if (view == null || !view.postEvent(109, bytes)) {
+                    Log.w(TAG, "share rotation frame unavailable")
+                }
+            }
         }
     }
 
@@ -128,14 +173,25 @@ class ShareImageActivity : MainActivity() {
     }
 
     override fun onDestroy() {
-        rotateWorker.shutdownNow()
-        synchronized(lock) {
+        val old = synchronized(lock) {
+            destroyed = true
+            val b = baseBitmap
             baseBitmap = null
+            b
         }
+        if (old != null) {
+            try {
+                rotateWorker.execute { old.recycle() }
+            } catch (_: Throwable) {
+                old.recycle()
+            }
+        }
+        rotateWorker.shutdown()
         super.onDestroy()
     }
 
-    private companion object {
-        const val TAG = "BjPdictShare"
+    companion object {
+        const val EXTRA_CAMERA_CAPTURE = "camera_capture"
+        private const val TAG = "BjPdictShare"
     }
 }

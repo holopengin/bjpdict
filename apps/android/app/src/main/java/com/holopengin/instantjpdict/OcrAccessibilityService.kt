@@ -39,10 +39,9 @@ class OcrAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         HostBridge.attachService(this)
         serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
-            eventTypes = AccessibilityEvent.TYPES_ALL_MASK
+            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_VISUAL
-            flags = flags or
-                AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
+            flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
                 AccessibilityServiceInfo.FLAG_REQUEST_ACCESSIBILITY_BUTTON
             // Keep the system accessibility button registered while this
             // service is the active accessibility shortcut target.
@@ -137,6 +136,7 @@ class OcrAccessibilityService : AccessibilityService() {
 
     fun showOverlay() {
         if (overlay != null) return
+        pressedKeys.clear()
         HostBridge.init(applicationContext)
         HostBridge.attachService(this)
         HostBridge.setLaunch(3, "")
@@ -172,6 +172,7 @@ class OcrAccessibilityService : AccessibilityService() {
 
     fun removeOverlay() {
         val view = overlay ?: return
+        pressedKeys.clear()
         overlay = null
         HostBridge.detachView(view)
         val remove = Runnable {

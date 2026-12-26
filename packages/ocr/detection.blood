@@ -213,6 +213,7 @@ priv fn det_union_boxes(a: jp.core.BoundingBox, b: jp.core.BoundingBox) -> jp.co
 
 pub fn merge_straight_boxes(
     pairs: [(jp.core.BoundingBox, jp.core.RotatedBox)],
+    x_overlap_thresh: f32,
 ) -> Vec<(jp.core.BoundingBox, jp.core.RotatedBox)> {
     let n = pairs.len
     if n < 2u64 {
@@ -243,7 +244,7 @@ pub fn merge_straight_boxes(
                 let cur = pairs[idx].0.clone()
                 for j in order {
                     if !handled[j] && straight[j] {
-                        if jp.core.should_merge(cur, pairs[j].0, DET_X_OVERLAP_THRESHOLD) {
+                        if jp.core.should_merge(cur, pairs[j].0, x_overlap_thresh) {
                             cur = det_union_boxes(cur, pairs[j].0)
                             handled[j] = true
                         }

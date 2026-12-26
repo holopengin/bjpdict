@@ -179,3 +179,84 @@ pub fn compute_char_boxes_cap(
     }
     out
 }
+
+/// Legacy mobile fallback placement (`box_placement_cap = false`): CTC cell
+/// centres with uniform em widths, without the CTC-anchored CAP template.
+pub fn compute_char_boxes_legacy(
+    text: str,
+    char_cols: [f32],
+    seq_len_total: u64,
+    crop_x: i32,
+    crop_y: i32,
+    crop_w: u32,
+    crop_h: u32,
+    is_vertical: bool,
+) -> Vec<jp.core.BoundingBox> {
+    if char_cols.len == 0u64 || seq_len_total == 0u64 { return [] }
+    let chars: Vec<u32> = []
+    for ch: u32 in text.chars() { chars.push(ch) }
+    let n = if char_cols.len < chars.len() { char_cols.len } else { chars.len() }
+    if n == 0u64 { return [] }
+    let l = if is_vertical { crop_h.to_f32() } else { crop_w.to_f32() }
+    let cross = if is_vertical { crop_w.to_f32() } else { crop_h.to_f32() }
+    let avg_col_w = l / seq_len_total.to_f32()
+    let half = cross / 2.0
+    let cells: Vec<(f32, f32)> = []
+    let i: u64 = 0u64
+    while i < n {
+        let c = (char_cols[i] + 0.5) * avg_col_w
+        let a_raw = c - half
+        let b_raw = c + half
+        let a = if a_raw > 0.0 { a_raw } else { 0.0 }
+        let b = if b_raw < l { b_raw } else { l }
+        cells.push((a, b))
+        i += 1u64
+    }
+    let centers: Vec<f32> = []
+    for cell in cells { centers.push((cell.0 + cell.1) * 0.5) }
+    let em = jp.core.estimate_em(text.clone(), centers.view_of())
+    let sized: Vec<(f32, f32)> = []
+    if em > 0.0 {
+        let j: u64 = 0u64
+        while j < n {
+            let width = (if jp.core.is_half_width(chars[j]) { 0.5 } else { 1.0 }) * em
+            let w2 = width / 2.0
+            let c = centers[j]
+            let a_raw = c - w2
+            let b_raw = c + w2
+            let a = if a_raw > 0.0 { a_raw } else { 0.0 }
+            let b = if b_raw < l { b_raw } else { l }
+            sized.push((a, b))
+            j += 1u64
+        }
+    } else {
+        for cell in cells { sized.push(cell) }
+    }
+    let out: Vec<jp.core.BoundingBox> = []
+    for cell in sized {
+        if !is_vertical {
+            let left = jp.core.round_to_i32(crop_x.to_f32() + cell.0)
+            let right = jp.core.round_to_i32(crop_x.to_f32() + cell.1)
+            let w = right - left
+            out.push(jp.core.BoundingBox.new(
+                left,
+                crop_y,
+                if w > 1i32 { w } else { 1i32 },
+                crop_h.to_i32(),
+                1.0,
+            ))
+        } else {
+            let top = jp.core.round_to_i32(crop_y.to_f32() + cell.0)
+            let bottom = jp.core.round_to_i32(crop_y.to_f32() + cell.1)
+            let h = bottom - top
+            out.push(jp.core.BoundingBox.new(
+                crop_x,
+                top,
+                crop_w.to_i32(),
+                if h > 1i32 { h } else { 1i32 },
+                1.0,
+            ))
+        }
+    }
+    out
+}
