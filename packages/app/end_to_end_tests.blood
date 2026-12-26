@@ -41,7 +41,7 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         assert app.wizard
         let home = app_model(app.clone())
         assert home.title == "Instant JP Dict" && home.subtitle == "Offline OCR"
-        assert home.nodes.len() == 4u64
+        assert home.nodes.len() == 5u64
 
         // Home -> catalog -> install -> imported, gloss-indexed dictionary.
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog".clone() })
@@ -135,6 +135,8 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         }
         let (quiet_toggled, _) = app_dispatch(mut db, quiet, jp.ui.AppAction.Toggle { id: "pitch".clone() })
         assert quiet_toggled.spray_id.len() == 0u64 && quiet_toggled.spray_start_ns == 0u64
+        let (fb_state, fb_fx) = app_dispatch(mut db, app.clone(), jp.ui.AppAction.Click { id: "feedback".clone() })
+        assert fb_state.screen == .Home && fb_fx.len() == 1u64 && fb_fx[0u64] is .OpenFeedback
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "pitch".clone() })
         assert app.settings.pitch_accent
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "furigana".clone() })

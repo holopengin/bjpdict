@@ -21,6 +21,7 @@ priv extern service AndroidBridge {
     fn capture(mut out: [u8]) -> u64 = "bj_android_capture"
     fn open_url(url: [u8]) -> i32 = "bj_android_open_url"
     fn open_accessibility() -> i32 = "bj_android_open_accessibility"
+    fn open_feedback() -> i32 = "bj_android_open_feedback"
     fn share_text(text: [u8]) -> i32 = "bj_android_share_text"
     fn finish() -> i32 = "bj_android_finish"
     fn pick_file(title: [u8], ext_csv: [u8], mut out: [u8]) -> u64 = "bj_android_pick_file"
@@ -30,6 +31,8 @@ priv extern service AndroidBridge {
     fn launch_text(mut out: [u8]) -> u64 = "bj_android_launch_text"
     fn close_overlay() -> i32 = "bj_android_close_overlay"
     fn open_camera() -> i32 = "bj_android_open_camera"
+    fn share_rotate(clockwise: i32) -> i32 = "bj_android_share_rotate"
+    fn start_gloss_index() -> i32 = "bj_android_start_gloss_index"
 }
 
 priv fn ab_bytes(s: str) -> Vec<u8> {
@@ -583,6 +586,10 @@ pub struct OverlayState {
     pub ocr_token: u64 = 0u64,
     pub ocr_in_flight: bool = false,
     pub blood_wave_pending: bool = false,
+    pub gamepad: jp.data.GamepadSettings = jp.data.GamepadSettings.default(),
+    pub gamepad_repeat_code: i32 = 0i32,
+    pub gamepad_repeat_action: Option<jp.core.GamepadAction> = .None,
+    pub gamepad_repeat_next_ns: u64 = 0u64,
 }
 
 pub fn overlay_draw(s: OverlayState, mut v: ui.View<jp.ui.OverlayAction>) {
@@ -713,6 +720,7 @@ pub fn android_open(snapshot: [u8]) -> u64 {
                 blood_wave_pending: kind == 3,
                 layout: jp.ui.OverlayLayout {
                     translucent: kind == 3,
+                    share_rotate: kind == 1,
                     ..jp.ui.OverlayLayout {}
                 },
                 ..OverlayState {}
@@ -795,6 +803,9 @@ priv fn run_home_effects(effects: [jp.app.AppEffect], handle: u64) needs { jp.ap
             }
             .OpenAccessibilitySettings => {
                 let _ = jp.app.AppPlatform.open_accessibility_settings()
+            }
+            .OpenFeedback => {
+                let _ = AndroidBridge.open_feedback()
             }
             .Finish => {
                 jp.app.AppPlatform.finish()
@@ -1112,6 +1123,9 @@ priv fn process_home_pending(
                 let (next_app, effects) = jp.app.app_dispatch(mut db, state.home.app.clone(), action)
                 jp.data.DictionaryDatabase.close(move db)
                 state.home.app = next_app
+                if state.home.app.screen == .Manual && state.home.app.manual.en_to_jp {
+                    let _ = AndroidBridge.start_gloss_index();
+                }
                 state.home.dirty = true
                 let _ = handle
                 run_home_effects(effects.view_of(), handle)
@@ -1229,6 +1243,9 @@ priv fn execute_overlay_effects(mut state: AndroidHostState, handle: u64) needs 
             .CloseOverlay => {
                 let _ = AndroidBridge.close_overlay()
             }
+            .RotateShare { clockwise } => {
+                let _ = AndroidBridge.share_rotate(if clockwise { 1i32 } else { 0i32 })
+            }
         }
     }
     state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
@@ -1298,6 +1315,10 @@ priv fn apply_screenshot(
     let dir = jp.app.AppPlatform.data_dir()
     let settings = jp.data.AppSettings.load(dir.clone())
     state.overlay.layout.bloody_ui = settings.bloody_ui
+    state.overlay.gamepad = settings.gamepad
+    state.overlay.gamepad_repeat_code = 0i32
+    state.overlay.gamepad_repeat_action = .None
+    state.overlay.gamepad_repeat_next_ns = 0u64
     let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
         .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
             .Some(d) => d,
@@ -1442,7 +1463,6 @@ priv fn ocr_push_line(mut out: Vec<u8>, line: jp.core.LineResult) {
         }
         .None => ocr_push_u8(mut out, 0u8),
     }
-    ocr_push_u8(mut out, if line.from_screen_text { 1u8 } else { 0u8 })
     ocr_push_f32(mut out, line.glyph_scale)
     match line.char_scales {
         .Some(v) => {
@@ -1596,9 +1616,7 @@ priv fn ocr_take_line(blob: [u8], at_in: u64) -> (jp.core.LineResult, u64) {
             return (line, blob.len)
         }
     }
-    if at + 5u64 > blob.len { return (line, blob.len) }
-    line.from_screen_text = blob[at] != 0u8
-    at += 1u64
+    if at + 4u64 > blob.len { return (line, blob.len) }
     line.glyph_scale = std.f32.from_bits(std.bytes.load_u32_le(blob, at))
     at += 4u64
     if at >= blob.len { return (line, blob.len) }
@@ -1929,6 +1947,7 @@ priv fn overlay_requests(
 priv fn overlay_animating(state: AndroidHostState) -> bool {
     state.overlay.ocr_in_flight
         || state.overlay.layout.bloody_ui
+        || state.overlay.gamepad_repeat_code != 0i32
 }
 
 priv fn update_overlay_animation(mut state: AndroidHostState, now_ns: u64) {
@@ -1942,6 +1961,64 @@ priv fn update_overlay_animation(mut state: AndroidHostState, now_ns: u64) {
             state.overlay.dirty = true
         }
     }
+}
+
+priv fn apply_overlay_gamepad_action(
+    mut state: AndroidHostState,
+    action: jp.core.GamepadAction,
+    now_ns: u64,
+) -> f32 {
+    let _ = now_ns
+    let landscape = state.overlay.layout.viewport_w > state.overlay.layout.viewport_h
+    let out = jp.app.overlay_controller_gamepad(state.overlay.controller.clone(), action, landscape)
+    state.overlay.controller = out.controller
+    for e in out.effects { state.overlay.pending_effects.push(e.clone()) }
+    state.overlay.model = jp.app.overlay_controller_model(state.overlay.controller)
+    sync_overlay_editor(mut state.overlay)
+    state.overlay.dirty = true
+    if out.handled { out.scroll_dy } else { 0.0f32 }
+}
+
+priv fn overlay_panel_center(state: AndroidHostState) -> (f32, f32) {
+    let model = state.overlay.model.clone()
+    let layout = state.overlay.layout.clone()
+    let vw = if layout.viewport_w > 1.0 { layout.viewport_w } else { 1.0 }
+    let vh = if layout.viewport_h > 1.0 { layout.viewport_h } else { 1.0 }
+    if model.panel is .None { return (vw * 0.5, vh * 0.5) }
+    let (iw_raw, ih_raw) = model.image_points()
+    let iw = if iw_raw > 1.0 { iw_raw } else { 1.0 }
+    let ih = if ih_raw > 1.0 { ih_raw } else { 1.0 }
+    let pp = model.points_per_px()
+    let fit_raw = std.f32.min(vw / iw, vh / ih)
+    let fit = if fit_raw > 0.0001 { fit_raw } else { 1.0 }
+    let origin_y = (vh - ih * fit) * 0.5
+    let zoom = if layout.camera.scale > 0.01 { layout.camera.scale } else { 0.01 }
+    let view_scale = fit * zoom
+    let view_ty = origin_y + layout.camera.ty
+    let safe = layout.safe_area
+    let top = if model.status_bar_height > 8.0 { model.status_bar_height } else { 8.0 }
+    let kb = if layout.keyboard_inset > 0.0 { layout.keyboard_inset } else { 0.0 }
+    let bottom = if safe[2] > kb { safe[2] } else { kb }
+    let sheet_h = match layout.panel_height {
+        .Some(h) => h,
+        .None => jp.ui.sheet_panel_height(ih),
+    }
+    let at_top = match layout.panel_at_top {
+        .Some(b) => b,
+        .None => {
+            let anchor_y: Option<f32> = match model.panel_anchor() {
+                .Some(pair) => match jp.ui.char_center_y(model.lines.view_of(), pair.0, pair.1, pp) {
+                    .Some(ay) => .Some(ay * view_scale + view_ty),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            jp.ui.panel_opens_at_top(vh, sheet_h, bottom, layout.tap_y, anchor_y)
+        }
+    }
+    let ptop = if at_top { top } else { vh - sheet_h - bottom }
+    let pbottom = ptop + sheet_h
+    (vw * 0.5, (ptop + pbottom) * 0.5)
 }
 
 priv fn overlay_panel_hit(state: AndroidHostState, x: f32, y: f32) -> bool {
@@ -2033,6 +2110,67 @@ priv fn handle_overlay_event(
     ui.WindowHost,
     jp.ocr.OcrNative,
 } {
+    let gamepad_scroll: f32 = 0.0
+    let skip_route = false
+    if kind == ui.engine.EV_TICK && state.overlay.gamepad_repeat_code != 0i32 {
+        if now_ns >= state.overlay.gamepad_repeat_next_ns {
+            match state.overlay.gamepad_repeat_action {
+                .Some(action) => {
+                    let dy = apply_overlay_gamepad_action(mut state, action, now_ns)
+                    if dy != 0.0 { gamepad_scroll = dy }
+                    let interval = state.overlay.gamepad.repeat_interval_ms()
+                    let step_ms = if interval > 0u64 { interval } else { 50u64 }
+                    let step_ns = step_ms * 1_000_000u64
+                    let mut_next = state.overlay.gamepad_repeat_next_ns + step_ns
+                    while mut_next <= now_ns { mut_next += step_ns }
+                    state.overlay.gamepad_repeat_next_ns = mut_next
+                }
+                .None => (),
+            }
+        }
+    }
+    if kind == ui.engine.EV_KEY_UP {
+        if state.overlay.gamepad_repeat_code == b {
+            state.overlay.gamepad_repeat_code = 0i32
+            state.overlay.gamepad_repeat_action = .None
+            state.overlay.gamepad_repeat_next_ns = 0u64
+        }
+        if jp.core.is_gamepad_android_code(b) { skip_route = true }
+    }
+    if kind == ui.engine.EV_KEY && a != 27i32 && jp.core.is_gamepad_android_code(b) {
+        skip_route = true
+        match jp.core.resolve_gamepad_android_action(b, state.overlay.gamepad.layout_swap) {
+            .Some(action) => {
+                let repeat_ev = (mods & 16u32) != 0u32
+                let repeatable = action is .NavigateLeft
+                    || action is .NavigateRight
+                    || action is .NavigateUp
+                    || action is .NavigateDown
+                    || action is .ScrollUp
+                    || action is .ScrollDown
+                if repeat_ev && state.overlay.gamepad_repeat_code == b {
+                    // Host repeat timer owns the cadence; ignore OS key-repeat noise.
+                } else {
+                    if repeatable {
+                        if state.overlay.gamepad_repeat_code != b {
+                            state.overlay.gamepad_repeat_code = b
+                            state.overlay.gamepad_repeat_action = .Some(action)
+                            let delay_ms = state.overlay.gamepad.delay_ms
+                            let delay = if delay_ms > 0i32 { delay_ms.to_u64() } else { 500u64 }
+                            state.overlay.gamepad_repeat_next_ns = now_ns + delay * 1_000_000u64
+                        }
+                    } else if state.overlay.gamepad_repeat_code != 0i32 {
+                        state.overlay.gamepad_repeat_code = 0i32
+                        state.overlay.gamepad_repeat_action = .None
+                        state.overlay.gamepad_repeat_next_ns = 0u64
+                    }
+                    let dy = apply_overlay_gamepad_action(mut state, action, now_ns)
+                    if dy != 0.0 { gamepad_scroll = dy }
+                }
+            }
+            .None => (),
+        }
+    }
     if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 {
         if state.overlay.controller.copy_menu.len() > 0u64 {
             let (c, _) = jp.app.overlay_controller_apply(state.overlay.controller, jp.ui.OverlayAction.TapAway)
@@ -2059,7 +2197,7 @@ priv fn handle_overlay_event(
         state.overlay.dirty = true
     }
     if kind == ui.android.EV_EXTERNAL {
-        if a == 101 {
+        if a == 101 || a == 109 {
             apply_screenshot(mut state, text)
             start_overlay_ocr(mut state, handle, text)
         }
@@ -2185,8 +2323,28 @@ priv fn handle_overlay_event(
             .None => (),
         }
     }
-    if kind != ui.android.EV_PINCH {
+    if kind != ui.android.EV_PINCH && !skip_route {
         ui.android.route_with(mut surface.inner.window, mut state.overlay, ev, overlay_draw, overlay_on)
+    }
+    if gamepad_scroll != 0.0 {
+        let (px, py) = overlay_panel_center(state.clone())
+        let mv = ui.engine.HostEvent {
+            kind: ui.engine.EV_MOVE,
+            mods: 0u32,
+            a: std.f32.round(px * 16.0).to_i32(),
+            b: std.f32.round(py * 16.0).to_i32(),
+            t_ns: now_ns,
+        }
+        ui.android.route_with(mut surface.inner.window, mut state.overlay, mv, overlay_draw, overlay_on)
+        let sc = ui.engine.HostEvent {
+            kind: ui.engine.EV_SCROLL,
+            mods: 0u32,
+            a: 0i32,
+            b: std.f32.round(-gamepad_scroll * 16.0).to_i32(),
+            t_ns: now_ns,
+        }
+        ui.android.route_with(mut surface.inner.window, mut state.overlay, sc, overlay_draw, overlay_on)
+        state.overlay.dirty = true
     }
     execute_overlay_effects(mut state, handle)
     let wants_paint = surface.inner.window.wants_frame()
@@ -2235,6 +2393,32 @@ priv fn ab_find_catalog_entry(id: str) -> Option<jp.data.CatalogEntry> needs { j
         .None => (),
     }
     .None
+}
+
+@export("blood_android_ensure_gloss_index")
+pub fn android_ensure_gloss_index() -> i32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative } {
+        let dir = jp.app.AppPlatform.data_dir()
+        let db_path = "${dir}/dictionary.sqlite"
+        let db_opt: Option<jp.data.DictionaryDatabase> = try {
+            Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?)
+        } catch {
+            _ => Option<jp.data.DictionaryDatabase>.None
+        }
+        match db_opt {
+            .Some(db) => {
+                let ok: bool = try {
+                    jp.data.ensure_gloss_indexed(mut db)?
+                    true
+                } catch {
+                    _ => false
+                }
+                jp.data.DictionaryDatabase.close(move db)
+                if ok { 1i32 } else { 0i32 }
+            }
+            .None => 0i32,
+        }
+    }
 }
 
 @export("blood_android_catalog_import")
@@ -2436,7 +2620,6 @@ test "android OCR result encoding round-trips line fields" {
     line.overrides.insert(1i32, (0x3042u32, 0.9f32))
     line.seq_len_total = 7i32
     line.quad = .Some(jp.core.RotatedBox { cx: 1.0f32, cy: 2.0f32, w: 3.0f32, h: 4.0f32, angle: 0.25f32, confidence: 0.8f32 })
-    line.from_screen_text = true
     line.glyph_scale = 1.25f32
     line.char_scales = .Some([0.5f32, 1.5f32])
     let out: Vec<u8> = []
@@ -2456,7 +2639,7 @@ test "android OCR result encoding round-trips line fields" {
         .Some(q) => assert q.cx == 1.0f32 && q.h == 4.0f32 && q.angle == 0.25f32 && q.confidence == 0.8f32,
         .None => assert false,
     }
-    assert got.from_screen_text && got.glyph_scale == 1.25f32
+    assert got.glyph_scale == 1.25f32
     match got.char_scales {
         .Some(v) => assert v.len() == 2u64 && v[0u64] == 0.5f32 && v[1u64] == 1.5f32,
         .None => assert false,

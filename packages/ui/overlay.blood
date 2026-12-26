@@ -125,6 +125,8 @@ pub struct OverlayLayout {
     /// Accessibility-button blood wave/wipe overlay.
     pub blood_wave_active: bool = false
     pub blood_wave_start_ns: u64 = 0u64
+    /// Share-image viewer rotation controls (bottom-left pair).
+    pub share_rotate: bool = false
 }
 
 pub const BLOOD_WAVE_DURATION_NS: u64 = 1_200_000_000u64;
@@ -583,6 +585,35 @@ pub fn overlay_view(
             })
         }
 
+        // Share-image rotation controls, bottom-left under panels.
+        if layout.share_rotate {
+            v.row("overlay-rotate-wrap", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                justify: .Start,
+                align: .End,
+                pad: ui.Insets {
+                    left: 8.0 + left_safe,
+                    right: 0.0,
+                    top: 0.0,
+                    bottom: 8.0 + bottom,
+                },
+            }, |mut v| {
+                v.row("overlay-rotate-bar", ui.Box {
+                    w: .Hug,
+                    h: .Hug,
+                    gap: 8.0,
+                    align: .Center,
+                    style: v.style(ui.Style { pad: ui.Insets.all(4.0) }),
+                }, |mut v| {
+                    circle_button(mut v, "overlay-rotate-ccw", "⟲", 44.0, theme, OverlayAction.Rotate { clockwise: false })
+                    circle_button(mut v, "overlay-rotate-cw", "⟳", 44.0, theme, OverlayAction.Rotate { clockwise: true })
+                })
+                // Keep near misses around the pair inert instead of dismissing the overlay.
+                v.on_click(OverlayAction.PointerCancel)
+            })
+        }
+
         // Status chip + determinate/indeterminate progress.
         let prog_opt = model.progress_fraction()
         let indeterminate = model.loading && prog_opt is .None
@@ -932,7 +963,6 @@ pub fn overlay_model_from_snapshot(snapshot: jp.core.ViewSnapshot) -> OverlayMod
             boxes: sl.boxes.clone(),
             tilt: sl.tilt,
             vertical: sl.vertical,
-            screen_text: sl.screen_text,
             glyph_scale: sl.glyph_scale,
             char_scales: sl.char_scales.clone(),
             half_width: sl.half_width.clone(),
@@ -1169,6 +1199,8 @@ struct OvTestState {
     closes: u64 = 0u64
     lookups: u64 = 0u64
     copies: u64 = 0u64
+    rotates: u64 = 0u64
+    last_clockwise: bool = false
 }
 
 priv fn ov_test_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
@@ -1187,9 +1219,34 @@ priv fn ov_test_on(mut s: OvTestState, move msg: OverlayAction, move cmds: ui.Cm
         .ClosePanel => s.closes += 1u64,
         .Lookup { .. } => s.lookups += 1u64,
         .Copy { .. } => s.copies += 1u64,
+        .Rotate { clockwise } => { s.rotates += 1u64; s.last_clockwise = clockwise },
         _ => (),
     }
     cmds
+}
+
+priv fn ov_rotate_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
+    overlay_view(
+        mut v,
+        ov_sample_model(),
+        OverlayLayout { share_rotate: true, ..OverlayLayout {} },
+        OverlayResources {},
+    )
+}
+
+test "share rotate controls emit clockwise and counterclockwise actions" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_rotate_draw)
+    let bar = ui.key("overlay-root").child("overlay-rotate-wrap").child("overlay-rotate-bar")
+    assert w.slab.v.decl.find(bar.child("overlay-rotate-ccw")) is Option.Some(_)
+    assert w.slab.v.decl.find(bar.child("overlay-rotate-cw")) is Option.Some(_)
+    let state = OvTestState {}
+    w.input_with(mut state, .Activate { id: bar.child("overlay-rotate-ccw") }, ov_rotate_draw, ov_test_on)
+    assert state.rotates == 1u64 && !state.last_clockwise
+    w.input_with(mut state, .Activate { id: bar.child("overlay-rotate-cw") }, ov_rotate_draw, ov_test_on)
+    assert state.rotates == 2u64 && state.last_clockwise
 }
 
 test "overlay composes panel neighbours status toast and chrome" {

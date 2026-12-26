@@ -255,6 +255,7 @@ pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
     nodes.push(button_node("manager", "Manage dictionaries", "outlined"))
     nodes.push(button_node("bookmarks", "Bookmarks", "outlined"))
     nodes.push(settings)
+    nodes.push(button_node("feedback", "Have Feedback?", "outlined"))
     nodes
 }
 

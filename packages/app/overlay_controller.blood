@@ -623,6 +623,9 @@ pub fn overlay_controller_apply(
             result.pointer_disabled = false
             result.pan = jp.ui.pan_end(result.pan).0
         }
+        .Rotate { clockwise } => {
+            effects.push(jp.core.Effect.RotateShare { clockwise })
+        }
     }
     if manual_reset { result.manual_text = "".clone() }
     if oc_effects_close(effects.view_of()) { close_overlay = true }
@@ -687,6 +690,77 @@ test "overlay controller lookup action opens session panel and returns effects" 
     assert out2.manual_reset
 }
 
+pub struct GamepadOutcome {
+    pub controller: OverlayController
+    pub effects: Vec<jp.core.Effect> = []
+    /// Viewport-relative scroll delta for L1/R1, consumed by the host's scroll container.
+    pub scroll_dy: f32 = 0.0
+    pub handled: bool = true
+}
+
+/// Resolve one gamepad action against the shared overlay state.
+pub fn overlay_controller_gamepad(
+    c: OverlayController,
+    action: jp.core.GamepadAction,
+    landscape: bool,
+) -> GamepadOutcome {
+    let effects: Vec<jp.core.Effect> = []
+    let scroll_dy: f32 = 0.0
+    let result = c.clone()
+    if result.session.manual_active {
+        return GamepadOutcome { controller: result, effects, scroll_dy, handled: false }
+    }
+    match action {
+        .ScrollUp | .ScrollDown => {
+            if result.session.panel is .Lookup {
+                scroll_dy = if action is .ScrollDown { 120.0 } else { -120.0 }
+            }
+        }
+        .Back => {
+            let (next, out) = overlay_controller_apply(result.clone(), jp.ui.OverlayAction.TapAway)
+            result = next
+            for e in out.effects { effects.push(e.clone()) }
+        }
+        .Confirm => {
+            match result.session.cursor {
+                .Some(cursor) => {
+                    let msg = if result.session.panel is .Alternatives || result.session.panel is .Lookup {
+                        jp.ui.OverlayAction.Alternatives { line: cursor.line, char: cursor.char_idx }
+                    } else {
+                        jp.ui.OverlayAction.Lookup { line: cursor.line, char: cursor.char_idx }
+                    }
+                    let (next, out) = overlay_controller_apply(result.clone(), msg)
+                    result = next
+                    for e in out.effects { effects.push(e.clone()) }
+                }
+                .None => (),
+            }
+        }
+        .NavigateLeft | .NavigateRight | .NavigateUp | .NavigateDown => {
+            if result.session.panel is .Alternatives {
+                let fx = result.session.navigate_alternatives_apply(action, landscape)
+                for e in fx { effects.push(e.clone()) }
+            } else if result.session.navigate(action) {
+                result.session.ensure_cursor_position()
+                if result.session.panel is .Lookup {
+                    match result.session.cursor {
+                        .Some(cursor) => {
+                            let (next, out) = overlay_controller_apply(
+                                result.clone(),
+                                jp.ui.OverlayAction.Lookup { line: cursor.line, char: cursor.char_idx },
+                            )
+                            result = next
+                            for e in out.effects { effects.push(e.clone()) }
+                        }
+                        .None => (),
+                    }
+                }
+            }
+        }
+    }
+    GamepadOutcome { controller: result, effects, scroll_dy, handled: true }
+}
+
 /// Apply persisted app settings to an overlay controller (font, pitch, diff
 /// button, blank gaps/alpha, density, status bar and back chrome).
 pub fn overlay_controller_apply_settings(
@@ -743,6 +817,39 @@ pub fn overlay_controller_model(c: OverlayController) -> jp.ui.OverlayModel {
         alternatives,
         ..model
     }
+}
+
+test "overlay controller gamepad navigates confirms scrolls and backs out" {
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あいう".clone()
+    lr.char_boxes = [
+        jp.core.BoundingBox.new(10, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(50, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(90, 20, 30, 40, 1.0),
+    ]
+    for ch: u32 in lr.text.chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        lr.alternatives.push(pair)
+    }
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let g = overlay_controller_gamepad(c.clone(), .NavigateRight, false)
+    assert g.handled && g.controller.session.cursor == .Some(jp.core.Cursor.new(0u64, 1u64))
+    let g = overlay_controller_gamepad(g.controller, .Confirm, false)
+    assert g.controller.session.panel is .Lookup && g.effects.len() > 0u64
+    let g = overlay_controller_gamepad(g.controller, .ScrollDown, false)
+    assert g.scroll_dy == 120.0
+    let g = overlay_controller_gamepad(g.controller, .ScrollUp, false)
+    assert g.scroll_dy == -120.0
+    let g = overlay_controller_gamepad(g.controller, .Confirm, false)
+    assert g.controller.session.panel is .Alternatives
+    let g = overlay_controller_gamepad(g.controller, .Back, false)
+    assert g.controller.session.panel is .Lookup
+    let g = overlay_controller_gamepad(g.controller, .Back, false)
+    assert g.controller.session.panel is .Closed
+    let g = overlay_controller_gamepad(g.controller, .Back, false)
+    assert match g.effects[0u64] { .CloseOverlay => true, _ => false }
 }
 
 test "overlay controller handles double tap, pan tracker and copy menu" {

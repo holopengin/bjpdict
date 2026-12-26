@@ -321,14 +321,7 @@ pub fn app_manual_run(
             jp.data.gloss_index_pending(mut db)?
         } catch { _ => false,
         }
-        let notice_m = s.manual.clone()
-        if pending && !notice_m.index_notice_shown {
-            notice_m.index_notice_shown = true
-            return AppState {
-                toast: .Some("Preparing the English index. This search uses the slow path.".clone()),
-                ..s.clone()
-            }
-        }
+        let notice = pending && !s.manual.index_notice_shown
         let res: Vec<jp.core.FormattedEntry> = try {
             jp.data.lookup_definition_text(mut db, query.clone())?
         } catch { _ => {
@@ -342,6 +335,14 @@ pub fn app_manual_run(
         m.loading = false
         m.status = "".clone()
         m.results = res
+        if notice {
+            m.index_notice_shown = true
+            return AppState {
+                manual: m.clone(),
+                toast: .Some("Preparing the English index. This search uses the slow path.".clone()),
+                ..s.clone()
+            }
+        }
         return app_state_with_manual(s.clone(), m)
     }
     let deinflector = app_manual_deinflector()

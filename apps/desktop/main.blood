@@ -681,6 +681,9 @@ fn viewer_process(
             .CloseOverlay => {
                 next.quit = true
             }
+            .RotateShare { .. } => {
+                // The desktop viewer has no share-rotation chrome.
+            }
         }
     }
     next.model = jp.app.overlay_controller_model(next.overlay)

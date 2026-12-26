@@ -108,10 +108,6 @@ pub fn ocr_color() -> ui.Color {
     ui.Color.srgb(0xFFu8, 0x77u8, 0x77u8, 1.0)
 }
 
-pub fn screen_text_color() -> ui.Color {
-    ui.Color.srgb(0xFFu8, 0xA5u8, 0x00u8, 1.0)
-}
-
 pub fn highlight_color() -> ui.Color {
     ui.Color.srgb(0xFFu8, 0xFFu8, 0x00u8, 1.0)
 }
@@ -346,7 +342,6 @@ pub fn body_font() -> ui.Font {
 
 test "overlay palette constants are exact" {
     assert ocr_color() == ui.Color.srgb(0xFFu8, 0x77u8, 0x77u8, 1.0)
-    assert screen_text_color() == ui.Color.srgb(0xFFu8, 0xA5u8, 0x00u8, 1.0)
     assert highlight_color() == ui.Color.srgb(0xFFu8, 0xFFu8, 0x00u8, 1.0)
     assert diff_red() == ui.Color.srgb(0xFFu8, 0x00u8, 0x00u8, 1.0)
     assert source_tint() == ui.Color.srgb(0x96u8, 0xCDu8, 0xFFu8, 1.0)

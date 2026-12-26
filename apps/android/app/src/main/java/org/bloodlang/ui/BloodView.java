@@ -576,6 +576,11 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             case KeyEvent.KEYCODE_DPAD_DOWN: key = 63233; break;
             case KeyEvent.KEYCODE_DPAD_LEFT: key = 63234; break;
             case KeyEvent.KEYCODE_DPAD_RIGHT: key = 63235; break;
+            case KeyEvent.KEYCODE_BUTTON_B: key = 97; break;
+            case KeyEvent.KEYCODE_BUTTON_L1: key = 102; break;
+            case KeyEvent.KEYCODE_BUTTON_R1: key = 103; break;
+            case KeyEvent.KEYCODE_BUTTON_L2: key = 104; break;
+            case KeyEvent.KEYCODE_BUTTON_R2: key = 105; break;
             default: return super.dispatchKeyEvent(e);
         }
         if (editor.hasFocus() && key != 9 && key != 27) return super.dispatchKeyEvent(e);

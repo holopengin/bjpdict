@@ -142,7 +142,6 @@ pub struct LineResult {
     pub overrides: std.Map<i32, (u32, f32)> = std.Map.new<i32, (u32, f32)>()
     pub seq_len_total: i32 = 0
     pub quad: Option<RotatedBox> = .None
-    pub from_screen_text: bool = false
     pub glyph_scale: f32 = 1.0
     pub char_scales: Option<Vec<f32>> = .None
 }

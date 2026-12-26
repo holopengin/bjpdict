@@ -548,6 +548,66 @@ int32_t bj_android_open_accessibility(void) {
     return ok;
 }
 
+int32_t bj_android_start_gloss_index(void) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "startGlossIndex", "()Z");
+        if (!clear_exc(env) && mid != NULL) {
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_share_rotate(int32_t clockwise) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "shareRotate", "(Z)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid, clockwise != 0 ? JNI_TRUE : JNI_FALSE);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_open_feedback(void) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "openFeedback", "()Z");
+        if (!clear_exc(env) && mid != NULL) {
+            ok = (*env)->CallStaticBooleanMethod(env, cls, mid);
+            if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
 int32_t bj_android_share_text(const uint8_t *text, size_t text_len) {
     bool attached = false;
     JNIEnv *env = bridge_env(&attached);

@@ -1,5 +1,5 @@
 /// Pure-Blood domain core: models, geometry, text/ruby/furigana, lookup,
-/// deinflection, formatting, overlay session, screen-text and settings.
+/// deinflection, formatting, overlay session and settings.
 Package {
     name: "jp.core"
     version: "0.1.0"

@@ -199,6 +199,21 @@ test "multiple entries rank within the fts candidate set" {
     }
 }
 
+test "indexed gloss search falls back to plain substring scan when fts prefix misses" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let did = db.insert_dictionary("JMdict", 0i32)?
+        let rows: [jp.core.DictionaryEntry; 1] = [
+            gt_entry(0i64, "小麦", "[\"wheat\"]", 0i32, did),
+        ]
+        db.insert_entries_with_gloss(rows, true)?
+        db.set_dictionary_gloss_indexed(did, true)?
+        let out = search_definitions(mut db, "heat", RESULT_LIMIT)?
+        assert gt_kanjis(out.view_of()) == ["小麦"]
+    }
+}
+
 test "gloss fallback ignores json markup keys" {
     provide { std.sys.MemFs } {
         let db = DictionaryDatabase.open_in_memory()?

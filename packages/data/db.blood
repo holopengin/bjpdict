@@ -738,6 +738,141 @@ pub fn DictionaryDatabase.find_by_definition_fts(
     db_entries_from(rs)
 }
 
+pub struct GlossCandidate {
+    pub entry: jp.core.DictionaryEntry
+    pub plain: str
+}
+
+priv fn db_finish_statement(move st: bsqlite.Statement, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    match bsqlite.Statement.finish(move st, mut db) {
+        .Closed => true
+        .Failed(_) => false
+        .WrongOwner(still) => match bsqlite.Statement.cancel(move still, mut db) {
+            .Closed => false
+            .Failed(_) => false
+            .WrongOwner(still2) => { let _ = bsqlite.internal.release_statement(move still2); false }
+        }
+    }
+}
+
+pub fn DictionaryDatabase.find_gloss_candidates_fts(
+    mut db: DictionaryDatabase,
+    fts_query: str,
+    limit: u64,
+) -> Vec<GlossCandidate> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rowids = db.inner.query_params(
+        "SELECT rowid FROM dictionary_gloss_fts
+         WHERE dictionary_gloss_fts MATCH ?1
+         LIMIT ?2",
+        [bsqlite.OwnedVal.text(fts_query), bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let n = rowids.len()
+    let out: Vec<GlossCandidate> = []
+    if n == 0u64 { return out }
+    // bsqlite does not push the join down into an FTS rowid range; probe each
+    // matched gloss row through the cached point-query path instead.
+    let st = db.inner.prepare(
+        "SELECT d.id, d.popularity, d.dictionary_id, g.text
+         FROM dictionary_gloss g
+         JOIN dictionary d ON d.id = g.entry_id
+         JOIN dictionary_meta m ON m.id = d.dictionary_id
+         WHERE g.id = ?1 AND m.enabled = 1 LIMIT 1"
+    )?
+    let run: Result<(), bsqlite.Error> = try {
+        let i: u64 = 0u64
+        while i < n {
+            let gid = db_col_i64(rowids, i, 0u64)
+            st.bind(1, bsqlite.OwnedVal.Int(gid))?
+            while st.step(mut db.inner)? == .Row {
+                let entry = jp.core.DictionaryEntry {
+                    id: st.column(0)?.as_i64() ?? 0i64,
+                    kanji: "".clone(),
+                    reading: "".clone(),
+                    definitions: "".clone(),
+                    rules: "".clone(),
+                    popularity: (st.column(1)?.as_i64() ?? 0i64).to_i32(),
+                    dictionary_id: st.column(2)?.as_i64() ?? 0i64,
+                    onyomi: .None,
+                    kunyomi: .None,
+                    jlpt: .None,
+                }
+                out.push(GlossCandidate { entry, plain: st.column(3)?.as_str() ?? "" })
+            }
+            st.reset(mut db.inner)?
+            i += 1u64
+        }
+        Result<(), bsqlite.Error>.Ok(())
+    } catch {
+        e => Result<(), bsqlite.Error>.Err(e)
+    }
+    let _ = db_finish_statement(move st, mut db.inner)
+    match run {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+    out
+}
+
+pub fn DictionaryDatabase.find_gloss_candidates_scan(
+    mut db: DictionaryDatabase,
+    query: str,
+    limit: u64,
+) -> Vec<GlossCandidate> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let needle = std.text.lower(query)
+    let rs = db.inner.query_params(
+        "SELECT d.id, d.kanji, d.reading, d.rules, d.popularity,
+                d.dictionary_id, d.onyomi, d.kunyomi, d.jlpt, g.text
+         FROM dictionary_gloss g
+         JOIN dictionary d ON d.id = g.entry_id
+         JOIN dictionary_meta m ON m.id = d.dictionary_id
+         WHERE m.enabled = 1
+           AND instr(lower(g.text), ?1) > 0
+         GROUP BY d.id
+         ORDER BY
+           instr(lower(g.text), ?1) ASC,
+           m.priority ASC,
+           d.popularity DESC
+         LIMIT ?2",
+        [bsqlite.OwnedVal.text(needle), bsqlite.OwnedVal.Int(limit.to_i64())],
+    )?
+    let out: Vec<GlossCandidate> = []
+    let i: u64 = 0u64
+    while i < rs.len() {
+        let entry = jp.core.DictionaryEntry {
+            id: db_col_i64(rs, i, 0u64),
+            kanji: db_col_text(rs, i, 1u64),
+            reading: db_col_text(rs, i, 2u64),
+            definitions: "".clone(),
+            rules: db_col_text(rs, i, 3u64),
+            popularity: db_col_i64(rs, i, 4u64).to_i32(),
+            dictionary_id: db_col_i64(rs, i, 5u64),
+            onyomi: db_col_opt_text(rs, i, 6u64),
+            kunyomi: db_col_opt_text(rs, i, 7u64),
+            jlpt: db_col_opt_text(rs, i, 8u64),
+        }
+        out.push(GlossCandidate { entry, plain: db_col_text(rs, i, 9u64) })
+        i += 1u64
+    }
+    out
+}
+
+pub fn DictionaryDatabase.find_entries_by_ids(
+    mut db: DictionaryDatabase,
+    ids: [i64],
+) -> Vec<jp.core.DictionaryEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<jp.core.DictionaryEntry> = []
+    for id in ids {
+        let rs = db.inner.query_params(
+            "SELECT id, kanji, reading, definitions, rules, popularity,
+                    dictionary_id, onyomi, kunyomi, jlpt
+             FROM dictionary WHERE id = ?1 LIMIT 1",
+            [bsqlite.OwnedVal.Int(id)],
+        )?
+        if rs.len() > 0u64 { out.push(db_entry_at(rs, 0u64)) }
+    }
+    out
+}
+
 pub fn DictionaryDatabase.insert_bookmark(
     mut db: DictionaryDatabase,
     kanji: str,

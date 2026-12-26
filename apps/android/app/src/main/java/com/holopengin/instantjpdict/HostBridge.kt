@@ -240,26 +240,78 @@ object HostBridge {
     @JvmStatic private external fun nativeCatalogVerifyImport(id: String): Boolean
     @JvmStatic private external fun nativeCatalogRemove(id: String): Boolean
     @JvmStatic private external fun nativeOcrRun(payload: ByteArray, host: Long, token: Long): Int
+    @JvmStatic private external fun nativeEnsureGlossIndex(): Boolean
     private val catalogWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bjp-catalog").apply { isDaemon = true }
     }
+    private val glossWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bjp-gloss-index").apply { isDaemon = true }
+    }
+    private var glossIndexBusy = false
+
+    @JvmStatic fun startGlossIndex(): Boolean {
+        synchronized(this) {
+            if (glossIndexBusy) return true
+            glossIndexBusy = true
+        }
+        return try {
+            glossWorker.execute {
+                try {
+                    nativeEnsureGlossIndex()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "gloss index worker failed", t)
+                } finally {
+                    synchronized(this) { glossIndexBusy = false }
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            synchronized(this) { glossIndexBusy = false }
+            Log.w(TAG, "gloss index worker rejected job", t)
+            false
+        }
+    }
+    private class OcrJob(val payload: ByteArray, val host: Long, val token: Long)
+    private val ocrLock = Object()
+    private var pendingOcr: OcrJob? = null
+    private var ocrActive = false
     private val ocrWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bjp-ocr").apply { isDaemon = true }
     }
 
     @JvmStatic fun startOcr(payload: ByteArray, host: Long, token: Long): Boolean {
-        return try {
-            ocrWorker.execute {
+        val copy = payload.clone()
+        synchronized(ocrLock) {
+            pendingOcr = OcrJob(copy, host, token)
+            if (!ocrActive) {
+                ocrActive = true
                 try {
-                    nativeOcrRun(payload, host, token)
+                    ocrWorker.execute { ocrDrain() }
                 } catch (t: Throwable) {
-                    Log.w(TAG, "OCR worker failed", t)
+                    ocrActive = false
+                    pendingOcr = null
+                    Log.w(TAG, "OCR worker rejected job", t)
+                    return false
                 }
             }
-            true
-        } catch (t: Throwable) {
-            Log.w(TAG, "OCR worker rejected job", t)
-            false
+        }
+        return true
+    }
+
+    private fun ocrDrain() {
+        while (true) {
+            val job: OcrJob? = synchronized(ocrLock) {
+                val next = pendingOcr
+                pendingOcr = null
+                if (next == null) ocrActive = false
+                next
+            }
+            if (job == null) return
+            try {
+                nativeOcrRun(job.payload, job.host, job.token)
+            } catch (t: Throwable) {
+                Log.w(TAG, "OCR worker failed", t)
+            }
         }
     }
 
@@ -359,6 +411,48 @@ object HostBridge {
         return out
     }
 
+    @JvmStatic fun encodeBitmapFrame(source: Bitmap): ByteArray? {
+        return try {
+            bitmapToFrame(source)
+        } catch (t: Throwable) {
+            Log.w(TAG, "frame encode failed", t)
+            null
+        }
+    }
+
+    private fun readStreamOrientation(uri: Uri): Int = try {
+        val ctx = appContext ?: return ExifInterface.ORIENTATION_NORMAL
+        ctx.contentResolver.openInputStream(uri)?.use {
+            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+    } catch (_: Throwable) {
+        ExifInterface.ORIENTATION_NORMAL
+    }
+
+    @JvmStatic fun decodeUriBitmap(uri: Uri, maxSide: Int): Bitmap? {
+        val ctx = appContext ?: return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val target = maxSide.coerceAtLeast(256)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (longest / sample > target) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = ctx.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return null
+            orientBitmap(raw, readStreamOrientation(uri))
+        } catch (t: Throwable) {
+            Log.w(TAG, "decode uri bitmap failed", t)
+            null
+        }
+    }
+
     @JvmStatic fun decodeFile(path: String): ByteArray? {
         return try {
             val raw = BitmapFactory.decodeFile(path) ?: return null
@@ -374,19 +468,23 @@ object HostBridge {
     }
 
     @JvmStatic fun decodeUriFrame(uri: Uri): ByteArray? {
-        val ctx = appContext ?: return null
         return try {
-            val raw = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
-            val orientation = try {
-                ctx.contentResolver.openInputStream(uri)?.use {
-                    ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-                } ?: ExifInterface.ORIENTATION_NORMAL
-            } catch (_: Throwable) { ExifInterface.ORIENTATION_NORMAL }
-            val bitmap = orientBitmap(raw, orientation)
+            val bitmap = decodeUriBitmap(uri, 2400) ?: return null
             bitmapToFrame(bitmap)
         } catch (t: Throwable) {
             Log.w(TAG, "decode uri failed", t)
             null
+        }
+    }
+
+    @JvmStatic fun shareRotate(clockwise: Boolean): Boolean {
+        return try {
+            val activity = currentActivity as? ShareImageActivity ?: return false
+            activity.requestRotate(clockwise)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "share rotate failed", t)
+            false
         }
     }
 
@@ -433,6 +531,37 @@ object HostBridge {
                 Log.w(TAG, "accessibility settings failed", t2)
                 false
             }
+        }
+    }
+
+    @JvmStatic fun globalGamepadShortcutEnabled(): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            val text = File(ctx.filesDir, "settings.json").readText()
+            org.json.JSONObject(text)
+                .optJSONObject("gamepad")
+                ?.optBoolean("global_shortcut_enabled", false) == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic fun openFeedback(): Boolean {
+        val ctx = currentActivity ?: appContext ?: return false
+        return try {
+            Feedback.launch(
+                ctx,
+                Feedback.emailIntent(
+                    ctx,
+                    subject = "InstantJPDict feedback",
+                    body = Feedback.feedbackBody(ctx),
+                ),
+                chooserTitle = "Send feedback",
+            )
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "feedback launch failed", t)
+            false
         }
     }
 

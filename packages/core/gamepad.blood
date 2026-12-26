@@ -82,6 +82,54 @@ pub fn is_handled_key_name(name: str) -> bool {
     resolve_gamepad_action(key, false) is .Some || resolve_gamepad_action(key, true) is .Some
 }
 
+/// Android `KeyEvent` key codes for the gamepad buttons the overlay accepts.
+pub const ANDROID_KEYCODE_BACK: i32 = 4i32
+pub const ANDROID_KEYCODE_DPAD_UP: i32 = 19i32
+pub const ANDROID_KEYCODE_DPAD_DOWN: i32 = 20i32
+pub const ANDROID_KEYCODE_DPAD_LEFT: i32 = 21i32
+pub const ANDROID_KEYCODE_DPAD_RIGHT: i32 = 22i32
+pub const ANDROID_KEYCODE_DPAD_CENTER: i32 = 23i32
+pub const ANDROID_KEYCODE_ENTER: i32 = 66i32
+pub const ANDROID_KEYCODE_BUTTON_A: i32 = 96i32
+pub const ANDROID_KEYCODE_BUTTON_B: i32 = 97i32
+pub const ANDROID_KEYCODE_BUTTON_L1: i32 = 102i32
+pub const ANDROID_KEYCODE_BUTTON_R1: i32 = 103i32
+pub const ANDROID_KEYCODE_BUTTON_L2: i32 = 104i32
+pub const ANDROID_KEYCODE_BUTTON_R2: i32 = 105i32
+pub const ANDROID_KEYCODE_ESCAPE: i32 = 111i32
+
+/// Map an Android hardware key code to the gamepad policy key.
+pub fn gamepad_key_from_android_code(code: i32) -> Option<GamepadKey> {
+    match code {
+        ANDROID_KEYCODE_DPAD_LEFT => .Some(.DpadLeft),
+        ANDROID_KEYCODE_DPAD_RIGHT => .Some(.DpadRight),
+        ANDROID_KEYCODE_DPAD_UP => .Some(.DpadUp),
+        ANDROID_KEYCODE_DPAD_DOWN => .Some(.DpadDown),
+        ANDROID_KEYCODE_DPAD_CENTER => .Some(.DpadCenter),
+        ANDROID_KEYCODE_ENTER => .Some(.Enter),
+        ANDROID_KEYCODE_ESCAPE => .Some(.Escape),
+        ANDROID_KEYCODE_BACK => .Some(.Back),
+        ANDROID_KEYCODE_BUTTON_A => .Some(.ButtonA),
+        ANDROID_KEYCODE_BUTTON_B => .Some(.ButtonB),
+        ANDROID_KEYCODE_BUTTON_L1 => .Some(.L1),
+        ANDROID_KEYCODE_BUTTON_L2 => .Some(.L2),
+        ANDROID_KEYCODE_BUTTON_R1 => .Some(.R1),
+        ANDROID_KEYCODE_BUTTON_R2 => .Some(.R2),
+        _ => .None,
+    }
+}
+
+pub fn resolve_gamepad_android_action(code: i32, layout_swap: bool) -> Option<GamepadAction> {
+    match gamepad_key_from_android_code(code) {
+        .Some(key) => resolve_gamepad_action(key, layout_swap),
+        .None => .None,
+    }
+}
+
+pub fn is_gamepad_android_code(code: i32) -> bool {
+    gamepad_key_from_android_code(code) is .Some(_)
+}
+
 /// `max(16, 1000 / rate)` with rate clamped to 1..=60.
 pub fn repeat_interval_ms(rate_hz: i32) -> u64 {
     let rate = if rate_hz < 1i32 { 1i32 } else if rate_hz > 60i32 { 60i32 } else { rate_hz }
@@ -140,6 +188,22 @@ test "android key names parse and unknowns fail" {
     assert resolve_gamepad_action_name("KEYCODE_HOME", false) is .None
     assert !is_handled_key_name("nonsense")
     assert is_handled_key_name("KEYCODE_BUTTON_A")
+}
+
+test "android key codes map through the layout swap" {
+    assert resolve_gamepad_android_action(96i32, false) == .Some(.Confirm)
+    assert resolve_gamepad_android_action(96i32, true) == .Some(.Back)
+    assert resolve_gamepad_android_action(97i32, false) == .Some(.Back)
+    assert resolve_gamepad_android_action(97i32, true) == .Some(.Confirm)
+    assert resolve_gamepad_android_action(19i32, false) == .Some(.NavigateUp)
+    assert resolve_gamepad_android_action(102i32, false) == .Some(.ScrollUp)
+    assert resolve_gamepad_android_action(105i32, false) == .Some(.ScrollDown)
+    assert resolve_gamepad_android_action(23i32, true) == .Some(.Confirm)
+    assert resolve_gamepad_android_action(66i32, true) == .Some(.Confirm)
+    assert resolve_gamepad_android_action(111i32, true) == .Some(.Back)
+    assert resolve_gamepad_android_action(3i32, false) is .None
+    assert is_gamepad_android_code(96i32)
+    assert !is_gamepad_android_code(3i32)
 }
 
 test "repeat interval clamps and default rate" {

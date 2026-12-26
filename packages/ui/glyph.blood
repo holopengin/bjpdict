@@ -9,7 +9,6 @@ pub struct GlyphLine {
     pub boxes: Vec<[f32; 4]> = []
     pub tilt: f32 = 0.0
     pub vertical: bool = false
-    pub screen_text: bool = false
     pub glyph_scale: f32 = 1.0
     pub char_scales: Vec<f32> = []
     pub half_width: Vec<bool> = []
@@ -45,7 +44,6 @@ pub fn glyph_line_from_result(index: u64, line: jp.core.LineResult) -> GlyphLine
         boxes,
         tilt: 0.0,
         vertical: line.is_vertical,
-        screen_text: false,
         glyph_scale: 1.0,
         char_scales: [],
         half_width: half,
@@ -384,7 +382,6 @@ pub fn glyph_layer(
                 let selected = model.is_selected(line.index, ci)
                 let color = if options.diff { diff_red() }
                     else if selected { highlight_color() }
-                    else if line.screen_text { screen_text_color() }
                     else { ocr_color() }
                 let face = glyph_face_for(options.face, selected, options.diff)
                 let font = ui.Font.aligned(

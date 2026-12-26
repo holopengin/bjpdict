@@ -30,6 +30,8 @@ pub enum OverlayAction {
     PointerMove { x: f32, y: f32 }
     PointerUp { x: f32, y: f32, copy_mod: bool }
     PointerCancel
+    /// Share-screen rotation chrome.
+    Rotate { clockwise: bool }
 }
 
 @derive(std.Eq)

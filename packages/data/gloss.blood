@@ -119,8 +119,7 @@ priv fn quick_hit(entry: jp.core.DictionaryEntry, needle: str) -> Option<QuickHi
     })
 }
 
-priv fn gloss_hit(entry: jp.core.DictionaryEntry, normalized_query: str) -> Option<Hit> {
-    let plain = jp.core.plain_text(entry.definitions)
+priv fn gloss_hit_plain(entry: jp.core.DictionaryEntry, plain: str, normalized_query: str) -> Option<Hit> {
     if plain.len == 0u64 { return .None }
     let lower = std.text.lower(plain)
     let index_opt: Option<u64> = try {
@@ -132,7 +131,7 @@ priv fn gloss_hit(entry: jp.core.DictionaryEntry, normalized_query: str) -> Opti
     let prefix = lower[0u64..index].clone()
     let sense_index: u64 = 0u64
     for c: u32 in prefix.chars() { if c == 0x0Au32 { sense_index += 1u64 } }
-    let exactness: u8 = if gloss_has_exact_line(plain, normalized_query) {
+    let exactness: u8 = if gloss_has_exact_line_lower(lower, normalized_query) {
         3u8
     } else if gloss_is_whole_word(lower, index, normalized_query.len) {
         2u8
@@ -148,9 +147,14 @@ priv fn gloss_hit(entry: jp.core.DictionaryEntry, normalized_query: str) -> Opti
     })
 }
 
-priv fn gloss_has_exact_line(plain: str, normalized_query: str) -> bool {
-    for line in std.text.lines(plain) {
-        if std.text.lower(std.text.trim(line)) == normalized_query {
+priv fn gloss_hit(entry: jp.core.DictionaryEntry, normalized_query: str) -> Option<Hit> {
+    let plain = jp.core.plain_text(entry.definitions)
+    gloss_hit_plain(entry, plain, normalized_query)
+}
+
+priv fn gloss_has_exact_line_lower(lower: str, normalized_query: str) -> bool {
+    for line in std.text.lines(lower) {
+        if std.text.trim(line) == normalized_query {
             return true
         }
     }
@@ -243,6 +247,48 @@ pub fn rank(entries: [jp.core.DictionaryEntry], query: str, limit: u64) -> Vec<j
     out
 }
 
+/// Rank FTS candidates using the already-flattened gloss text stored beside
+/// each entry, returning just the winning entry ids in display order.
+pub fn rank_candidate_ids(
+    candidates: [GlossCandidate],
+    query: str,
+    limit: u64,
+) -> Vec<i64> {
+    let Some(needle) = normalize_query(query) else { return [] }
+    if candidates.len == 0u64 || limit == 0u64 { return [] }
+    let index_of: std.Map<str, u64> = std.Map.new<str, u64>()
+    let hits: Vec<Hit> = []
+    for cand in candidates {
+        let hit_opt = gloss_hit_plain(cand.entry.clone(), cand.plain, needle)
+        let Some(h) = hit_opt else { continue }
+        let key = if cand.entry.id != 0i64 {
+            "id:${cand.entry.id}"
+        } else {
+            "row:${cand.entry.kanji}\u{0}${cand.entry.reading}\u{0}${cand.entry.dictionary_id}"
+        }
+        match index_of.lookup(key.clone()) {
+            .Some(idx) => {
+                if compare_hits(h.clone(), hits[idx].clone()) is .Less {
+                    hits[idx] = h
+                }
+            }
+            .None => {
+                index_of.insert(key, hits.len())
+                hits.push(h)
+            }
+        }
+    }
+    hits.sort_by(|a: Hit, b: Hit| -> std.Ordering { compare_hits(a, b) })
+    let out: Vec<i64> = []
+    let take = if hits.len() < limit { hits.len() } else { limit }
+    let i: u64 = 0u64
+    while i < take {
+        out.push(hits[i].entry.id)
+        i += 1u64
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Database-backed gloss index and search
 // ---------------------------------------------------------------------------
@@ -294,33 +340,44 @@ pub fn search_definitions(
     } catch {
         e => true,
     }
-    let used_fts: bool = false
-    let candidates: Vec<jp.core.DictionaryEntry> = []
+    let ranked: Vec<jp.core.DictionaryEntry> = []
     if !indexing_pending {
+        let mut_candidates: Vec<GlossCandidate> = []
         match fts_query(normalized) {
             .Some(fts) => {
-                let indexed = db.find_by_definition_fts(fts, CANDIDATE_LIMIT)?
-                if indexed.len() > 0u64 {
-                    for e in indexed { candidates.push(e.clone()) }
-                    used_fts = true
-                }
+                mut_candidates = db.find_gloss_candidates_fts(fts, CANDIDATE_LIMIT)?
             }
             .None => (),
         }
-    }
-    if candidates.len() == 0u64 {
+        if mut_candidates.len() > 0u64 {
+            let ids = rank_candidate_ids(mut_candidates.view_of(), normalized, limit)
+            if ids.len() > 0u64 {
+                let full = db.find_entries_by_ids(ids.view_of())?
+                for e in full { ranked.push(e.clone()) }
+            }
+        }
+        if ranked.len() == 0u64 {
+            let scanned = db.find_gloss_candidates_scan(normalized, CANDIDATE_LIMIT)?
+            if scanned.len() > 0u64 {
+                let ids = rank_candidate_ids(scanned.view_of(), normalized, limit)
+                if ids.len() > 0u64 {
+                    let full = db.find_entries_by_ids(ids.view_of())?
+                    for e in full { ranked.push(e.clone()) }
+                }
+            }
+        }
+    } else {
         let scanned = db.find_by_definition_scan(normalized, CANDIDATE_LIMIT)?
-        for e in scanned { candidates.push(e.clone()) }
-    }
-    let ranked = rank(candidates.view_of(), normalized, limit)
-    if ranked.len() == 0u64 && used_fts {
-        let scanned = db.find_by_definition_scan(normalized, CANDIDATE_LIMIT)?
-        ranked = rank(scanned.view_of(), normalized, limit)
-    }
-    if ranked.len() < FALLBACK_MIN_RESULTS {
-        let fallback_rows = db.find_by_definition_excluding_keys(normalized, CANDIDATE_LIMIT)?
-        let fallback = rank(fallback_rows.view_of(), normalized, limit)
-        if fallback.len() > ranked.len() { ranked = fallback }
+        let scan_ranked = rank(scanned.view_of(), normalized, limit)
+        for e in scan_ranked { ranked.push(e.clone()) }
+        if ranked.len() < FALLBACK_MIN_RESULTS {
+            let fallback_rows = db.find_by_definition_excluding_keys(normalized, CANDIDATE_LIMIT)?
+            let fallback = rank(fallback_rows.view_of(), normalized, limit)
+            if fallback.len() > ranked.len() {
+                ranked.clear()
+                for e in fallback { ranked.push(e.clone()) }
+            }
+        }
     }
     ranked
 }

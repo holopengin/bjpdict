@@ -277,27 +277,6 @@ pub fn debug_modal_node(s: AppState) -> jp.ui.AppNode {
         false,
     ))
 
-    children.push(text_node_style("debug-text-source-label", "Capture text source", "label"))
-    children.push(radio_node_sub(
-        "debug:mode:ocr",
-        "OCR only",
-        s.settings.screen_text_mode == "ocr",
-        "Always recognise; never use the app's text. Recommended.",
-    ))
-    children.push(radio_node_sub(
-        "debug:mode:auto",
-        "Auto (experimental)",
-        s.settings.screen_text_mode == "auto",
-        "Experimental. Prefer the app's text; recognise the rest.",
-    ))
-    children.push(radio_node_sub(
-        "debug:mode:nodes",
-        "App text only (experimental)",
-        s.settings.screen_text_mode == "nodes",
-        "Experimental. Never recognise; anything the app doesn't cover is not shown. Screens with no app text still use OCR.",
-    ))
-    children.push(text_node_style("debug-mode-note", "Takes effect on the next capture.", "caption"))
-
     children.push(text_node_style("debug-params-label", "OCR parameters", "label"))
     children.push(text_node_style(
         "debug-params-note",
@@ -393,13 +372,6 @@ pub fn app_debug_click(
         } else if sub == "bloody_ui" {
             settings.bloody_ui = !settings.bloody_ui
         }
-        return (AppState { settings, ..cur }, effects)
-    }
-    if id.starts_with("debug:mode:") {
-        let mode = id[11u64..id.len].clone()
-        let accepted = mode == "ocr" || mode == "auto" || mode == "nodes"
-        let stored = if accepted { mode } else { "auto".clone() }
-        let settings = jp.data.AppSettings { screen_text_mode: stored, ..cur.settings.clone() }
         return (AppState { settings, ..cur }, effects)
     }
     if id.starts_with("debug:tuning:") {
@@ -699,6 +671,4 @@ test "gamepad and debug actions clamp and reset settings" {
     assert s.settings.ocr_tuning.det_thresh == 0.25
     assert !s.settings.double_tap_zoom
     assert s.toast == .Some("All tuning reset to defaults")
-    let (s, _) = app_debug_click(s, "debug:mode:nodes".clone(), false, 0.0)
-    assert s.settings.screen_text_mode == "nodes"
 }

@@ -46,6 +46,7 @@ pub enum Effect {
     Clipboard { value: str, label: str }
     Toast { text: str }
     PersistBookmark { candidate: BookmarkCandidate, saved: bool }
+    RotateShare { clockwise: bool }
 }
 
 pub struct LookupPlan {
@@ -235,7 +236,6 @@ pub struct SnapshotLine {
     pub quad: Option<RotatedBox>
     pub tilt: f32
     pub vertical: bool
-    pub screen_text: bool
     pub glyph_scale: f32
     pub char_scales: Vec<f32>
     pub half_width: Vec<bool>
@@ -1667,7 +1667,6 @@ pub fn OverlaySession.view_snapshot(s: OverlaySession) -> ViewSnapshot {
             quad: line.quad,
             tilt: line.tilt_deg(),
             vertical: line.is_vertical,
-            screen_text: line.from_screen_text,
             glyph_scale: line.glyph_scale,
             char_scales,
             half_width,
@@ -2033,8 +2032,6 @@ priv fn os_json_snapshot_line(line: SnapshotLine) -> str {
     out.push(std.json.encode(line.tilt))
     out.push(",\"vertical\":")
     out.push(std.json.encode(line.vertical))
-    out.push(",\"screenText\":")
-    out.push(std.json.encode(line.screen_text))
     out.push(",\"glyphScale\":")
     out.push(std.json.encode(line.glyph_scale))
     out.push(",\"charScales\":[")
