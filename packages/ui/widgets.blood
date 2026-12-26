@@ -48,6 +48,44 @@ priv fn blood_smooth(t: f32) -> f32 {
     c * c * (3.0 - 2.0 * c)
 }
 
+priv fn blood_trail(
+    mut c: ui.canvas.Ctx,
+    x: f32,
+    top: f32,
+    len: f32,
+    width: f32,
+    ink: ui.Color,
+) {
+    if len <= 0.15 || width <= 0.05 { return }
+    let st = ui.canvas.StrokeStyle {
+        width,
+        ink,
+        caps: ui.CAP_ROUND,
+    }
+    c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, top + len), st)
+    // Organic fillet radius between the trail and the spawning surface, proportional to its length.
+    let r = len * 0.35
+    if r > 0.4 {
+        let fil_st = ui.canvas.StrokeStyle {
+            width: width * 0.88,
+            ink,
+            caps: ui.CAP_ROUND,
+        }
+        c.quad_bezier(
+            ui.canvas.Pt.new(x - r, top),
+            ui.canvas.Pt.new(x, top),
+            ui.canvas.Pt.new(x, top + r),
+            fil_st,
+        )
+        c.quad_bezier(
+            ui.canvas.Pt.new(x + r, top),
+            ui.canvas.Pt.new(x, top),
+            ui.canvas.Pt.new(x, top + r),
+            fil_st,
+        )
+    }
+}
+
 pub fn blood_drips<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -69,8 +107,10 @@ pub fn blood_drips<Msg>(
             else { 3u64 }
         let top = if h > 1.0 { h - 1.0 } else { 0.0 }
         let canvas_bottom = h + BLOOD_DRIP_EXTENT
-        let grow_end: f32 = 0.54
-        let fall_end: f32 = 0.66
+        let grow_end: f32 = 0.48
+        let fall_end: f32 = 0.60
+        let retract_start: f32 = grow_end + 0.02
+        let retract_end: f32 = 0.82
         let i: u64 = 0u64
         while i < count {
             let h1 = blood_mix(seed, i.to_u32())
@@ -85,7 +125,7 @@ pub fn blood_drips<Msg>(
             let hx = blood_mix(hc, 0xA511E9B3u32)
             let frac = (hc % 1000u32).to_f32() / 1000.0
             let x = if w > 8.0 { 3.0 + frac * (w - 6.0) } else { w * 0.5 }
-            let max_len = 5.0 + ((hx % 100u32).to_f32() / 100.0) * (BLOOD_DRIP_EXTENT - 10.0)
+            let max_len = 4.0 + ((hx % 100u32).to_f32() / 100.0) * 8.5
             let sw = 1.6 + (((hx >> 8u32) % 100u32).to_f32() / 100.0) * 1.9
             let bead = ui.canvas.StrokeStyle {
                 width: sw + 1.8,
@@ -99,12 +139,7 @@ pub fn blood_drips<Msg>(
                 let grow = blood_smooth(local / grow_end)
                 let head_y = top + max_len * grow
                 if head_y > top + 0.5 {
-                    let trail = ui.canvas.StrokeStyle {
-                        width: sw,
-                        ink: accent,
-                        caps: ui.CAP_ROUND,
-                    }
-                    c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, head_y), trail)
+                    blood_trail(mut c, x, top, head_y - top, sw, accent)
                     let drop = ui.canvas.StrokeStyle {
                         width: sw + 1.4,
                         ink: accent,
@@ -133,21 +168,15 @@ pub fn blood_drips<Msg>(
                         )
                     }
                 }
-                let retract_t = if local > grow_end + 0.1 {
-                    (local - grow_end - 0.1) / (1.0 - grow_end - 0.1)
+                let retract_t = if local > retract_start {
+                    (local - retract_start) / (retract_end - retract_start)
                 } else { 0.0 }
                 // Ease-out quad: trail snaps upward quickly, then settles slowly into the bead.
-                let inv = 1.0 - retract_t
-                let retract = 1.0 - inv * inv
-                let trail_len = max_len * inv * inv
-                if trail_len > 0.4 {
-                    let trail = ui.canvas.StrokeStyle {
-                        width: sw * (1.0 - retract * 0.2),
-                        ink: ui.Color.scale_alpha(accent, 1.0 - retract * 0.2),
-                        caps: ui.CAP_ROUND,
-                    }
-                    c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, top + trail_len), trail)
-                }
+                // Length, width and fillet all scale together so the trail shrinks away smoothly.
+                let inv = if retract_t >= 1.0 { 0.0 } else { 1.0 - retract_t }
+                let scale = inv * inv
+                let trail_len = max_len * scale
+                blood_trail(mut c, x, top, trail_len, sw * scale, accent)
             }
             i += 1u64
         }
