@@ -106,6 +106,8 @@ pub fn blood_drips<Msg>(
             else if w >= 28.0 { 5u64 }
             else { 3u64 }
         let top = if h > 1.0 { h - 1.0 } else { 0.0 }
+        // Clip to the spawning surface edge so beads and fillets never poke above it.
+        c.set_clip(ui.Rect.new(0.0, top, w, total_h - top))
         let canvas_bottom = h + BLOOD_DRIP_EXTENT
         let grow_end: f32 = 0.48
         let fall_end: f32 = 0.60
