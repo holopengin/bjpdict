@@ -136,8 +136,10 @@ pub fn blood_drips<Msg>(
                 let retract_t = if local > grow_end + 0.1 {
                     (local - grow_end - 0.1) / (1.0 - grow_end - 0.1)
                 } else { 0.0 }
-                let retract = blood_smooth(retract_t)
-                let trail_len = max_len * (1.0 - retract)
+                // Ease-out quad: trail snaps upward quickly, then settles slowly into the bead.
+                let inv = 1.0 - retract_t
+                let retract = 1.0 - inv * inv
+                let trail_len = max_len * inv * inv
                 if trail_len > 0.4 {
                     let trail = ui.canvas.StrokeStyle {
                         width: sw * (1.0 - retract * 0.2),
