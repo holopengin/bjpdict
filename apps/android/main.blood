@@ -1775,6 +1775,12 @@ pub fn android_event(
     }
 }
 
+priv fn home_animating(app: jp.app.AppState, now_ns: u64) -> bool {
+    app.toast is .Some(_)
+        || app.settings.bloody_ui
+        || jp.app.app_spray_active(app, now_ns)
+}
+
 priv fn handle_home_event(
     handle: u64,
     mut state: AndroidHostState,
@@ -1813,7 +1819,7 @@ priv fn handle_home_event(
         apply_edges(mut state, text, a)
         let req = match state.surface_app.take() {
             .Some(s) => {
-                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
+                let r = home_requests(s, 0u32, state.home.dirty, state.home.app.screen, home_animating(state.home.app.clone(), now_ns))
                 state.surface_app = .Some(s)
                 r
             }
@@ -1832,7 +1838,7 @@ priv fn handle_home_event(
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     if kind == ui.android.EV_ACCESS {
         let _ = ui.android.Surface.reader_enabled(mut surface, ev)
-        let req = home_requests(surface, 0u32, true, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
+        let req = home_requests(surface, 0u32, true, state.home.app.screen, home_animating(state.home.app.clone(), now_ns))
         state.surface_app = .Some(surface)
         return req
     }
@@ -1852,7 +1858,7 @@ priv fn handle_home_event(
                 surface.inner.window.invalidate()
             }
         }
-        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, home_animating(state.home.app.clone(), now_ns))
         state.surface_app = .Some(surface)
         return req
     }
@@ -1868,7 +1874,7 @@ priv fn handle_home_event(
         }
         sync_home_toast(mut state, now_ns)
         ensure_license_logo(mut state, handle)
-        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui)
+        let req = home_requests(surface, if state.editor_active { 1u32 } else { 0u32 }, false, state.home.app.screen, home_animating(state.home.app.clone(), now_ns))
         state.surface_app = .Some(surface)
         return req
     }
@@ -1878,7 +1884,7 @@ priv fn handle_home_event(
     ensure_license_logo(mut state, handle)
     state.home = sync_manual_editor(state.home.clone())
     let wants_paint = surface.inner.window.wants_frame()
-    let animating = state.home.app.settings.bloody_ui
+    let animating = state.home.app.settings.bloody_ui || jp.app.app_spray_active(state.home.app.clone(), now_ns)
     if kind == ui.engine.EV_TICK && (state.home.dirty || wants_paint || animating) {
         if state.home.dirty || animating { surface.inner.window.invalidate() }
         state.home.dirty = false
@@ -1896,7 +1902,7 @@ priv fn handle_home_event(
         if state.editor_active { 1u32 } else { 0u32 },
         state.home.dirty,
         state.home.app.screen,
-        state.home.app.toast is .Some(_) || state.home.app.settings.bloody_ui,
+        home_animating(state.home.app.clone(), now_ns),
     )
     let req = if kind == ui.engine.EV_DOWN
         && state.home.app.screen == .Manager

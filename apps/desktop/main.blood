@@ -274,6 +274,7 @@ fn launcher_process(
         let click_id: str = match action {
             .Noop => "".clone(),
             .Click { id } => id.clone(),
+            .Toggle { id } => id.clone(),
             .ClickValue { .. } => "".clone(),
             .SetText { .. } => "".clone(),
             .DragHandle { .. } => "".clone(),
@@ -490,8 +491,9 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
             let busy = mut_state.app.catalog.busy.len() > 0u64
             let toast_active = mut_state.app.toast is .Some(_)
             let bloody = mut_state.app.settings.bloody_ui
-            if bloody { r.invalidate(ui.app.MAIN) }
-            r.set_idle_wait_ms(if bloody { 16u64 } else if busy || toast_active { 30u64 } else { 60_000u64 })
+            let spraying = jp.app.app_spray_active(mut_state.app.clone(), now)
+            if bloody || spraying { r.invalidate(ui.app.MAIN) }
+            r.set_idle_wait_ms(if bloody || spraying { 16u64 } else if busy || toast_active { 30u64 } else { 60_000u64 })
             let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
             if !alive { break }
             let batch: Vec<CatalogJobEvent> = []

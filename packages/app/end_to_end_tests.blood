@@ -117,6 +117,24 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
 
         // Home settings persist to settings.json; debug tuning clamps/reset;
         // licences parse and render the bundled notice.
+        let bloody_on = AppState {
+            settings: jp.data.AppSettings { bloody_ui: true, ..app.settings.clone() },
+            ..app.clone()
+        }
+        let (toggled, _) = app_dispatch(mut db, bloody_on, jp.ui.AppAction.Toggle { id: "pitch".clone() })
+        assert toggled.settings.pitch_accent && toggled.spray_id == "pitch" && toggled.spray_start_ns > 0u64
+        assert app_spray_active(toggled.clone(), toggled.spray_start_ns + 1u64)
+        assert !app_spray_active(toggled.clone(), toggled.spray_start_ns + jp.ui.BLOOD_SPRAY_DURATION_NS)
+        let (toggled_off, _) = app_dispatch(mut db, toggled.clone(), jp.ui.AppAction.Toggle { id: "pitch".clone() })
+        assert !toggled_off.settings.pitch_accent && toggled_off.spray_id == "pitch"
+        let quiet = AppState {
+            settings: jp.data.AppSettings { bloody_ui: false, ..toggled_off.settings.clone() },
+            spray_id: "".clone(),
+            spray_start_ns: 0u64,
+            ..toggled_off.clone()
+        }
+        let (quiet_toggled, _) = app_dispatch(mut db, quiet, jp.ui.AppAction.Toggle { id: "pitch".clone() })
+        assert quiet_toggled.spray_id.len() == 0u64 && quiet_toggled.spray_start_ns == 0u64
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "pitch".clone() })
         assert app.settings.pitch_accent
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "furigana".clone() })

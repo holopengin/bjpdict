@@ -90,6 +90,10 @@ pub struct AppState {
     pub toast: Option<str> = .None
     /// Host-monotonic deadline for clearing `toast`; 0 means unset.
     pub toast_expires_ns: u64 = 0u64
+    /// Control that should play the one-shot blood spray after a toggle.
+    pub spray_id: str = ""
+    /// Host-monotonic start time of the spray; 0 means no recent toggle.
+    pub spray_start_ns: u64 = 0u64
     /// Uploaded Blood logo for the attribution screen (host-owned texture).
     pub license_logo: Option<ui.ImageId> = .None
     /// Consecutive clicks on the Blood logo in attribution.
@@ -132,6 +136,13 @@ pub fn app_toast_sync(s: AppState, now_ns: u64) -> AppState {
         return AppState { toast: .None, toast_expires_ns: 0u64, ..s.clone() }
     }
     s.clone()
+}
+
+/// Whether the one-shot toggle spray is still playing at `now_ns`.
+pub fn app_spray_active(s: AppState, now_ns: u64) -> bool {
+    if s.spray_id.len() == 0u64 || s.spray_start_ns == 0u64 { return false }
+    if now_ns < s.spray_start_ns { return false }
+    now_ns < std.u64.saturating_add(s.spray_start_ns, jp.ui.BLOOD_SPRAY_DURATION_NS)
 }
 
 pub fn app_effective_screen(s: AppState) -> AppScreen {
@@ -267,6 +278,9 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
             status: s.manual.status.clone(),
             toast: s.toast.clone(),
             dark: s.dark,
+            bloody_ui: s.settings.bloody_ui,
+            spray_id: s.spray_id.clone(),
+            spray_start_ns: s.spray_start_ns,
             fab: .None,
             nodes,
             modal: .None,
@@ -296,6 +310,8 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
         dark: s.dark,
         mobile: s.mobile,
         bloody_ui: s.settings.bloody_ui,
+        spray_id: s.spray_id.clone(),
+        spray_start_ns: s.spray_start_ns,
         fab: if s.mobile { .Some(app_fab()) } else { .None },
         nodes: home_nodes(s),
         modal,

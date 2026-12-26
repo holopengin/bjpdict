@@ -88,6 +88,17 @@ pub fn app_dispatch(
     let (next, effects) = match action {
         .Noop => (cur.clone(), noop_effects),
         .Click { id } => app_dispatch_click(mut db, cur.clone(), id),
+        .Toggle { id } => {
+            let (result, effects) = app_dispatch_click(mut db, cur.clone(), id.clone());
+            let next = if cur.settings.bloody_ui || result.settings.bloody_ui {
+                let now = std.sys.Clock.now();
+                let stamp = if now == 0u64 { 1u64 } else { now };
+                AppState { spray_id: id.clone(), spray_start_ns: stamp, ..result }
+            } else {
+                result
+            };
+            (next, effects)
+        }
         .ClickValue { id, value } => app_dispatch_value(mut db, cur.clone(), id, value),
         .SetText { id, text } => {
             let empty_effects: Vec<AppEffect> = []

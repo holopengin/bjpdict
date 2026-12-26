@@ -22,6 +22,8 @@ pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
 }
 
 pub const BLOOD_DRIP_EXTENT: f32 = 22.0;
+pub const BLOOD_SPRAY_EXTENT: f32 = 32.0;
+pub const BLOOD_SPRAY_DURATION_NS: u64 = 560_000_000u64;
 
 pub fn blood_seed(key: str) -> u32 {
     let h: u64 = 14695981039346656037u64
@@ -46,6 +48,17 @@ priv fn blood_mix(a: u32, b: u32) -> u32 {
 priv fn blood_smooth(t: f32) -> f32 {
     let c = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
     c * c * (3.0 - 2.0 * c)
+}
+
+priv fn blood_clamp01(v: f32) -> f32 {
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+priv fn blood_spray_progress(start_ns: u64, now_ns: u64) -> f32 {
+    if start_ns == 0u64 || now_ns < start_ns { return -1.0 }
+    let elapsed = now_ns - start_ns
+    if elapsed >= BLOOD_SPRAY_DURATION_NS { return -1.0 }
+    (elapsed.to_f64() / BLOOD_SPRAY_DURATION_NS.to_f64()).to_f32()
 }
 
 priv fn blood_trail(
@@ -202,6 +215,100 @@ pub fn blood_drips<Msg>(
     })
 }
 
+pub fn blood_spray<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    height: f32,
+    accent: ui.Color,
+    seed: u32,
+    surface_radius: f32,
+    progress: f32,
+) {
+    if !(progress >= 0.0) || progress >= 1.0 { return }
+    let w = if std.f32.is_finite(width) && width > 2.0 { width } else { 2.0 }
+    let h = if std.f32.is_finite(height) && height > 0.0 { height } else { 0.0 }
+    let corner = if std.f32.is_finite(surface_radius) && surface_radius > 0.0 {
+        std.f32.min(surface_radius, w * 0.5)
+    } else { 0.0 }
+    let flat_left = corner
+    let flat_right = w - corner
+    let surface_len = if flat_right > flat_left { flat_right - flat_left } else { 0.0 }
+    let count_raw = std.f32.round(surface_len / 3.0).to_u64() + 5u64
+    let count: u64 = if count_raw < 5u64 { 5u64 }
+        else if count_raw > 18u64 { 18u64 }
+        else { count_raw }
+    let p = blood_clamp01(progress)
+    let top = if h > 1.0 { h - 1.0 } else { 0.0 }
+    let total_h = h + BLOOD_SPRAY_EXTENT
+    let spray_seed = blood_mix(seed, 0x51A7B10Du32)
+    v.canvas(key, ui.Size { w, h: total_h }, |mut c, _t| {
+        // Keep every droplet below the spawning edge, like the drip canvas.
+        c.set_clip(ui.Rect.new(0.0, top, w, total_h - top))
+        let i: u64 = 0u64
+        while i < count {
+            let h1 = blood_mix(spray_seed, i.to_u32())
+            let h2 = blood_mix(h1, 0x7F4A7C15u32)
+            let frac = (h1 % 1000u32).to_f32() / 1000.0
+            let frac2 = ((h2 >> 16u32) % 1000u32).to_f32() / 1000.0
+            let sw = 1.25 + ((h2 % 1000u32).to_f32() / 1000.0) * 1.85
+            let edge_pad = corner + sw * 0.5 + 0.5
+            let spawn_l = edge_pad
+            let spawn_r = w - edge_pad
+            let x0 = if spawn_r > spawn_l + 0.5 {
+                spawn_l + frac * (spawn_r - spawn_l)
+            } else {
+                w * 0.5
+            }
+            let side = (((h1 >> 10u32) % 1000u32).to_f32() / 1000.0) * 2.0 - 1.0
+            let spread = w * 0.22 + 3.0
+            let dx = side * spread * (0.45 + frac2 * 0.55)
+            let raw_x = x0 + dx
+            let x_end = if raw_x < 1.5 { 1.5 }
+                else if raw_x > w - 1.5 { w - 1.5 }
+                else { raw_x }
+            let dy = 8.0 + ((h2 >> 20u32) % 1000u32).to_f32() / 1000.0 * (BLOOD_SPRAY_EXTENT - 6.0)
+            let delay = frac2 * 0.16
+            if p > delay {
+                let local = (p - delay) / (1.0 - delay)
+                let u = blood_clamp01(local)
+                let streak = 0.13 + frac * 0.08
+                let prev = if u > streak { u - streak } else { 0.0 }
+                // Drops shoot sideways early, then gravity pulls them down and they fade.
+                let eu = 1.0 - (1.0 - u) * (1.0 - u)
+                let ep = 1.0 - (1.0 - prev) * (1.0 - prev)
+                let x = x0 + (x_end - x0) * eu
+                let xp = x0 + (x_end - x0) * ep
+                let y = top + dy * (0.35 * u + 0.65 * u * u)
+                let yp = top + dy * (0.35 * prev + 0.65 * prev * prev)
+                let fade_start: f32 = 0.55
+                let fade = if u <= fade_start { 1.0 } else {
+                    1.0 - blood_smooth((u - fade_start) / (1.0 - fade_start))
+                }
+                if fade > 0.02 {
+                    let ink = ui.Color.with_alpha(accent, 0.95 * fade)
+                    let tail_w = sw * (0.35 + 0.55 * (1.0 - u))
+                    let tail_st = ui.canvas.StrokeStyle {
+                        width: tail_w,
+                        ink,
+                        caps: ui.CAP_ROUND,
+                    }
+                    c.line(ui.canvas.Pt.new(xp, yp), ui.canvas.Pt.new(x, y), tail_st)
+                    let bead_w = sw * (0.65 + 0.35 * (1.0 - u))
+                    let bead_st = ui.canvas.StrokeStyle {
+                        width: bead_w,
+                        ink: ui.Color.with_alpha(accent, fade),
+                        caps: ui.CAP_ROUND,
+                    }
+                    let r = bead_w * 0.32
+                    c.line(ui.canvas.Pt.new(x, y - r), ui.canvas.Pt.new(x, y + r), bead_st)
+                }
+            }
+            i += 1u64
+        }
+    })
+}
+
 pub fn circle_button<Msg>(mut v: ui.View<Msg>, key: str, icon: str, size: f32, theme: Theme, move msg: Msg) {
     let icon_pt = if size * 0.45 > 12.0 { size * 0.45 } else { 12.0 }
     let st = v.style(ui.Style {
@@ -270,15 +377,31 @@ priv fn switch_inner<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme: T
     })
 }
 
-pub fn switch_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, checked: bool, theme: Theme, accent: ui.Color, bloody: bool) {
-    if checked && bloody {
+pub fn switch_control<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    seed_key: str,
+    checked: bool,
+    theme: Theme,
+    accent: ui.Color,
+    bloody: bool,
+    spray_start_ns: u64 = 0u64,
+) {
+    let show_drip = checked && bloody
+    let spray_p = blood_spray_progress(spray_start_ns, v.now_ns)
+    if show_drip || spray_p >= 0.0 {
         let outer_key = "${key}-blood".clone()
         let g = v.open_stack(outer_key, ui.Box {
             w: .Fixed { pt: CONTROL_SWITCH_WIDTH },
             h: .Fixed { pt: CONTROL_SWITCH_HEIGHT },
         })
-        blood_drips(mut v, "drip", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed("${seed_key}:${key}".clone()), 11.0)
+        if show_drip {
+            blood_drips(mut v, "drip", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed("${seed_key}:${key}".clone()), 11.0)
+        }
         switch_inner(mut v, key.clone(), checked, theme, accent)
+        if spray_p >= 0.0 {
+            blood_spray(mut v, "spray", CONTROL_SWITCH_WIDTH, CONTROL_SWITCH_HEIGHT, accent, blood_seed("${seed_key}:${key}".clone()), 11.0, spray_p)
+        }
         v.end(move g)
     } else {
         switch_inner(mut v, key.clone(), checked, theme, accent)
@@ -310,15 +433,31 @@ priv fn radio_inner<Msg>(mut v: ui.View<Msg>, key: str, selected: bool, theme: T
     })
 }
 
-pub fn radio_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, selected: bool, theme: Theme, accent: ui.Color, bloody: bool) {
-    if selected && bloody {
+pub fn radio_control<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    seed_key: str,
+    selected: bool,
+    theme: Theme,
+    accent: ui.Color,
+    bloody: bool,
+    spray_start_ns: u64 = 0u64,
+) {
+    let show_drip = selected && bloody
+    let spray_p = blood_spray_progress(spray_start_ns, v.now_ns)
+    if show_drip || spray_p >= 0.0 {
         let outer_key = "${key}-blood".clone()
         let g = v.open_stack(outer_key, ui.Box {
             w: .Fixed { pt: CONTROL_RADIO_SIZE },
             h: .Fixed { pt: CONTROL_RADIO_SIZE },
         })
-        blood_drips(mut v, "drip", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed("${seed_key}:${key}".clone()), CONTROL_RADIO_SIZE * 0.5)
+        if show_drip {
+            blood_drips(mut v, "drip", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed("${seed_key}:${key}".clone()), CONTROL_RADIO_SIZE * 0.5)
+        }
         radio_inner(mut v, key.clone(), selected, theme, accent)
+        if spray_p >= 0.0 {
+            blood_spray(mut v, "spray", CONTROL_RADIO_SIZE, CONTROL_RADIO_SIZE, accent, blood_seed("${seed_key}:${key}".clone()), CONTROL_RADIO_SIZE * 0.5, spray_p)
+        }
         v.end(move g)
     } else {
         radio_inner(mut v, key.clone(), selected, theme, accent)
@@ -352,15 +491,31 @@ priv fn checkbox_inner<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, theme:
     })
 }
 
-pub fn checkbox_control<Msg>(mut v: ui.View<Msg>, key: str, seed_key: str, checked: bool, theme: Theme, accent: ui.Color, bloody: bool) {
-    if checked && bloody {
+pub fn checkbox_control<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    seed_key: str,
+    checked: bool,
+    theme: Theme,
+    accent: ui.Color,
+    bloody: bool,
+    spray_start_ns: u64 = 0u64,
+) {
+    let show_drip = checked && bloody
+    let spray_p = blood_spray_progress(spray_start_ns, v.now_ns)
+    if show_drip || spray_p >= 0.0 {
         let outer_key = "${key}-blood".clone()
         let g = v.open_stack(outer_key, ui.Box {
             w: .Fixed { pt: 22.0 },
             h: .Fixed { pt: 22.0 },
         })
-        blood_drips(mut v, "drip", 22.0, 22.0, accent, blood_seed("${seed_key}:${key}".clone()), 5.0)
+        if show_drip {
+            blood_drips(mut v, "drip", 22.0, 22.0, accent, blood_seed("${seed_key}:${key}".clone()), 5.0)
+        }
         checkbox_inner(mut v, key.clone(), checked, theme, accent)
+        if spray_p >= 0.0 {
+            blood_spray(mut v, "spray", 22.0, 22.0, accent, blood_seed("${seed_key}:${key}".clone()), 5.0, spray_p)
+        }
         v.end(move g)
     } else {
         checkbox_inner(mut v, key.clone(), checked, theme, accent)

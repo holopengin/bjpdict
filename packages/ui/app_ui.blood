@@ -70,6 +70,9 @@ pub struct AppUiModel {
     pub dark: bool = false
     pub mobile: bool = false
     pub bloody_ui: bool = false
+    /// Control whose recent toggle should play the one-shot blood spray.
+    pub spray_id: str = ""
+    pub spray_start_ns: u64 = 0u64
     pub fab: Option<AppNode> = .None
     pub nodes: Vec<AppNode> = []
     pub modal: Option<AppNode> = .None
@@ -127,6 +130,8 @@ pub fn app_view(
     let right_pad = 14.0 + if safe[1] > 0.0 { safe[1] } else { 0.0 }
     let content_w = v.width() - left_pad - right_pad
     let bloody = model.bloody_ui
+    let spray_id = model.spray_id.clone()
+    let spray_start_ns = model.spray_start_ns
     let fab_pad: f32 = match model.fab {
         .Some(_) => 78.0,
         .None => 10.0,
@@ -166,7 +171,7 @@ pub fn app_view(
                 gap: 10.0,
             }, |mut v| {
                 for i in 0..model.nodes.len() {
-                    au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, content_w)
+                    au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, content_w, spray_id.clone(), spray_start_ns)
                 }
             })
         })
@@ -224,7 +229,7 @@ pub fn app_view(
         }
 
         match model.modal {
-            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe, model.mobile, bloody),
+            .Some(modal) => au_modal_view(mut v, modal, theme, accent, safe, model.mobile, bloody, spray_id.clone(), spray_start_ns),
             .None => (),
         }
     })
@@ -237,6 +242,8 @@ priv fn au_node_view(
     accent: ui.Color,
     bloody: bool,
     avail_w: f32,
+    spray_id: str,
+    spray_start_ns: u64,
 ) {
     let key = au_node_key(n.clone())
     if n.kind == "section" || n.kind == "card" {
@@ -262,7 +269,7 @@ priv fn au_node_view(
             }
             let child_w = if avail_w > SPACE_LG * 2.0 { avail_w - SPACE_LG * 2.0 } else { 8.0 }
             for i in 0..n.children.len() {
-                au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
+                au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w, spray_id.clone(), spray_start_ns)
             }
         })
         return
@@ -274,7 +281,7 @@ priv fn au_node_view(
         return
     }
     if n.kind == "dictionary" {
-        au_dictionary_row(mut v, n, theme, accent, bloody)
+        au_dictionary_row(mut v, n, theme, accent, bloody, spray_id, spray_start_ns)
         return
     }
     if n.kind == "blood_logo" {
@@ -362,6 +369,7 @@ priv fn au_node_view(
     if n.kind == "row" || n.kind == "switch" || n.kind == "radio" {
         let is_switch = n.kind == "switch"
         let is_radio = n.kind == "radio"
+        let spray_start = if spray_id == n.id { spray_start_ns } else { 0u64 }
         let st = v.style(ui.Style {
             opacity: if n.disabled { 0.45 } else { 1.0 },
         })
@@ -381,9 +389,9 @@ priv fn au_node_view(
                 }
             })
             if is_switch {
-                switch_control(mut v, "switch", key.clone(), n.checked, theme, accent, bloody)
+                switch_control(mut v, "switch", key.clone(), n.checked, theme, accent, bloody, spray_start)
             } else if is_radio {
-                radio_control(mut v, "radio", key.clone(), n.selected, theme, accent, bloody)
+                radio_control(mut v, "radio", key.clone(), n.selected, theme, accent, bloody, spray_start)
             } else if n.trailing == "chevron" {
                 au_label_text(mut v, "chevron", "›", TypeStyle { size: 22.0, weight: 500 }, theme.text_secondary)
             } else if n.trailing.len() > 0u64 {
@@ -391,7 +399,11 @@ priv fn au_node_view(
             }
         })
         if !n.disabled {
-            v.on_click(AppAction.Click { id: n.id.clone() })
+            if is_switch || is_radio {
+                v.on_click(AppAction.Toggle { id: n.id.clone() })
+            } else {
+                v.on_click(AppAction.Click { id: n.id.clone() })
+            }
         }
         return
     }
@@ -484,7 +496,7 @@ priv fn au_node_view(
             if n.checked {
                 let child_w = if avail_w > SPACE_XS * 2.0 { avail_w - SPACE_XS * 2.0 } else { 8.0 }
                 for i in 0..n.children.len() {
-                    au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
+                    au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w, spray_id.clone(), spray_start_ns)
                 }
             }
         })
@@ -515,10 +527,13 @@ priv fn au_dictionary_row(
     theme: Theme,
     accent: ui.Color,
     bloody: bool,
+    spray_id: str,
+    spray_start_ns: u64,
 ) {
     let key = au_node_key(n.clone())
     let dict_id = n.value.clone()
     let enabled_id = "manager:enabled:${dict_id}".clone()
+    let checkbox_spray = if spray_id == enabled_id { spray_start_ns } else { 0u64 }
     let delete_id = "manager:delete:${dict_id}".clone()
     let from = n.index
     let row_disabled = n.disabled
@@ -588,10 +603,10 @@ priv fn au_dictionary_row(
             justify: .Center,
             style: enabled_st,
         }, |mut v| {
-            checkbox_control(mut v, "checkbox", key.clone(), n.checked, theme, accent, bloody)
+            checkbox_control(mut v, "checkbox", key.clone(), n.checked, theme, accent, bloody, checkbox_spray)
         })
         if !row_disabled {
-            v.on_click(AppAction.Click { id: enabled_id.clone() })
+            v.on_click(AppAction.Toggle { id: enabled_id.clone() })
         }
         let tst = v.style(ui.Style {
             font: type_font(TYPE_BODY),
@@ -625,6 +640,8 @@ priv fn au_modal_view(
     safe: [f32; 4],
     mobile: bool,
     bloody: bool,
+    spray_id: str,
+    spray_start_ns: u64,
 ) {
     let top = if safe[0] > 0.0 { safe[0] } else { 0.0 }
     let bottom = if safe[2] > 0.0 { safe[2] } else { 0.0 }
@@ -692,7 +709,7 @@ priv fn au_modal_view(
             let child_w = if modal_w > 32.0 { modal_w - 32.0 } else { 8.0 }
             if n.compact {
                 for i in 0..n.children.len() {
-                    au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
+                    au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w, spray_id.clone(), spray_start_ns)
                 }
             } else {
                 v.scroll("modal-scroll", ui.Box {
@@ -702,7 +719,7 @@ priv fn au_modal_view(
                     gap: MANAGER_ROW_GAP,
                 }, |mut v| {
                     for i in 0..n.children.len() {
-                        au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w)
+                        au_node_view(mut v, n.children[i].clone(), theme, accent, bloody, child_w, spray_id.clone(), spray_start_ns)
                     }
                 })
             }
@@ -909,7 +926,7 @@ priv fn au_manual_view(
             gap: 10.0,
         }, |mut v| {
             for i in 0..model.nodes.len() {
-                au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, body_w)
+                au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, body_w, model.spray_id.clone(), model.spray_start_ns)
             }
         })
         match model.toast {
@@ -976,6 +993,10 @@ priv fn au_test_on(mut s: AuTestState, move msg: AppAction, move cmds: ui.Cmds<A
             s.clicks += 1u64
             s.last_id = id.clone()
         }
+        .Toggle { id } => {
+            s.clicks += 1u64
+            s.last_id = id.clone()
+        }
         .ClickValue { .. } => s.values += 1u64,
         .SetText { .. } => (),
         .DragHandle { .. } => (),
@@ -1002,6 +1023,8 @@ test "app view renders all node kinds and emits clicks" {
     w.input_with(mut state, .Activate { id: btn }, au_test_draw, au_test_on)
     w.input_with(mut state, .Activate { id: fab }, au_test_draw, au_test_on)
     assert state.clicks == 2u64 && state.last_id == "fab-add"
+    w.input_with(mut state, .Activate { id: sw }, au_test_draw, au_test_on)
+    assert state.clicks == 3u64 && state.last_id == "sw"
 }
 
 priv fn au_bloody_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
@@ -1045,6 +1068,38 @@ test "bloody ui attaches animated drip canvases to accent controls" {
     let prog = sec.child("prog").child("prog-track-blood")
     assert w.slab.v.decl.find(prog) is Option.Some(_)
     assert w.slab.v.decl.find(prog.child("drip")) is Option.Some(_)
+}
+
+priv fn au_spray_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
+    let sw = app_node("sw", "switch").with_title("Pitch")
+    let sec = AppNode {
+        children: [sw],
+        ..app_node("sec", "section").with_title("Section")
+    }
+    let model = AppUiModel {
+        bloody_ui: true,
+        spray_id: "sw".clone(),
+        spray_start_ns: 1_000_000u64,
+        nodes: [sec],
+        ..AppUiModel {}
+    }
+    app_view(mut v, model, AppUiEnv {})
+}
+
+test "toggle spray canvas runs for its duration then disappears" {
+    let app = AuTestState {}
+    let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    w.rebase_clock(1_100_000u64)
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, au_spray_draw)
+    let sec = ui.key("app-root").child("app-content").child("app-scroll").child("sec")
+    let sw = sec.child("sw").child("switch-blood")
+    assert w.slab.v.decl.find(sw.child("spray")) is Option.Some(_)
+    let w_done = ui.Scene.open<AppAction>(128, 411.0, 914.0)
+    let shell2 = ui.FakeShell {}
+    w_done.rebase_clock(561_000_000u64)
+    let _ = w_done.step_with(app, mut shell2, ui.OutlineText {}, au_spray_draw)
+    assert w_done.slab.v.decl.find(sw.child("spray")) is Option.None
 }
 
 priv fn au_modal_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
