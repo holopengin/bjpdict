@@ -5,8 +5,8 @@ Policy (see `docs/adr/0001-decisions.md`):
 - **No upstream PRs or issue filings without the maintainer's approval.**
 - Serious Blood compiler/language bugs are documented as a minimal reproducer
   and reported to the maintainer first.
-- Every local patch to the pinned Blood toolchain (`v0.0.24`, commit
-  `41b020de0f8213cccfbd1d538d937ca0eb4b9c1a`) lives in this directory, one
+- Every local patch to the pinned Blood toolchain (`v0.0.25`, commit
+  `427981f4d5a53da52eaa1f70b75170bd23c2de46`) lives in this directory, one
   subdirectory per patch.
 
 Each patch directory must contain:

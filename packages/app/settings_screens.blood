@@ -627,7 +627,7 @@ test "blood logo ten clicks unlock the hidden Bloody UI debug option" {
         MemoryHostCtrl.reset()
         MemoryHostCtrl.set_asset(
             "licenses/INDEX.txt",
-            "Blood compiler and packages\tMIT\t0.0.24\tlicenses/texts/mit.txt\tlicenses/notices/blood.txt\turl\n",
+            "Blood compiler and packages\tMIT\t0.0.25\tlicenses/texts/mit.txt\tlicenses/notices/blood.txt\turl\n",
         )
         MemoryHostCtrl.set_asset("licenses/texts/mit.txt", "MIT")
         MemoryHostCtrl.set_asset("licenses/notices/blood.txt", "Blood notice")
