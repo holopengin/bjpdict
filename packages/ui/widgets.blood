@@ -159,13 +159,27 @@ pub fn blood_drips<Msg>(
             } else {
                 w * 0.5
             }
-            let bead = ui.canvas.StrokeStyle {
-                width: sw + 1.8,
-                ink: accent,
-                caps: ui.CAP_ROUND,
-                drift: ui.canvas.Drift.Breathe { period_ns: 1_400_000_000u64, low: 0.82 },
+            let retract_t = if local > retract_start {
+                (local - retract_start) / (retract_end - retract_start)
+            } else { 0.0 }
+            // Ease-out quad: trail and surface bead shrink together so the whole
+            // drop retracts cleanly before the next cycle changes its seed.
+            let inv = if retract_t >= 1.0 { 0.0 } else { 1.0 - retract_t }
+            let scale = inv * inv
+            let bead_scale = if local < grow_end {
+                blood_smooth(local / 0.14)
+            } else {
+                scale
             }
-            c.line(ui.canvas.Pt.new(x, top - 0.5), ui.canvas.Pt.new(x, top + 0.5), bead)
+            if bead_scale > 0.01 {
+                let bead = ui.canvas.StrokeStyle {
+                    width: (sw + 1.8) * bead_scale,
+                    ink: accent,
+                    caps: ui.CAP_ROUND,
+                    drift: ui.canvas.Drift.Breathe { period_ns: 1_400_000_000u64, low: 0.82 },
+                }
+                c.line(ui.canvas.Pt.new(x, top - 0.5), ui.canvas.Pt.new(x, top + 0.5), bead)
+            }
             if local < grow_end {
                 // Drop swells downward from the bead, still attached to its trail.
                 let grow = blood_smooth(local / grow_end)
@@ -200,13 +214,8 @@ pub fn blood_drips<Msg>(
                         )
                     }
                 }
-                let retract_t = if local > retract_start {
-                    (local - retract_start) / (retract_end - retract_start)
-                } else { 0.0 }
-                // Ease-out quad: trail snaps upward quickly, then settles slowly into the bead.
-                // Length, width and fillet all scale together so the trail shrinks away smoothly.
-                let inv = if retract_t >= 1.0 { 0.0 } else { 1.0 - retract_t }
-                let scale = inv * inv
+                // Length, width and fillet scale together with the surface bead
+                // above so nothing is left behind to pop away at the cycle wrap.
                 let trail_len = max_len * scale
                 blood_trail(mut c, x, top, trail_len, sw * scale, accent, flat_left, flat_right)
             }
