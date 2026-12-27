@@ -35,7 +35,7 @@ object Feedback {
             "(API ${Build.VERSION.SDK_INT})"
 
     fun feedbackBody(context: Context): String = buildString {
-        appendLine("(Describe your feedback or the problem here)")
+        appendLine("(Describe your feedback or the problem here. Please include any relevant screenshots.)")
         appendLine()
         appendLine(appVersion(context))
         appendLine(deviceInfo())
