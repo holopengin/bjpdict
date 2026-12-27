@@ -265,7 +265,7 @@ pub fn launcher_draw(_id: ui.app.Main, s: LauncherState, mut v: ui.View<jp.ui.Ap
     let base = jp.app.app_model(s.app.clone())
     let model = jp.ui.AppUiModel {
         nodes: launcher_nodes(s),
-        fab: .None,
+        fabs: [],
         ..base
     }
     jp.ui.app_view(mut v, model, jp.ui.AppUiEnv {})

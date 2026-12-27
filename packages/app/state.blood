@@ -190,7 +190,6 @@ pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
             "Install a dictionary, then turn on the accessibility service and point the overlay at any app, and tap a word to look it up.",
         ))
         start_children.push(button_node("catalog", "Dictionary catalog", "tonal"))
-        start_children.push(button_node("manual", "Look up text", "tonal"))
         start_children.push(button_node("accessibility", "Enable accessibility service", "filled"))
         if s.denial_shown {
             start_children.push(text_node(
@@ -268,6 +267,15 @@ pub fn app_fab() -> jp.ui.AppNode {
     }
 }
 
+pub fn app_lookup_fab() -> jp.ui.AppNode {
+    jp.ui.AppNode {
+        id: "manual".clone(),
+        kind: "button".clone(),
+        title: "Look up text".clone(),
+        value: "Look up text".clone(),
+    }
+}
+
 /// Build the platform-neutral `AppUiModel` for the current controller state.
 pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
     if s.screen == .Manual {
@@ -282,7 +290,7 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
             bloody_ui: s.settings.bloody_ui,
             spray_id: s.spray_id.clone(),
             spray_start_ns: s.spray_start_ns,
-            fab: .None,
+            fabs: [],
             nodes,
             modal: .None,
             manual: .Some(jp.ui.ManualUi {
@@ -313,7 +321,7 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
         bloody_ui: s.settings.bloody_ui,
         spray_id: s.spray_id.clone(),
         spray_start_ns: s.spray_start_ns,
-        fab: if s.mobile { .Some(app_fab()) } else { .None },
+        fabs: if s.mobile { [app_lookup_fab(), app_fab()] } else { [] },
         nodes: home_nodes(s),
         modal,
         manual: .None,
@@ -323,4 +331,22 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
 /// Render the shared app screen through the generic `jp.ui.app_view`.
 pub fn app_draw(s: AppState, mut v: ui.View<jp.ui.AppAction>) {
     jp.ui.app_view(mut v, app_model(s), jp.ui.AppUiEnv {})
+}
+
+test "mobile home exposes lookup and camera as floating actions" {
+    let mobile = app_model(AppState { mobile: true, ..AppState {} })
+    assert mobile.fabs.len() == 2u64
+    assert mobile.fabs[0u64].id == "manual"
+    assert mobile.fabs[1u64].id == "camera"
+    let has_manual_card = false
+    for n in mobile.nodes {
+        if n.id == "get-started" {
+            for child in n.children {
+                if child.id == "manual" { has_manual_card = true }
+            }
+        }
+    }
+    assert !has_manual_card
+    let desktop = app_model(AppState { mobile: false, ..AppState {} })
+    assert desktop.fabs.len() == 0u64
 }

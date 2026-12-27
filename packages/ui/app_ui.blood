@@ -73,7 +73,7 @@ pub struct AppUiModel {
     /// Control whose recent toggle should play the one-shot blood spray.
     pub spray_id: str = ""
     pub spray_start_ns: u64 = 0u64
-    pub fab: Option<AppNode> = .None
+    pub fabs: Vec<AppNode> = []
     pub nodes: Vec<AppNode> = []
     pub modal: Option<AppNode> = .None
     pub manual: Option<ManualUi> = .None
@@ -132,17 +132,15 @@ pub fn app_view(
     let bloody = model.bloody_ui
     let spray_id = model.spray_id.clone()
     let spray_start_ns = model.spray_start_ns
-    let fab_pad: f32 = match model.fab {
-        .Some(_) => 78.0,
-        .None => 10.0,
-    }
+    let has_fabs = model.fabs.len() > 0u64
+    let fab_pad: f32 = if has_fabs { 78.0 } else { 10.0 }
     let root_st = v.style(ui.Style { bg: .Some(theme.bg) })
     v.stack("app-root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
         let content_pad = ui.Insets {
             left: left_pad,
             right: right_pad,
             top: top + 10.0,
-            bottom: bottom + fab_pad,
+            bottom: 0.0,
         }
         v.col("app-content", ui.Box {
             w: .Fill,
@@ -173,23 +171,36 @@ pub fn app_view(
                 for i in 0..model.nodes.len() {
                     au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, content_w, spray_id.clone(), spray_start_ns)
                 }
+                // Blank scrollable tail so the floating actions never cover the
+                // last menu item when scrolled to the end.
+                v.spacer("app-scroll-bottom-space", .Fill, .Fixed { pt: bottom + fab_pad })
             })
         })
 
-        match model.fab {
-            .Some(fab) => {
-                v.row("app-fab-row", ui.Box {
-                    w: .Fill,
-                    h: .Fill,
-                    justify: .End,
-                    align: .End,
-                    pad: ui.Insets {
-                        left: left_pad,
-                        right: right_pad,
-                        top: 0.0,
-                        bottom: bottom + 10.0,
-                    },
-                }, |mut v| {
+        if has_fabs {
+            let count = model.fabs.len()
+            let gap = 10.0
+            let fab_w = if count > 1u64 {
+                let raw = (content_w - gap * (count - 1u64).to_f32()) / count.to_f32()
+                if raw > 120.0 { raw } else { 120.0 }
+            } else {
+                176.0
+            }
+            v.row("app-fab-row", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                gap: gap,
+                justify: .End,
+                align: .End,
+                pad: ui.Insets {
+                    left: left_pad,
+                    right: right_pad,
+                    top: 0.0,
+                    bottom: bottom + 10.0,
+                },
+            }, |mut v| {
+                for i in 0..model.fabs.len() {
+                    let fab = model.fabs[i].clone()
                     let fkey = au_node_key(fab.clone())
                     let label = if fab.title.len() > 0u64 { fab.title.clone() } else { fab.value.clone() }
                     fab_button_w(
@@ -198,18 +209,17 @@ pub fn app_view(
                         label,
                         theme,
                         accent,
-                        .Fixed { pt: 176.0 },
+                        .Fixed { pt: fab_w },
                         bloody,
                         AppAction.Click { id: fab.id.clone() },
                     )
-                })
-            }
-            .None => (),
+                }
+            })
         }
 
         match model.toast {
             .Some(t) => {
-                let toast_bottom = bottom + if model.fab is .Some(_) { 78.0 } else { 14.0 }
+                let toast_bottom = bottom + if has_fabs { 78.0 } else { 14.0 }
                 v.col("app-toast", ui.Box {
                     w: .Fill,
                     h: .Fill,
@@ -968,7 +978,10 @@ priv fn au_sample_model() -> AppUiModel {
         status: "ready".clone(),
         toast: .Some("Copied".clone()),
         dark: false,
-        fab: .Some(app_node("fab-add", "button").with_title("Add")),
+        fabs: [
+            app_node("fab-add", "button").with_title("Add"),
+            app_node("fab-edit", "button").with_title("Edit"),
+        ],
         nodes: [sec, card],
         modal: .None,
         manual: .None,
@@ -1018,13 +1031,17 @@ test "app view renders all node kinds and emits clicks" {
     let prog = root.child("app-content").child("app-scroll").child("sec").child("prog")
     assert w.slab.v.decl.find(prog) is Option.Some(_)
     let fab = root.child("app-fab-row").child("fab-add")
+    let fab2 = root.child("app-fab-row").child("fab-edit")
     assert w.slab.v.decl.find(fab) is Option.Some(_)
+    assert w.slab.v.decl.find(fab2) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("app-content").child("app-scroll").child("app-scroll-bottom-space")) is Option.Some(_)
     let state = AuTestState {}
     w.input_with(mut state, .Activate { id: btn }, au_test_draw, au_test_on)
     w.input_with(mut state, .Activate { id: fab }, au_test_draw, au_test_on)
-    assert state.clicks == 2u64 && state.last_id == "fab-add"
+    w.input_with(mut state, .Activate { id: fab2 }, au_test_draw, au_test_on)
+    assert state.clicks == 3u64 && state.last_id == "fab-edit"
     w.input_with(mut state, .Activate { id: sw }, au_test_draw, au_test_on)
-    assert state.clicks == 3u64 && state.last_id == "sw"
+    assert state.clicks == 4u64 && state.last_id == "sw"
 }
 
 priv fn au_bloody_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
