@@ -435,7 +435,7 @@ priv fn au_node_view(
         let fallback = n.min
         let parsed = au_parse_f32(n.value.clone(), fallback)
         let value = au_clamp(parsed, n.min, n.max)
-        let w = v.width() - 28.0
+        let w = avail_w - 2.0 * SPACE_XS
         let width = if w > 1.0 { w } else { 1.0 }
         let sid = n.id.clone()
         slider(
@@ -494,7 +494,7 @@ priv fn au_node_view(
     }
     if n.kind == "progress" {
         let title: Option<str> = if n.title.len() > 0u64 { .Some(n.title.clone()) } else { .None }
-        let w = v.width() - 28.0
+        let w = avail_w
         let width = if w > 1.0 { w } else { 1.0 }
         progress_bar(mut v, key, title, n.progress, width, theme, accent, bloody)
         return
@@ -1041,7 +1041,7 @@ priv fn au_manual_view(
             v.text("manual-status", model.status.clone(), sst)
         }
         if manual.loading {
-            let w = v.width() - 28.0
+            let w = body_w
             let width = if w > 1.0 { w } else { 1.0 }
             progress_bar(mut v, "manual-loading", .None, 0.5, width, theme, accent, bloody)
         }
