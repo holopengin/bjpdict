@@ -264,6 +264,8 @@ pub fn app_fab() -> jp.ui.AppNode {
         kind: "button".clone(),
         title: "Scan with camera".clone(),
         value: "Scan with camera".clone(),
+        icon: "camera".clone(),
+        ..jp.ui.AppNode {}
     }
 }
 
@@ -273,6 +275,8 @@ pub fn app_lookup_fab() -> jp.ui.AppNode {
         kind: "button".clone(),
         title: "Look up text".clone(),
         value: "Look up text".clone(),
+        icon: "book".clone(),
+        ..jp.ui.AppNode {}
     }
 }
 
@@ -336,8 +340,8 @@ pub fn app_draw(s: AppState, mut v: ui.View<jp.ui.AppAction>) {
 test "mobile home exposes lookup and camera as floating actions" {
     let mobile = app_model(AppState { mobile: true, ..AppState {} })
     assert mobile.fabs.len() == 2u64
-    assert mobile.fabs[0u64].id == "manual"
-    assert mobile.fabs[1u64].id == "camera"
+    assert mobile.fabs[0u64].id == "manual" && mobile.fabs[0u64].icon == "book"
+    assert mobile.fabs[1u64].id == "camera" && mobile.fabs[1u64].icon == "camera"
     let has_manual_card = false
     for n in mobile.nodes {
         if n.id == "get-started" {

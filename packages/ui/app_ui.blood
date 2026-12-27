@@ -12,6 +12,7 @@ pub struct AppNode {
     pub title: str = ""
     pub subtitle: str = ""
     pub value: str = ""
+    pub icon: str = ""
     pub checked: bool = false
     pub disabled: bool = false
     pub built_in: bool = false
@@ -202,17 +203,30 @@ pub fn app_view(
                 for i in 0..model.fabs.len() {
                     let fab = model.fabs[i].clone()
                     let fkey = au_node_key(fab.clone())
-                    let label = if fab.title.len() > 0u64 { fab.title.clone() } else { fab.value.clone() }
-                    fab_button_w(
-                        mut v,
-                        fkey,
-                        label,
-                        theme,
-                        accent,
-                        .Fixed { pt: fab_w },
-                        bloody,
-                        AppAction.Click { id: fab.id.clone() },
-                    )
+                    if fab.icon.len() > 0u64 {
+                        au_fab_icon_button(
+                            mut v,
+                            fkey,
+                            fab.icon.clone(),
+                            theme,
+                            accent,
+                            CONTROL_FAB_HEIGHT,
+                            bloody,
+                            AppAction.Click { id: fab.id.clone() },
+                        )
+                    } else {
+                        let label = if fab.title.len() > 0u64 { fab.title.clone() } else { fab.value.clone() }
+                        fab_button_w(
+                            mut v,
+                            fkey,
+                            label,
+                            theme,
+                            accent,
+                            .Fixed { pt: fab_w },
+                            bloody,
+                            AppAction.Click { id: fab.id.clone() },
+                        )
+                    }
                 }
             })
         }
@@ -512,6 +526,108 @@ priv fn au_node_view(
         })
         v.on_click(AppAction.Click { id: n.id.clone() })
         return
+    }
+}
+
+priv fn au_icon_pt(x: f32, y: f32, u: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * u, y * u)
+}
+
+priv fn au_camera_icon(mut v: ui.View<AppAction>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        let u = size / 24.0
+        let st = ui.canvas.StrokeStyle { width: 1.9 * u, ink: ink, caps: ui.CAP_ROUND }
+        // Camera body and viewfinder hump.
+        c.line(au_icon_pt(3.0, 7.0, u), au_icon_pt(3.0, 19.0, u), st)
+        c.line(au_icon_pt(3.0, 19.0, u), au_icon_pt(21.0, 19.0, u), st)
+        c.line(au_icon_pt(21.0, 19.0, u), au_icon_pt(21.0, 7.0, u), st)
+        c.line(au_icon_pt(3.0, 7.0, u), au_icon_pt(7.0, 7.0, u), st)
+        c.line(au_icon_pt(7.0, 7.0, u), au_icon_pt(9.0, 4.5, u), st)
+        c.line(au_icon_pt(9.0, 4.5, u), au_icon_pt(15.0, 4.5, u), st)
+        c.line(au_icon_pt(15.0, 4.5, u), au_icon_pt(17.0, 7.0, u), st)
+        c.line(au_icon_pt(17.0, 7.0, u), au_icon_pt(21.0, 7.0, u), st)
+        // Lens ring and centre dot.
+        c.arc(au_icon_pt(12.0, 13.0, u), 3.7 * u, 0.0, 6.2831853, st)
+        c.line(au_icon_pt(12.0, 13.0, u), au_icon_pt(12.0, 13.01, u),
+            ui.canvas.StrokeStyle { width: 2.4 * u, ink: ink, caps: ui.CAP_ROUND })
+    })
+}
+
+priv fn au_book_icon(mut v: ui.View<AppAction>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        let u = size / 24.0
+        let st = ui.canvas.StrokeStyle { width: 1.9 * u, ink: ink, caps: ui.CAP_ROUND }
+        let thin = ui.canvas.StrokeStyle { width: 1.35 * u, ink: ink, caps: ui.CAP_ROUND }
+        // Open book: spine, two curved pages, and short text lines.
+        c.line(au_icon_pt(12.0, 7.0, u), au_icon_pt(12.0, 18.8, u), st)
+        c.quad_bezier(au_icon_pt(12.0, 7.0, u), au_icon_pt(8.2, 4.2, u), au_icon_pt(4.0, 5.8, u), st)
+        c.line(au_icon_pt(4.0, 5.8, u), au_icon_pt(4.0, 17.2, u), st)
+        c.quad_bezier(au_icon_pt(4.0, 17.2, u), au_icon_pt(8.0, 15.2, u), au_icon_pt(12.0, 18.8, u), st)
+        c.quad_bezier(au_icon_pt(12.0, 7.0, u), au_icon_pt(15.8, 4.2, u), au_icon_pt(20.0, 5.8, u), st)
+        c.line(au_icon_pt(20.0, 5.8, u), au_icon_pt(20.0, 17.2, u), st)
+        c.quad_bezier(au_icon_pt(20.0, 17.2, u), au_icon_pt(16.0, 15.2, u), au_icon_pt(12.0, 18.8, u), st)
+        c.line(au_icon_pt(6.6, 9.7, u), au_icon_pt(9.8, 10.2, u), thin)
+        c.line(au_icon_pt(6.6, 12.6, u), au_icon_pt(9.8, 13.1, u), thin)
+        c.line(au_icon_pt(14.2, 10.2, u), au_icon_pt(17.4, 9.7, u), thin)
+        c.line(au_icon_pt(14.2, 13.1, u), au_icon_pt(17.4, 12.6, u), thin)
+    })
+}
+
+priv fn au_fab_icon_face(
+    mut v: ui.View<AppAction>,
+    key: str,
+    icon: str,
+    theme: Theme,
+    accent: ui.Color,
+    size: f32,
+    click_id: str,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(accent),
+        radius: size * 0.5,
+    })
+    v.col(key, ui.Box {
+        w: .Fixed { pt: size },
+        h: .Fixed { pt: size },
+        align: .Center,
+        justify: .Center,
+        style: st,
+    }, |mut v| {
+        let ink = theme.knob
+        if icon == "camera" {
+            au_camera_icon(mut v, "icon", 27.0, ink)
+        } else if icon == "book" {
+            au_book_icon(mut v, "icon", 27.0, ink)
+        }
+    })
+    v.on_click(AppAction.Click { id: click_id.clone() })
+}
+
+priv fn au_fab_icon_button(
+    mut v: ui.View<AppAction>,
+    key: str,
+    icon: str,
+    theme: Theme,
+    accent: ui.Color,
+    size: f32,
+    bloody: bool,
+    click: AppAction,
+) {
+    let click_id = match click {
+        .Click { id } => id.clone(),
+        _ => "".clone(),
+    }
+    if bloody {
+        let outer_key = "${key}-blood".clone()
+        let g = v.open_stack(outer_key, ui.Box {
+            w: .Fixed { pt: size },
+            h: .Fixed { pt: size },
+        })
+        blood_drips(mut v, "drip", size, size, accent, blood_seed(key.clone()), size * 0.5)
+        au_fab_icon_face(mut v, key.clone(), icon.clone(), theme, accent, size, click_id.clone())
+        v.end(move g)
+    } else {
+        au_fab_icon_face(mut v, key, icon, theme, accent, size, click_id)
     }
 }
 
@@ -979,8 +1095,8 @@ priv fn au_sample_model() -> AppUiModel {
         toast: .Some("Copied".clone()),
         dark: false,
         fabs: [
-            app_node("fab-add", "button").with_title("Add"),
-            app_node("fab-edit", "button").with_title("Edit"),
+            AppNode { icon: "book".clone(), ..app_node("fab-add", "button").with_title("Add") },
+            AppNode { icon: "camera".clone(), ..app_node("fab-edit", "button").with_title("Edit") },
         ],
         nodes: [sec, card],
         modal: .None,
