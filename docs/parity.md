@@ -43,7 +43,7 @@ Deferred/non-blocking:
 
 - Pixel/visual screenshot goldens (unified adaptive UI is the target; goldens
   stay non-release-blocking for now).
-- Rotated/tilted glyph transforms on the Blood `v0.0.25` paint API (axis-aligned
+- Rotated/tilted glyph transforms on the Blood `v0.0.26` paint API (axis-aligned
   glyph rendering is the current fallback).
 - Screen-text/accessibility-tree mode was intentionally dropped (historical
   experiment; the experimental core/UI path was removed).

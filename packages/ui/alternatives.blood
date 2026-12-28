@@ -19,7 +19,7 @@ pub struct AlternativesModel {
     /// Host-owned native editor mode (Android): render a platform field whose
     /// IME text is mirrored by the host instead of the engine's simple field.
     pub platform_input: bool = false
-    pub input_selection: ui.FieldSelection = ui.FieldSelection {}
+    pub input_selection: ui.doc.Selection = ui.doc.Selection {}
     pub input_revision: u64 = 0u64
     pub preview_image: Option<ui.ImageId> = .None
     pub preview_line: u64 = 0u64

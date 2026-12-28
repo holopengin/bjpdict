@@ -11,6 +11,7 @@ Package {
             allow_ffi: true
             allow_callbacks: ["blood_ui_live_relayout_cb"]
         },
+        Dep { name: "ui.doc", source: .Blood },
         Dep { name: "ui.tokens", source: .Blood },
     ]
 }

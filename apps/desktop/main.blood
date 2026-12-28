@@ -242,8 +242,8 @@ pub fn launcher_shell(s: LauncherState, mut sh: ui.app.Shell<ui.app.Main, jp.ui.
     let _ = s
     let spec = ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(LAUNCHER_W, LAUNCHER_H),
-            min: .Some(ui.app.Size.new(420.0, 480.0)),
+            initial_size: ui.Size.new(LAUNCHER_W, LAUNCHER_H),
+            min: .Some(ui.Size.new(420.0, 480.0)),
         },
         theme: .Dark,
         capacity: 512u64,
@@ -789,8 +789,8 @@ fn viewer_shell(s: ViewerState, mut sh: ui.app.Shell<ui.app.Main, jp.ui.OverlayA
     let _ = s
     let spec = ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(VIEWER_W, VIEWER_H),
-            min: .Some(ui.app.Size.new(420.0, 320.0)),
+            initial_size: ui.Size.new(VIEWER_W, VIEWER_H),
+            min: .Some(ui.Size.new(420.0, 320.0)),
         },
         theme: .Dark,
         capacity: 1024u64,

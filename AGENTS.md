@@ -3,7 +3,7 @@
 
 ## Working rules
 
-- This is a Blood workspace (`workspace.blood`), pinned to Blood `0.0.25`.
+- This is a Blood workspace (`workspace.blood`), pinned to Blood `0.0.26`.
   Run `blood check` and `blood test` after edits. `blood test` must pass;
   CI runs on Linux with a standard Clang/header installation.
 - For the check, build, verify and artifact-delivery loop, read
@@ -33,7 +33,7 @@
   and report to the maintainer; the maintainer decides whether to file upstream.
 - Any local patch to Blood (including a possible `android-x86_64` target) must
   be cleanly tracked under `patches/blood/` with:
-  1. the base Blood tag/commit (`v0.0.25` / `427981f4`),
+  1. the base Blood tag/commit (`v0.0.26` / `5e39bf1d`),
   2. the exact patch/diff,
   3. why it is needed and what it blocks,
   4. tests/proof that it works,

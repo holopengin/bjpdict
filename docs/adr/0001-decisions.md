@@ -33,8 +33,8 @@ Stage 0 the maintainer resolved the open plan decisions.
 6. **Database.** Fresh schema; no backward compatibility with the old Rust
    database is required. User-facing import/export and dictionary/catalog
    behaviour remain in parity scope.
-7. **Blood version/pinning.** Pin release tag `v0.0.25`
-   (`427981f4d5a53da52eaa1f70b75170bd23c2de46`, CLI `0.0.25`) in
+7. **Blood version/pinning.** Pin release tag `v0.0.26`
+   (`5e39bf1df33b6f948a10ad29dc8060682bf0233d`, CLI `0.0.26`) in
    `workspace.blood` and `package.lock`. Track release tags rather than dev
    commits unless a change is explicitly approved.
 8. **Upstream Blood policy.** Do not open upstream PRs or file issues on our

@@ -1,3 +1,3 @@
 # Blood compiler/runtime/package attribution rows for bjpdict.
 # Same six-column schema as components.tsv; generated into assets/licenses/INDEX.txt.
-Blood compiler and packages	MIT	0.0.25 (427981f4)	licenses/texts/mit.txt	licenses/notices/blood.txt	github.com/anomalyco/blood at tag v0.0.25 (release commit 427981f4); see THIRD-PARTY-NOTICES and asset notice licenses/notices/blood.txt; logo assets/licenses/blood.svg from docs/assets/blood.svg
+Blood compiler and packages	MIT	0.0.26 (5e39bf1d)	licenses/texts/mit.txt	licenses/notices/blood.txt	github.com/anomalyco/blood at tag v0.0.26 (release commit 5e39bf1d); see THIRD-PARTY-NOTICES and asset notice licenses/notices/blood.txt; logo assets/licenses/blood.svg from docs/assets/blood.svg
