@@ -30,9 +30,14 @@ Status as of 2026-12-26. Scope decisions are recorded in
 
 Implemented: rich entry cards, lookup/alternatives/neighbours panels, theme/
 widgets, app node screens, glyph hit testing, blue-scan/red diff images,
-compiled camera fit/zoom, drag pan with sheet guard, wheel zoom around pointer,
-double-tap zoom preference, shift-click/Android long-press copy-target menu,
-bookmark/copy effects, status/progress/toast/chrome.
+compiled camera fit/zoom, drag pan with sheet guard, wheel zoom around pointer
+(including precise trackpads; wheel over the dictionary column scrolls it),
+double-tap zoom preference, shift-click/right-click/long-press copy-target
+menu, bookmark/copy effects, status/progress/toast/chrome. The desktop OCR
+viewer ports the Rust keyboard map (arrows/hjkl/wasd navigation, Enter/Space
+confirm, Esc/Backspace/q back, u/e/f/m/c dictionary scroll, `/` manual lookup
+overlay, `[`/`]`/`-`/`=`/`R` live detection tuning with F1 HUD) and Escape
+backs out of launcher modals/wizard like the Rust frontend.
 
 Deferred/non-blocking:
 
@@ -40,9 +45,6 @@ Deferred/non-blocking:
   stay non-release-blocking for now).
 - Rotated/tilted glyph transforms on the Blood `v0.0.25` paint API (axis-aligned
   glyph rendering is the current fallback).
-- Full legacy long-press/right-click parity on desktop (the Linux Blood shell
-  exposes left-pointer events; shift-click copy and the copy-target menu cover
-  the interaction).
 - Screen-text/accessibility-tree mode was intentionally dropped (historical
   experiment; the experimental core/UI path was removed).
 
@@ -89,9 +91,12 @@ Shortcuts opener focused on the InstantJPDict component), clipboard
 (`wl-copy`/`xclip`/`xsel`), zenity/kdialog pickers, curl downloader, external
 image converter fallback, PNG capture writer,
 `--help`/`--capture`/`--setup-capture`/image path CLI, stable-path `AppRun`
-copy and AppImage packaging. Verified on Bazzite: KWin capture, kglobalaccel
-shortcut invocation, KCM selection of InstantJPDict, and JP font rendering in
-the OCR viewer.
+copy and AppImage packaging. Desktop OCR viewer controls match the Rust
+reference: mouse pan/zoom/right-click and long-press copy menu, full keyboard
+navigation/confirm/back/scroll/tuning/search shortcuts, and Escape on the
+launcher. Verified on Bazzite: KWin capture, kglobalaccel shortcut invocation,
+KCM selection of InstantJPDict, JP font rendering in the OCR viewer, and the
+new keyboard/mouse control paths in headless UI tests.
 
 Explicitly deferred or simplified:
 

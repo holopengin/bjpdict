@@ -114,6 +114,9 @@ pub struct GlyphLayerOptions {
     pub guard_top: f32 = 0.0
     pub guard_bottom: f32 = 0.0
     pub translucent: bool = false
+    /// Region owned by a scrollable panel (x, y, w, h); wheel events inside
+    /// are left to the panel's own scroll view instead of zooming the camera.
+    pub scroll_region: Option<[f32; 4]> = .None
     pub face: jp.core.FontFace = .Sans
 }
 
@@ -407,9 +410,13 @@ pub fn glyph_layer(
     let guard_active = options.guard_active
     let guard_top = options.guard_top
     let guard_bottom = options.guard_bottom
+    let scroll_region = options.scroll_region
     v.on_input(|move ev: ui.InputEvent| -> ui.Reply<OverlayAction> {
         match ev.kind {
-            .Down { clicks, .. } => {
+            .Down { button: .Right, .. } => {
+                .Send(OverlayAction.SecondaryPress { x: ev.x, y: ev.y })
+            }
+            .Down { button: .Left, clicks } => {
                 let disabled = guard_active && ev.y >= guard_top && ev.y <= guard_bottom
                 if disabled {
                     .Pass
@@ -423,14 +430,24 @@ pub fn glyph_layer(
                     })
                 }
             }
+            .Down { .. } => .Pass,
             .Move => .Send(OverlayAction.PointerMove { x: ev.x, y: ev.y }),
-            .Up { .. } => {
+            .Up { button: .Right, .. } => .Take,
+            .Up { button: .Left, .. } => {
                 let copy_mod = ev.mods.shift || ev.mods.cmd || ev.mods.ctrl
                 .Send(OverlayAction.PointerUp { x: ev.x, y: ev.y, copy_mod })
             }
+            .Up { .. } => .Take,
             .Cancel => .Send(OverlayAction.PointerCancel),
             .Wheel { dy, precise, .. } => {
-                if precise || dy == 0.0 {
+                let in_scroll = false
+                if scroll_region is .Some(r) {
+                    in_scroll = ev.x >= r[0] && ev.x <= r[0] + r[2]
+                        && ev.y >= r[1] && ev.y <= r[1] + r[3]
+                }
+                if in_scroll { return .Pass }
+                let dy_eff = if precise { dy / 40.0 } else { dy }
+                if dy_eff == 0.0 {
                     .Pass
                 } else {
                     let factor = if dy > 0.0 { 0.9 } else { 1.1 }

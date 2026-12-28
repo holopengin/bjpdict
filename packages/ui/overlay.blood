@@ -30,6 +30,14 @@ pub struct OverlayModel {
     pub overlay_screenshot_alpha: f32 = IMAGE_OPACITY
     pub copy_menu: Vec<jp.core.CopyTarget> = []
     pub neighbors_scroll_x: f32 = 0.0
+    /// Detection tuning HUD text (desktop F1 toggle), when visible.
+    pub det_hud: Option<str> = .None
+    /// Desktop manual lookup / EN->JP gloss search overlay.
+    pub search_open: bool = false
+    pub search_query: str = ""
+    pub search_en_to_jp: bool = false
+    pub search_status: str = ""
+    pub search_results: Vec<jp.core.FormattedEntry> = []
     pub face: jp.core.FontFace = .Sans
 }
 
@@ -438,6 +446,21 @@ pub fn overlay_view(
     let guard_bottom = if guard_active {
         if at_top { panel_bottom + SHEET_SIDE_GUARD } else { vp_h }
     } else { 0.0 }
+    let scroll_region: Option<[f32; 4]> = if model.search_open {
+        .Some([0.0, 0.0, vp_w, vp_h])
+    } else if !panel_open {
+        .None
+    } else {
+        match layout.sheet_style {
+            SheetStyle.BottomSheet => .Some([0.0, panel_top, vp_w, sheet_h]),
+            SheetStyle.SideColumn { right } => {
+                let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
+                let width = layout.side_column_width * scale
+                let x = if right { vp_w - width } else { 0.0 }
+                .Some([x, 0.0, width, vp_h])
+            }
+        }
+    }
     let left_safe = if safe[3] > 0.0 { safe[3] } else { 0.0 }
     let right_safe = if safe[1] > 0.0 { safe[1] } else { 0.0 }
 
@@ -536,6 +559,7 @@ pub fn overlay_view(
             guard_top,
             guard_bottom,
             translucent: layout.translucent,
+            scroll_region,
             face: model.face,
         }
         glyph_layer(mut v, glyph_model, theme, glyph_opts)
@@ -556,6 +580,29 @@ pub fn overlay_view(
             }, |mut v| {
                 circle_button(mut v, "overlay-back", "←", 40.0, theme, OverlayAction.TapAway)
             })
+        }
+
+        // Detection tuning HUD (desktop F1).
+        match model.det_hud.clone() {
+            .Some(hud) => {
+                let hud_st = v.style(ui.Style {
+                    bg: .Some(theme.card),
+                    radius: 6.0,
+                    pad: ui.Insets.all(6.0),
+                    font: type_font(TYPE_SECTION),
+                    color: .Some(theme.text),
+                })
+                v.row("det-hud-wrap", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    justify: .Start,
+                    align: .Start,
+                    pad: ui.Insets { left: 8.0 + left_safe, right: 0.0, top: top + 48.0, bottom: 0.0 },
+                }, |mut v| {
+                    v.text("det-hud", hud.clone(), hud_st)
+                })
+            }
+            .None => (),
         }
 
         // Diff toggle (only when enabled).
@@ -872,6 +919,150 @@ pub fn overlay_view(
                         )
                     }
                 })
+                })
+            })
+        }
+
+        // Desktop manual lookup / EN->JP gloss search modal.
+        if model.search_open {
+            let theme_app = app_theme(true)
+            let accent = app_accent(0u64, true)
+            let scrim_st = v.style(ui.Style { bg: .Some(modal_scrim()), overlay: true })
+            v.stack("search-modal", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                style: scrim_st,
+            }, |mut v| {
+                v.row("search-center", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    justify: .Center,
+                    align: .Center,
+                    pad: ui.Insets.all(16.0),
+                }, |mut v| {
+                    let card_w = if vp_w > 492.0 { 460.0 } else if vp_w > 240.0 { vp_w - 32.0 } else { 200.0 }
+                    let card_h = if vp_h > 620.0 { 560.0 } else if vp_h > 260.0 { vp_h - 32.0 } else { 220.0 }
+                    let card_st = v.style(ui.Style {
+                        bg: .Some(theme_app.card),
+                        radius: RADIUS_MODAL,
+                        border_w: 1.0,
+                        border: .Some(theme_app.card_border),
+                        pad: ui.Insets.all(16.0),
+                    })
+                    v.col("search-card", ui.Box {
+                        w: .Fixed { pt: card_w },
+                        h: .Fixed { pt: card_h },
+                        gap: 10.0,
+                        style: card_st,
+                    }, |mut v| {
+                        v.row("search-header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                            let tst = v.style(ui.Style { font: type_font(TYPE_MODAL_TITLE), color: .Some(theme_app.text) })
+                            v.text_box("search-title", "Manual lookup", .Fill, .Hug, tst)
+                            circle_button(mut v, "search-close", "×", 32.0, theme_app, OverlayAction.SearchClose)
+                        })
+                        v.row("search-query-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                            let fst = v.style(ui.Style {
+                                bg: .Some(theme_app.control_off),
+                                radius: RADIUS_FIELD,
+                                pad: ui.Insets.all(8.0),
+                                font: type_font(TYPE_BODY),
+                                color: .Some(theme_app.text),
+                            })
+                            v.field(
+                                "search-query",
+                                "Search Japanese or English".clone(),
+                                model.search_query.clone(),
+                                ui.FieldSpec {
+                                    w: .Fill,
+                                    h: .Fixed { pt: 40.0 },
+                                    font: .Some(type_font(TYPE_BODY)),
+                                    style: fst,
+                                },
+                                |move text| OverlayAction.SearchEdit { text },
+                            )
+                            v.on_key(.Backspace, ui.Mods {}, OverlayAction.SearchClose)
+                            let bst = v.style(ui.Style {
+                                bg: .Some(accent),
+                                radius: RADIUS_BUTTON,
+                                font: type_font(TYPE_BUTTON),
+                                color: .Some(theme_app.knob),
+                                text_align: .Some(.Center),
+                                text_trim: ui.TextTrim.Cap,
+                            })
+                            v.button_box(
+                                "search-submit",
+                                "Search",
+                                .Fixed { pt: 74.0 },
+                                .Fixed { pt: 40.0 },
+                                bst,
+                                OverlayAction.SearchSubmit,
+                            )
+                        })
+                        v.row("search-modes", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                            let jp_st = v.style(ui.Style {
+                                bg: .Some(if !model.search_en_to_jp { accent } else { theme_app.control_off }),
+                                radius: RADIUS_FIELD,
+                                font: type_font_pt(13.0, 600),
+                                color: .Some(if !model.search_en_to_jp { theme_app.knob } else { theme_app.text }),
+                                text_align: .Some(.Center),
+                                text_trim: ui.TextTrim.Cap,
+                            })
+                            v.button_box(
+                                "search-jp",
+                                "JP → EN",
+                                .Fill,
+                                .Fixed { pt: 36.0 },
+                                jp_st,
+                                OverlayAction.SearchMode { en_to_jp: false },
+                            )
+                            let en_st = v.style(ui.Style {
+                                bg: .Some(if model.search_en_to_jp { accent } else { theme_app.control_off }),
+                                radius: RADIUS_FIELD,
+                                font: type_font_pt(13.0, 600),
+                                color: .Some(if model.search_en_to_jp { theme_app.knob } else { theme_app.text }),
+                                text_align: .Some(.Center),
+                                text_trim: ui.TextTrim.Cap,
+                            })
+                            v.button_box(
+                                "search-en",
+                                "EN → JP",
+                                .Fill,
+                                .Fixed { pt: 36.0 },
+                                en_st,
+                                OverlayAction.SearchMode { en_to_jp: true },
+                            )
+                        })
+                        if model.search_status.len() > 0u64 {
+                            let sst = v.style(ui.Style {
+                                font: type_font(TYPE_SECTION),
+                                color: .Some(theme_app.text_secondary),
+                            })
+                            v.text("search-status", model.search_status.clone(), sst)
+                        }
+                        v.scroll("search-results", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 8.0 }, |mut v| {
+                            let text_w = if card_w > 48.0 { card_w - 48.0 } else { 1.0 }
+                            let opts = EntryOptions {
+                                show_pitch: true,
+                                show_bookmark: true,
+                                text_width: text_w,
+                                show_copy_actions: true,
+                                ..EntryOptions {}
+                            }
+                            for i in 0..model.search_results.len() {
+                                let entry = model.search_results[i].clone()
+                                entry_card(
+                                    mut v,
+                                    "search-entry-${i}",
+                                    entry,
+                                    theme_app,
+                                    EntryOptions {
+                                        bookmark_saved: model.search_results[i].bookmark_saved,
+                                        ..opts.clone()
+                                    },
+                                )
+                            }
+                        })
+                    })
                 })
             })
         }

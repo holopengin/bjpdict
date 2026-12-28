@@ -15,7 +15,23 @@ pub fn desktop_usage() -> str {
     s.push("  instantjpdict                     Opens the launcher/settings window\n")
     s.push("  instantjpdict --capture           Screenshot the focused window and OCR it\n")
     s.push("  instantjpdict --setup-capture     Authorize KWin and register the capture shortcut\n")
-    s.push("  instantjpdict --help              Show this help message\n")
+    s.push("  instantjpdict --help              Show this help message\n\n")
+    s.push("VIEWER CONTROLS:\n")
+    s.push("  Right hand: H J K L (+ arrows) navigate, Enter select,\n")
+    s.push("              Backspace back, U scroll up, M scroll down\n")
+    s.push("  Left hand:  W A S D navigate, Space select, Esc back,\n")
+    s.push("              E scroll up, C scroll down\n")
+    s.push("  F                        Scroll dictionary up (alias)\n")
+    s.push("  Q                        Close viewer / back out of a selection (alias)\n")
+    s.push("  Esc / Backspace          Close viewer / back out of a selection\n")
+    s.push("  /                        Manual lookup search overlay\n")
+    s.push("  [ / ]                    Lower / raise DET_UNCLIP by 0.05 (live)\n")
+    s.push("  - / =                    Lower / raise DET_THRESH by 0.01 (live)\n")
+    s.push("  R                        Reset detection tuning to startup values\n")
+    s.push("  F1                       Show/hide the detection tuning HUD\n")
+    s.push("  Mouse: click glyph to look up, drag to pan, wheel to zoom,\n")
+    s.push("         wheel over the dictionary column to scroll it,\n")
+    s.push("         right-click/long-press glyph for copy targets, right-click elsewhere to go back\n")
     s
 }
 
@@ -269,6 +285,7 @@ pub fn launcher_draw(_id: ui.app.Main, s: LauncherState, mut v: ui.View<jp.ui.Ap
         ..base
     }
     jp.ui.app_view(mut v, model, jp.ui.AppUiEnv {})
+    v.key(.Escape, ui.Mods {}, jp.ui.AppAction.Click { id: "__escape".clone() })
 }
 
 pub fn launcher_on(
@@ -314,6 +331,30 @@ fn launcher_process(
         if click_id == "__quit" {
             next.quit = true
             return next
+        }
+        if click_id == "__escape" {
+            if next.app.screen == .Home {
+                if next.app.wizard {
+                    let settings = jp.data.AppSettings {
+                        first_run_complete: true,
+                        ..next.app.settings.clone()
+                    }
+                    next.app = jp.app.AppState {
+                        settings: settings.clone(),
+                        wizard: false,
+                        ..next.app.clone()
+                    }
+                    let _ = jp.app.app_save_settings(next.app.clone())
+                }
+            } else {
+                let (next_app, _effects) = jp.app.app_dispatch(
+                    mut db,
+                    next.app.clone(),
+                    jp.ui.AppAction.Click { id: "modal:close".clone() },
+                )
+                next.app = next_app
+            }
+            continue
         }
         if click_id == "openImage" {
             let picked = jp.app.FileDialog.pick_files(
@@ -659,6 +700,89 @@ pub struct ViewerState {
     pub preview_line: u64 = 0u64,
     pub preview_char: u64 = 0u64,
     pub quit: bool = false,
+    pub settings: jp.data.AppSettings = jp.data.AppSettings.default(),
+    pub initial_thresh: f32 = 0.25,
+    pub initial_unclip: f32 = 0.70,
+    pub det_hud_visible: bool = false,
+    pub det_box_count: u64 = 0u64,
+    pub det_retune_pending: bool = false,
+    pub search_open: bool = false,
+    pub search_query: str = "",
+    pub search_en_to_jp: bool = false,
+    pub search_status: str = "",
+    pub search_results: Vec<jp.core.FormattedEntry> = [],
+    pub search_refresh_pending: bool = false,
+    pub search_bookmark_pending: Option<str> = .None,
+    pub pending_scroll_dy: f32 = 0.0,
+}
+
+fn desktop_det_hud_text(s: ViewerState) -> str {
+    let t = s.settings.ocr_tuning
+    let thresh = jp.app.format_tuning(t.det_thresh, false, 0.01)
+    let unclip = jp.app.format_tuning(t.det_unclip, false, 0.05)
+    "DET ${thresh}  UNCLIP ${unclip}  boxes ${s.det_box_count}   [/] unclip  -/= thresh  R reset  F1 hide"
+}
+
+fn desktop_viewer_model(s: ViewerState) -> jp.ui.OverlayModel {
+    let model = s.model.clone()
+    model.det_hud = if s.det_hud_visible { .Some(desktop_det_hud_text(s.clone())) } else { .None }
+    model.search_open = s.search_open
+    model.search_query = s.search_query.clone()
+    model.search_en_to_jp = s.search_en_to_jp
+    model.search_status = s.search_status.clone()
+    model.search_results = s.search_results.clone()
+    model
+}
+
+fn viewer_apply_overlay(mut s: ViewerState, move msg: jp.ui.OverlayAction) {
+    let (next, out) = jp.app.overlay_controller_apply(s.overlay, msg)
+    s.overlay = next
+    for e in out.effects { s.pending_effects.push(e.clone()) }
+    if out.close_overlay { s.quit = true }
+    s.model = jp.app.overlay_controller_model(s.overlay)
+}
+
+fn viewer_bind_keys(mut v: ui.View<jp.ui.OverlayAction>, search_open: bool) {
+    if search_open {
+        v.key(.Escape, ui.Mods {}, jp.ui.OverlayAction.KeyBack)
+        v.key(.Enter, ui.Mods {}, jp.ui.OverlayAction.KeyConfirm)
+        v.key(.Backspace, ui.Mods {}, jp.ui.OverlayAction.SearchClose)
+        return
+    }
+    v.key(.Escape, ui.Mods {}, jp.ui.OverlayAction.KeyBack)
+    v.key(.Backspace, ui.Mods {}, jp.ui.OverlayAction.KeyBack)
+    v.key(.Enter, ui.Mods {}, jp.ui.OverlayAction.KeyConfirm)
+    v.key(.Space, ui.Mods {}, jp.ui.OverlayAction.KeyConfirm)
+    v.key(.Up, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateUp })
+    v.key(.Down, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateDown })
+    v.key(.Left, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateLeft })
+    v.key(.Right, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateRight })
+    v.key(.F { n: 1u8 }, ui.Mods {}, jp.ui.OverlayAction.ToggleDetHud)
+
+    v.key(.Char { ch: 'q' }, ui.Mods {}, jp.ui.OverlayAction.KeyBack)
+    v.key(.Char { ch: '/' }, ui.Mods {}, jp.ui.OverlayAction.SearchOpen)
+    v.key(.Char { ch: 'k' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateUp })
+    v.key(.Char { ch: 'w' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateUp })
+    v.key(.Char { ch: 'j' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateDown })
+    v.key(.Char { ch: 's' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateDown })
+    v.key(.Char { ch: 'h' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateLeft })
+    v.key(.Char { ch: 'a' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateLeft })
+    v.key(.Char { ch: 'l' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateRight })
+    v.key(.Char { ch: 'd' }, ui.Mods {}, jp.ui.OverlayAction.KeyNavigate { action: jp.core.GamepadAction.NavigateRight })
+    v.key(.Char { ch: 'u' }, ui.Mods {}, jp.ui.OverlayAction.ScrollDict { delta: -120.0 })
+    v.key(.Char { ch: 'e' }, ui.Mods {}, jp.ui.OverlayAction.ScrollDict { delta: -120.0 })
+    v.key(.Char { ch: 'f' }, ui.Mods {}, jp.ui.OverlayAction.ScrollDict { delta: -120.0 })
+    v.key(.Char { ch: 'm' }, ui.Mods {}, jp.ui.OverlayAction.ScrollDict { delta: 120.0 })
+    v.key(.Char { ch: 'c' }, ui.Mods {}, jp.ui.OverlayAction.ScrollDict { delta: 120.0 })
+    v.key(.Char { ch: '[' }, ui.Mods {}, jp.ui.OverlayAction.TuneUnclip { delta: -0.05 })
+    v.key(.Char { ch: ']' }, ui.Mods {}, jp.ui.OverlayAction.TuneUnclip { delta: 0.05 })
+    v.key(.Char { ch: '-' }, ui.Mods {}, jp.ui.OverlayAction.TuneThreshold { delta: -0.01 })
+    v.key(.Char { ch: '_' }, ui.Mods { shift: true }, jp.ui.OverlayAction.TuneThreshold { delta: -0.01 })
+    v.key(.Char { ch: '=' }, ui.Mods {}, jp.ui.OverlayAction.TuneThreshold { delta: 0.01 })
+    v.key(.Char { ch: '+' }, ui.Mods { shift: true }, jp.ui.OverlayAction.TuneThreshold { delta: 0.01 })
+    v.key(.Char { ch: 'r' }, ui.Mods {}, jp.ui.OverlayAction.TuneReset)
+    v.key(.Char { ch: 'R' }, ui.Mods { shift: true }, jp.ui.OverlayAction.TuneReset)
+    v.key(.Char { ch: 'R' }, ui.Mods {}, jp.ui.OverlayAction.TuneReset)
 }
 
 fn viewer_shell(s: ViewerState, mut sh: ui.app.Shell<ui.app.Main, jp.ui.OverlayAction>) {
@@ -676,19 +800,30 @@ fn viewer_shell(s: ViewerState, mut sh: ui.app.Shell<ui.app.Main, jp.ui.OverlayA
 }
 
 pub fn viewer_draw(_id: ui.app.Main, s: ViewerState, mut v: ui.View<jp.ui.OverlayAction>) {
+    let right_panel = s.overlay.session.active_gravity() is .End
     let layout = jp.ui.OverlayLayout {
         viewport_w: s.layout.viewport_w,
         viewport_h: s.layout.viewport_h,
         camera: s.overlay.camera,
         zoom_mode: jp.ui.ZoomMode.Relayout,
-        sheet_style: jp.ui.SheetStyle.SideColumn { right: false },
+        sheet_style: jp.ui.SheetStyle.SideColumn { right: right_panel },
         input: jp.ui.InputKind.Pointer,
         ui_scale: 1.0,
         panel_height: .None,
         panel_at_top: .None,
         ..s.layout.clone()
     }
-    jp.ui.overlay_view(mut v, s.model.clone(), layout, s.resources.clone())
+    jp.ui.overlay_view(mut v, desktop_viewer_model(s.clone()), layout, s.resources.clone())
+    viewer_bind_keys(mut v, s.search_open)
+}
+
+fn viewer_close_search(mut s: ViewerState) {
+    s.search_open = false
+    s.search_query = "".clone()
+    s.search_status = "".clone()
+    s.search_results.clear()
+    s.search_refresh_pending = false
+    s.search_bookmark_pending = .None
 }
 
 pub fn viewer_on(
@@ -696,12 +831,91 @@ pub fn viewer_on(
     move msg: jp.ui.OverlayAction,
     mut cmds: ui.Cmds<jp.ui.OverlayAction>,
 ) {
-    let _ = cmds
-    let (next, out) = jp.app.overlay_controller_apply(s.overlay, msg)
-    s.overlay = next
-    for e in out.effects { s.pending_effects.push(e.clone()) }
-    if out.close_overlay { s.quit = true }
-    s.model = jp.app.overlay_controller_model(s.overlay)
+    match move msg {
+        .SearchOpen => {
+            s.search_open = true
+            s.search_query = "".clone()
+            s.search_status = "".clone()
+            s.search_results.clear()
+            s.search_refresh_pending = false
+            s.search_bookmark_pending = .None
+            let focus = ui.key("overlay-root").child("search-modal").child("search-center").child("search-card").child("search-query-row").child("search-query")
+            cmds.focus(focus)
+        }
+        .SearchClose => viewer_close_search(mut s),
+        .SearchEdit { text } => {
+            s.search_query = text.clone()
+        }
+        .SearchMode { en_to_jp } => {
+            s.search_en_to_jp = en_to_jp
+            s.search_refresh_pending = true
+        }
+        .SearchSubmit => {
+            s.search_refresh_pending = true
+        }
+        .KeyBack => {
+            if s.search_open {
+                viewer_close_search(mut s)
+            } else {
+                viewer_apply_overlay(mut s, jp.ui.OverlayAction.KeyBack)
+            }
+        }
+        .KeyConfirm => {
+            if s.search_open {
+                s.search_refresh_pending = true
+            } else {
+                viewer_apply_overlay(mut s, jp.ui.OverlayAction.KeyConfirm)
+            }
+        }
+        .ScrollDict { delta } => {
+            s.pending_scroll_dy += delta
+        }
+        .TuneUnclip { delta } => {
+            let t = s.settings.ocr_tuning
+            let raw = t.det_unclip + delta
+            t.det_unclip = if raw < 0.0 { 0.0 } else if raw > 5.0 { 5.0 } else { raw }
+            s.settings = jp.data.AppSettings { ocr_tuning: t, ..s.settings.clone() }
+            s.det_retune_pending = true
+        }
+        .TuneThreshold { delta } => {
+            let t = s.settings.ocr_tuning
+            let raw = t.det_thresh + delta
+            t.det_thresh = if raw < 0.01 { 0.01 } else if raw > 0.99 { 0.99 } else { raw }
+            s.settings = jp.data.AppSettings { ocr_tuning: t, ..s.settings.clone() }
+            s.det_retune_pending = true
+        }
+        .TuneReset => {
+            let t = s.settings.ocr_tuning
+            t.det_thresh = s.initial_thresh
+            t.det_unclip = s.initial_unclip
+            s.settings = jp.data.AppSettings { ocr_tuning: t, ..s.settings.clone() }
+            s.det_retune_pending = true
+        }
+        .ToggleDetHud => {
+            s.det_hud_visible = !s.det_hud_visible
+        }
+        .PointerDown { x, y, clicks, disabled, threshold } => {
+            cmds.after(std.time.millis(500), jp.ui.OverlayAction.LongPressAt { x, y })
+            viewer_apply_overlay(mut s, jp.ui.OverlayAction.PointerDown { x, y, clicks, disabled, threshold })
+        }
+        .SecondaryPress { x, y } => {
+            if s.search_open {
+                viewer_close_search(mut s)
+            } else {
+                viewer_apply_overlay(mut s, jp.ui.OverlayAction.SecondaryPress { x, y })
+            }
+        }
+        .ToggleBookmark { term } => {
+            if s.search_open {
+                s.search_bookmark_pending = .Some(term.clone())
+            } else {
+                viewer_apply_overlay(mut s, jp.ui.OverlayAction.ToggleBookmark { term: term.clone() })
+            }
+        }
+        other => {
+            viewer_apply_overlay(mut s, other)
+        }
+    }
 }
 
 fn viewer_process(
@@ -714,7 +928,9 @@ fn viewer_process(
     jp.app.Clipboard,
 } {
     let next = state.clone()
-    if next.pending_effects.len() == 0u64 { return next }
+    let has_effects = next.pending_effects.len() > 0u64
+    let has_search = next.search_refresh_pending || next.search_bookmark_pending is .Some(_)
+    if !has_effects && !has_search { return next }
     let effects = next.pending_effects.clone()
     next.pending_effects.clear()
     let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
@@ -797,31 +1013,103 @@ fn viewer_process(
             }
         }
     }
+    match next.search_bookmark_pending.clone() {
+        .Some(term) => {
+            next.search_bookmark_pending = .None
+            let found: i64 = -1i64
+            let i: u64 = 0u64
+            while i < next.search_results.len() {
+                let e = next.search_results[i].clone()
+                let matches = e.term == term
+                    || match e.bookmark.clone() {
+                        .Some(b) => b.kanji == term || jp.ui.bookmark_candidate_key(b.clone()) == term,
+                        .None => false,
+                    }
+                if matches { found = i.to_i64(); break }
+                i += 1u64
+            }
+            if found >= 0i64 {
+                let at = found.to_u64()
+                let entry = next.search_results[at].clone()
+                match entry.bookmark.clone() {
+                    .Some(candidate) => {
+                        let saved: bool = try {
+                            jp.data.toggle_bookmark(mut db, candidate.clone())?
+                        } catch {
+                            _ => entry.bookmark_saved
+                        }
+                        let updated: Vec<jp.core.FormattedEntry> = []
+                        for e in next.search_results {
+                            let match_key = match e.bookmark.clone() {
+                                .Some(b) => b.key() == candidate.key(),
+                                .None => false,
+                            }
+                            if match_key {
+                                updated.push(jp.core.FormattedEntry { bookmark_saved: saved, ..e.clone() })
+                            } else {
+                                updated.push(e.clone())
+                            }
+                        }
+                        next.search_results = updated
+                        let toast = if saved {
+                            "Bookmarked ${candidate.kanji}".clone()
+                        } else {
+                            "Removed ${candidate.kanji}".clone()
+                        }
+                        next.overlay.session.toast = .Some(toast)
+                    }
+                    .None => {
+                        next.overlay.session.toast = .Some("Cannot bookmark ${term}".clone())
+                    }
+                }
+            }
+        }
+        .None => (),
+    }
+    if next.search_refresh_pending {
+        next.search_refresh_pending = false
+        let query = std.text.trim(next.search_query.clone())
+        if query.len() == 0u64 {
+            next.search_results.clear()
+            next.search_status = "".clone()
+        } else {
+            let entries: Vec<jp.core.FormattedEntry> = if next.search_en_to_jp {
+                try {
+                    jp.data.lookup_definition_text(mut db, query.clone())?
+                } catch {
+                    _ => []
+                }
+            } else {
+                match jp.data.lookup_japanese_text(mut db, deinflector.clone(), query.clone()) {
+                    .Some(o) => o.matches,
+                    .None => [],
+                }
+            }
+            next.search_status = if entries.len() == 0u64 {
+                "No results found".clone()
+            } else {
+                "${entries.len()} result(s)"
+            }
+            next.search_results = entries
+        }
+    }
     next.model = jp.app.overlay_controller_model(next.overlay)
     next
 }
 
-fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> ViewerState needs {
+fn desktop_ocr_frame(
+    frame: jp.app.ImageFrame,
+    settings: jp.data.AppSettings,
+) -> (Vec<jp.core.LineResult>, Vec<jp.core.BoundingBox>, bool, u64) needs {
     std.sys.Fs,
     std.sys.Clock,
     jp.app.AppPlatform,
     jp.ocr.OcrNative,
 } {
-    let c = jp.app.overlay_controller_new(frame.width, frame.height, VIEWER_W, VIEWER_H)
-    let c = jp.app.overlay_controller_apply_settings(c, settings.clone(), true, 1.0, 0.0)
-    let c = jp.app.overlay_controller_set_status(c, "Recognising…".clone(), -1.0, true)
-    let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
-        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
-            .Some(d) => d,
-            .None => jp.core.Deinflector.empty(),
-        },
-        .None => jp.core.Deinflector.empty(),
-    }
-    let c = jp.app.OverlayController { ..c.clone() }
-    c.session.install_deinflector(.Some(deinflector))
     let started = std.sys.Clock.now()
     let base_dir = jp.app.AppPlatform.asset_dir()
     let models_opt = jp.ocr.OcrModels.load(base_dir)
+    let models_ok = models_opt is .Some(_)
     let lines: Vec<jp.core.LineResult> = []
     let boxes: Vec<jp.core.BoundingBox> = []
     match models_opt {
@@ -858,18 +1146,51 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
         .None => (),
     }
     let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+    (lines, boxes, models_ok, elapsed_ms)
+}
+
+fn desktop_ocr_status(
+    lines: Vec<jp.core.LineResult>,
+    models_ok: bool,
+    elapsed_ms: u64,
+) -> str {
     let total_chars: u64 = 0u64
     for l in lines {
         total_chars += std.text.char_count(l.text)
     }
     let line_count = lines.len()
-    let status = if line_count == 0u64 {
-        if models_opt is .None { "OCR models unavailable".clone() } else { "No text found".clone() }
+    if line_count == 0u64 {
+        if !models_ok { "OCR models unavailable".clone() } else { "No text found".clone() }
     } else {
         "${line_count} ln | ${total_chars} chr | ${elapsed_ms}ms"
     }
+}
+
+fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> ViewerState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.ocr.OcrNative,
+} {
+    let c = jp.app.overlay_controller_new(frame.width, frame.height, VIEWER_W, VIEWER_H)
+    let c = jp.app.overlay_controller_apply_settings(c, settings.clone(), true, 1.0, 0.0)
+    let c = jp.app.overlay_controller_set_status(c, "Recognising…".clone(), -1.0, true)
+    let deinflector = match jp.app.AppPlatform.read_asset("deinflect.json") {
+        .Some(raw) => match jp.core.Deinflector.from_json_str(raw) {
+            .Some(d) => d,
+            .None => jp.core.Deinflector.empty(),
+        },
+        .None => jp.core.Deinflector.empty(),
+    }
+    let c = jp.app.OverlayController { ..c.clone() }
+    c.session.install_deinflector(.Some(deinflector))
+    let settings_start = settings.clone()
+    let (lines, boxes, models_ok, elapsed_ms) = desktop_ocr_frame(frame.clone(), settings.clone())
+    let box_count = boxes.len()
+    let status = desktop_ocr_status(lines.clone(), models_ok, elapsed_ms)
     let c2 = jp.app.overlay_controller_set_lines(c, lines.view_of(), boxes.view_of())
     let c3 = jp.app.overlay_controller_set_status(c2, status, -1.0, false)
+    let en_to_jp = settings.manual_lookup_mode == "en_to_jp"
     ViewerState {
         overlay: c3,
         model: jp.app.overlay_controller_model(c3),
@@ -892,7 +1213,41 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
         preview_line: 0u64,
         preview_char: 0u64,
         quit: false,
+        settings: settings_start,
+        initial_thresh: settings.ocr_tuning.det_thresh,
+        initial_unclip: settings.ocr_tuning.det_unclip,
+        det_hud_visible: false,
+        det_box_count: box_count,
+        det_retune_pending: false,
+        search_open: false,
+        search_query: "".clone(),
+        search_en_to_jp: en_to_jp,
+        search_status: "".clone(),
+        search_results: [],
+        search_refresh_pending: false,
+        search_bookmark_pending: .None,
+        pending_scroll_dy: 0.0,
     }
+}
+
+fn viewer_retune(frame: jp.app.ImageFrame, state: ViewerState) -> ViewerState needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    jp.app.AppPlatform,
+    jp.ocr.OcrNative,
+} {
+    let next = state.clone()
+    if !next.det_retune_pending { return next }
+    next.det_retune_pending = false
+    let (lines, boxes, models_ok, elapsed_ms) = desktop_ocr_frame(frame, next.settings.clone())
+    let box_count = boxes.len()
+    let status = desktop_ocr_status(lines.clone(), models_ok, elapsed_ms)
+    let c = jp.app.overlay_controller_set_lines(next.overlay.clone(), lines.view_of(), boxes.view_of())
+    let c = jp.app.overlay_controller_set_status(c, status, -1.0, false)
+    next.overlay = c.clone()
+    next.model = jp.app.overlay_controller_model(c)
+    next.det_box_count = box_count
+    next
 }
 
 fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, settings: jp.data.AppSettings) needs {
@@ -915,9 +1270,36 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
         }
         let alive = r.next(mut mut_state, viewer_shell, viewer_draw, viewer_on)
         if !alive { break }
-        if mut_state.pending_effects.len() > 0u64 {
+        if mut_state.pending_effects.len() > 0u64
+            || mut_state.search_refresh_pending
+            || mut_state.search_bookmark_pending is .Some(_) {
             mut_state = viewer_process(mut db, mut_state.clone())
             r.invalidate(ui.app.MAIN)
+        }
+        if mut_state.det_retune_pending {
+            match mut_state.frame.clone() {
+                .Some(f) => {
+                    mut_state = viewer_retune(f, mut_state.clone())
+                    r.invalidate(ui.app.MAIN)
+                }
+                .None => {
+                    mut_state.det_retune_pending = false
+                }
+            }
+        }
+        if mut_state.pending_scroll_dy != 0.0 {
+            let dy = mut_state.pending_scroll_dy
+            mut_state.pending_scroll_dy = 0.0
+            if mut_state.overlay.session.panel is .Lookup {
+                let right = mut_state.overlay.session.active_gravity() is .End
+                let px = if right { VIEWER_W - jp.ui.SHEET_SIDE_COLUMN_WIDTH * 0.5 } else { jp.ui.SHEET_SIDE_COLUMN_WIDTH * 0.5 }
+                let py = VIEWER_H * 0.5
+                let _ = r.with_window(ui.app.MAIN, |mut sh| {
+                    let _ = sh.post_event(ui.engine.EV_MOVE, 0u32, std.f32.round(px * 16.0).to_i32(), std.f32.round(py * 16.0).to_i32())
+                    let _ = sh.post_event(ui.engine.EV_SCROLL, 0u32, 0i32, std.f32.round(-dy * 16.0).to_i32())
+                })
+                r.wake_now()
+            }
         }
         if !mut_state.image_uploaded || !mut_state.diff_uploaded {
             match mut_state.frame.clone() {
@@ -1099,6 +1481,63 @@ test "desktop usage documents capture flags" {
     assert u.contains("--capture")
     assert u.contains("--setup-capture")
     assert u.contains("IMAGE_PATH")
+    assert u.contains("H J K L")
+    assert u.contains("F1")
+}
+
+priv fn viewer_test_draw(s: ViewerState, mut v: ui.View<jp.ui.OverlayAction>) {
+    viewer_draw(ui.app.MAIN, s, mut v)
+}
+
+priv fn viewer_test_on(
+    mut s: ViewerState,
+    move msg: jp.ui.OverlayAction,
+    move cmds: ui.Cmds<jp.ui.OverlayAction>,
+) -> ui.Cmds<jp.ui.OverlayAction> {
+    viewer_on(mut s, move msg, mut cmds)
+    move cmds
+}
+
+test "viewer key bindings deliver desktop controls through Blood" {
+    let w = ui.Scene.open<jp.ui.OverlayAction>(256u64, VIEWER_W, VIEWER_H)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(ViewerState {}, mut shell, ui.OutlineText {}, viewer_test_draw)
+    let s2 = ViewerState {}
+    w.input_with(mut s2, ui.Input.Key { key: ui.KeyIn.Char { ch: ']' }, mods: ui.Mods {} }, viewer_test_draw, viewer_test_on)
+    assert std.f32.abs(s2.settings.ocr_tuning.det_unclip - 0.75) < 0.0001
+    assert s2.det_retune_pending
+
+    let w2 = ui.Scene.open<jp.ui.OverlayAction>(256u64, VIEWER_W, VIEWER_H)
+    w2.prefer(.Instant)
+    let shell2 = ui.FakeShell {}
+    let _ = w2.step_with(ViewerState {}, mut shell2, ui.OutlineText {}, viewer_test_draw)
+    let s = ViewerState {}
+    w2.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: '/' }, mods: ui.Mods {} }, viewer_test_draw, viewer_test_on)
+    assert s.search_open
+
+    let w3 = ui.Scene.open<jp.ui.OverlayAction>(256u64, VIEWER_W, VIEWER_H)
+    w3.prefer(.Instant)
+    let shell3 = ui.FakeShell {}
+    let _ = w3.step_with(ViewerState {}, mut shell3, ui.OutlineText {}, viewer_test_draw)
+    let s3 = ViewerState {}
+    w3.input_with(mut s3, ui.Input.Key { key: ui.KeyIn.Char { ch: 'q' }, mods: ui.Mods {} }, viewer_test_draw, viewer_test_on)
+    assert s3.quit
+
+    let w4 = ui.Scene.open<jp.ui.OverlayAction>(256u64, VIEWER_W, VIEWER_H)
+    w4.prefer(.Instant)
+    let shell4 = ui.FakeShell {}
+    let open = ViewerState {
+        search_open: true,
+        det_hud_visible: true,
+        ..ViewerState {}
+    }
+    let _ = w4.step_with(open, mut shell4, ui.OutlineText {}, viewer_test_draw)
+    let modal = ui.key("overlay-root").child("search-modal")
+    assert w4.slab.v.decl.find(modal) is Option.Some(_)
+    let query = modal.child("search-center").child("search-card").child("search-query-row").child("search-query")
+    assert w4.slab.v.decl.find(query) is Option.Some(_)
+    assert w4.slab.v.decl.find(ui.key("overlay-root").child("det-hud-wrap").child("det-hud")) is Option.Some(_)
 }
 
 test "capture setup reply parses desktop path, shortcut and live flag" {

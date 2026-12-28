@@ -287,6 +287,12 @@ fn oc_glyph_at_screen(c: OverlayController, x: f32, y: f32) -> Option<(u64, u64)
     jp.core.nearest_glyph(candidates.view_of(), gx, gy)
 }
 
+fn oc_copy_targets_at(c: OverlayController, line: u64, char: u64) -> Vec<jp.core.CopyTarget> {
+    let targets = c.session.copy_targets(line, char)
+    if targets.len() > 0u64 { return targets }
+    c.session.neighbour_copy_menu(line, char)
+}
+
 fn oc_resolve_bookmark_term(session: jp.core.OverlaySession, term_or_key: str) -> str {
     match session.current_lookup {
         .Some(lookup) => {
@@ -346,8 +352,11 @@ pub fn overlay_controller_apply(
         result.skip_next_lookup = false
         return (result, ControllerOutcome { effects, close_overlay, copy_menu, manual_reset })
     }
-    if result.copy_menu.len() > 0u64 {
-        let dismiss = action is .TapAway || action is .ClosePanel
+    let had_copy_menu = result.copy_menu.len() > 0u64
+    let keep_copy_menu = action is .PointerMove || action is .PointerUp || action is .PointerCancel
+        || action is .LongPressAt || action is .LongPressCopy
+    if had_copy_menu && !keep_copy_menu {
+        let dismiss = action is .TapAway || action is .ClosePanel || action is .KeyBack
         result.copy_menu = []
         if dismiss {
             return (result, ControllerOutcome { effects, close_overlay, copy_menu, manual_reset })
@@ -414,13 +423,101 @@ pub fn overlay_controller_apply(
         }
         .LongPressCopy { line, char } => {
             result.skip_next_lookup = true
-            let mut_targets = result.session.copy_targets(line, char)
-            if mut_targets.len() == 0u64 {
-                mut_targets = result.session.neighbour_copy_menu(line, char)
-            }
+            let mut_targets = oc_copy_targets_at(result.clone(), line, char)
             for t in mut_targets {
                 copy_menu.push(t.clone())
                 result.copy_menu.push(t.clone())
+            }
+        }
+        .SecondaryPress { x, y } => {
+            match oc_glyph_at_screen(result.clone(), x, y) {
+                .Some(pair) => {
+                    let targets = oc_copy_targets_at(result.clone(), pair.0, pair.1)
+                    if targets.len() > 0u64 {
+                        result.skip_next_lookup = true
+                        for t in targets {
+                            copy_menu.push(t.clone())
+                            result.copy_menu.push(t.clone())
+                        }
+                    } else if !had_copy_menu {
+                        manual_reset = true
+                        for e in result.session.close_layer() { effects.push(e.clone()) }
+                    }
+                }
+                .None => {
+                    if !had_copy_menu {
+                        manual_reset = true
+                        for e in result.session.close_layer() { effects.push(e.clone()) }
+                        result.manual_text = "".clone()
+                    }
+                }
+            }
+        }
+        .LongPressAt { x, y } => {
+            if result.pointer_active && !result.pointer_disabled && !result.skip_next_lookup && !result.pointer_suppress_tap {
+                match oc_glyph_at_screen(result.clone(), x, y) {
+                    .Some(pair) => {
+                        let targets = oc_copy_targets_at(result.clone(), pair.0, pair.1)
+                        if targets.len() > 0u64 {
+                            result.skip_next_lookup = true
+                            result.pointer_suppress_tap = true
+                            result.pan = jp.ui.pan_mark_long_pressed(result.pan)
+                            for t in targets {
+                                copy_menu.push(t.clone())
+                                result.copy_menu.push(t.clone())
+                            }
+                        }
+                    }
+                    .None => (),
+                }
+            }
+        }
+        .KeyBack => {
+            manual_reset = true
+            for e in result.session.close_layer() { effects.push(e.clone()) }
+        }
+        .KeyConfirm => {
+            match result.session.cursor {
+                .Some(cursor) => {
+                    let msg = if result.session.panel is .Alternatives || result.session.panel is .Lookup {
+                        jp.ui.OverlayAction.Alternatives { line: cursor.line, char: cursor.char_idx }
+                    } else {
+                        jp.ui.OverlayAction.Lookup { line: cursor.line, char: cursor.char_idx }
+                    }
+                    let (next, out) = overlay_controller_apply(result.clone(), msg)
+                    result = next
+                    for e in out.effects { effects.push(e.clone()) }
+                    if out.manual_reset { manual_reset = true }
+                    if out.close_overlay { close_overlay = true }
+                    for t in out.copy_menu { copy_menu.push(t.clone()) }
+                }
+                .None => (),
+            }
+        }
+        .KeyNavigate { action } => {
+            let landscape = result.window_width > result.window_height
+            if result.session.panel is .Alternatives {
+                let fx = result.session.navigate_alternatives_apply(action, landscape)
+                for e in fx { effects.push(e.clone()) }
+            } else if result.session.navigate(action) {
+                manual_reset = true
+                result.session.ensure_cursor_position()
+                match result.session.cursor {
+                    .Some(cursor) => {
+                        result = overlay_controller_ensure_cursor_visible(result, cursor.line, cursor.char_idx)
+                        result.neighbor_scroll_x = oc_neighbor_center(result.clone(), cursor.line, cursor.char_idx)
+                    }
+                    .None => (),
+                }
+                if result.session.panel is .Lookup {
+                    match result.session.cursor {
+                        .Some(cursor) => {
+                            result = overlay_controller_refresh_gravity(result, cursor.line, cursor.char_idx)
+                            for e in result.session.tap_glyph(cursor.line, cursor.char_idx) { effects.push(e.clone()) }
+                        }
+                        .None => (),
+                    }
+                }
             }
         }
         .Pan { dx, dy } => {
@@ -626,6 +723,7 @@ pub fn overlay_controller_apply(
         .Rotate { clockwise } => {
             effects.push(jp.core.Effect.RotateShare { clockwise })
         }
+        _ => (),
     }
     if manual_reset { result.manual_text = "".clone() }
     if oc_effects_close(effects.view_of()) { close_overlay = true }
@@ -742,6 +840,13 @@ pub fn overlay_controller_gamepad(
                 for e in fx { effects.push(e.clone()) }
             } else if result.session.navigate(action) {
                 result.session.ensure_cursor_position()
+                match result.session.cursor {
+                    .Some(cursor) => {
+                        result = overlay_controller_ensure_cursor_visible(result, cursor.line, cursor.char_idx)
+                        result.neighbor_scroll_x = oc_neighbor_center(result.clone(), cursor.line, cursor.char_idx)
+                    }
+                    .None => (),
+                }
                 if result.session.panel is .Lookup {
                     match result.session.cursor {
                         .Some(cursor) => {
@@ -1040,4 +1145,52 @@ test "overlay controller ignores double tap zoom when disabled" {
     let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
     let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.DoubleTap { x: 100.0, y: 100.0 })
     assert c.camera.scale == 1.0 && !c.skip_next_lookup
+}
+
+test "overlay controller keyboard and mouse secondary controls match the Rust viewer" {
+    let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
+    let lr = jp.core.LineResult {}
+    lr.text = "あい".clone()
+    lr.char_boxes = [
+        jp.core.BoundingBox.new(10, 20, 30, 40, 1.0),
+        jp.core.BoundingBox.new(50, 20, 30, 40, 1.0),
+    ]
+    for ch: u32 in "あい".chars() {
+        let pair: Vec<(u32, f32)> = []
+        pair.push((ch, 1.0))
+        lr.alternatives.push(pair)
+    }
+    let c = overlay_controller_set_lines(c, [lr], [])
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.KeyNavigate {
+        action: jp.core.GamepadAction.NavigateRight,
+    })
+    assert c.session.cursor == .Some(jp.core.Cursor.new(0u64, 1u64))
+    let (c, _) = overlay_controller_apply(c, jp.ui.OverlayAction.KeyConfirm)
+    assert c.session.panel is .Lookup
+    let (scale, ox, oy) = c.session.image_fit()
+    let sx = 25.0 * scale + ox
+    let sy = 40.0 * scale + oy
+    let (c2, out) = overlay_controller_apply(c.clone(), jp.ui.OverlayAction.SecondaryPress { x: sx, y: sy })
+    assert c2.copy_menu.len() > 0u64 && out.copy_menu.len() > 0u64
+    let (c3, _) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerDown {
+        x: sx,
+        y: sy,
+        clicks: 1u32,
+        disabled: false,
+        threshold: 4.0,
+    })
+    let (c4, _) = overlay_controller_apply(c3, jp.ui.OverlayAction.LongPressAt { x: sx, y: sy })
+    assert c4.copy_menu.len() > 0u64 && c4.pointer_suppress_tap
+    let (c5, _) = overlay_controller_apply(c4, jp.ui.OverlayAction.PointerUp {
+        x: sx,
+        y: sy,
+        copy_mod: false,
+    })
+    assert c5.copy_menu.len() > 0u64
+    let (c6, _) = overlay_controller_apply(c5, jp.ui.OverlayAction.KeyBack)
+    assert c6.copy_menu.len() == 0u64 && c6.session.panel is .Lookup
+    let (c7, _) = overlay_controller_apply(c6, jp.ui.OverlayAction.KeyBack)
+    assert c7.session.panel is .Closed
+    let (c8, out_close) = overlay_controller_apply(c7, jp.ui.OverlayAction.KeyBack)
+    assert out_close.close_overlay && c8.session.panel is .Closed
 }

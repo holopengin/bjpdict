@@ -30,6 +30,26 @@ pub enum OverlayAction {
     PointerMove { x: f32, y: f32 }
     PointerUp { x: f32, y: f32, copy_mod: bool }
     PointerCancel
+    /// Right-click / secondary press at window points.
+    SecondaryPress { x: f32, y: f32 }
+    /// Delayed hold at window points (long-press copy menu).
+    LongPressAt { x: f32, y: f32 }
+    /// Desktop viewer keyboard controls (shared with gamepad semantics).
+    KeyBack
+    KeyConfirm
+    KeyNavigate { action: jp.core.GamepadAction }
+    ScrollDict { delta: f32 }
+    /// Desktop OCR tuning HUD keys.
+    TuneUnclip { delta: f32 }
+    TuneThreshold { delta: f32 }
+    TuneReset
+    ToggleDetHud
+    /// Desktop manual lookup / EN->JP search overlay.
+    SearchOpen
+    SearchClose
+    SearchEdit { text: str }
+    SearchMode { en_to_jp: bool }
+    SearchSubmit
     /// Share-screen rotation chrome.
     Rotate { clockwise: bool }
 }

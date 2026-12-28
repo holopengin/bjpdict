@@ -414,3 +414,15 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   remains AndroidX-free per ADR 0002.
 - Desktop: viewer camera/zoom layout and diff upload; AppImage build verified
   locally.
+
+## Recent parity pass (2026-12-29)
+
+- Desktop OCR viewer controls ported from the Rust reference: arrows/HJKL/WASD
+  navigation, Enter/Space confirm, Esc/Backspace/Q back, U/E/F/M/C dictionary
+  scroll (synthetic wheel into the panel scroll view), `/` manual lookup / EN→JP
+  search modal, `[`/`]`/`-`/`=`/`R` live detection tuning and F1 HUD, right-click
+  and hold copy-target menu, right-click back, precise trackpad wheel zoom, and
+  wheel-over-dictionary scroll pass-through; side column follows tap gravity.
+- Launcher Escape closes open modals/manual screens and completes the first-run
+  wizard, matching the Rust frontend.
+- Desktop `--help` now documents the viewer keyboard and mouse controls.
