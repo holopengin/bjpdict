@@ -183,6 +183,46 @@ static int run_simple(const char *const argv[]) {
     return run_capture(argv, NULL, 0, NULL, 0, &ignored);
 }
 
+// Run a host tool without the AppImage/GPU environment. Host KDE tools such as
+// kbuildsycoca6 must link against the host's Qt libraries, not our AppDir ones.
+static int run_simple_clean(const char *const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        unsetenv("LD_LIBRARY_PATH");
+        unsetenv("APPDIR");
+        unsetenv("APPIMAGE");
+        unsetenv("ARGV0");
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    int status = 0;
+    for (;;) {
+        pid_t done = waitpid(pid, &status, 0);
+        if (done == pid) break;
+        if (done < 0 && errno == EINTR) continue;
+        status = 0;
+        break;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+}
+
+static void canonical_path(const char *in, char *out, size_t cap) {
+    char resolved[4096];
+    if (realpath(in, resolved) != NULL && strlen(resolved) < cap) {
+        snprintf(out, cap, "%s", resolved);
+    } else {
+        snprintf(out, cap, "%s", in);
+    }
+}
+
 int32_t desktop_fetch(const uint8_t *url, size_t url_len, const uint8_t *dest, size_t dest_len) {
     if (!url || !dest || url_len >= 4096 || dest_len >= 4096) return 0;
     char u[4096], d[4096];
@@ -804,13 +844,40 @@ static char *existing_shortcut(void) {
     return NULL;
 }
 
+static bool alias_is_ours(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return true;
+    char buf[4096];
+    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
+    fclose(f);
+    buf[n] = 0;
+    return strstr(buf, "X-KDE-DBUS-Restricted-Interfaces") != NULL
+        || strstr(buf, "Name=InstantJPDict") != NULL;
+}
+
+static bool refresh_service_cache(void) {
+    static const char *const tools[] = {
+        "kbuildsycoca6", "/usr/bin/kbuildsycoca6",
+        "kbuildsycoca5", "/usr/bin/kbuildsycoca5",
+    };
+    for (size_t i = 0; i < sizeof(tools) / sizeof(tools[0]); i++) {
+        const char *argv[] = { tools[i], "--noincremental", NULL };
+        if (run_simple_clean(argv) == 0) return true;
+    }
+    return false;
+}
+
 size_t desktop_setup_capture(const uint8_t *launch, size_t launch_len,
                              const uint8_t *runtime, size_t runtime_len,
                              uint8_t *out, size_t cap) {
     if (out != NULL && cap > 0 && g_reply_valid) return reply_copy(out, cap);
-    char lexe[4096], rexe[4096];
-    memcpy(lexe, launch, launch_len < 4095 ? launch_len : 4095); lexe[launch_len < 4095 ? launch_len : 4095] = 0;
-    memcpy(rexe, runtime, runtime_len < 4095 ? runtime_len : 4095); rexe[runtime_len < 4095 ? runtime_len : 4095] = 0;
+    char lexe_raw[4096], rexe_raw[4096], lexe[4096], rexe[4096];
+    memcpy(lexe_raw, launch, launch_len < 4095 ? launch_len : 4095);
+    lexe_raw[launch_len < 4095 ? launch_len : 4095] = 0;
+    memcpy(rexe_raw, runtime, runtime_len < 4095 ? runtime_len : 4095);
+    rexe_raw[runtime_len < 4095 ? runtime_len : 4095] = 0;
+    canonical_path(lexe_raw, lexe, sizeof(lexe));
+    canonical_path(rexe_raw, rexe, sizeof(rexe));
     const char *dir = applications_dir();
     ensure_dir(dir);
     char canonical[4200], alias[4200];
@@ -824,13 +891,15 @@ size_t desktop_setup_capture(const uint8_t *launch, size_t launch_len,
         "X-KDE-GlobalAccel-CommandShortcut=true\n"
         "X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n", lexe);
     write_file(canonical, content);
-    snprintf(content, sizeof(content),
-        "[Desktop Entry]\nType=Application\nName=InstantJPDict Capture (compatibility)\n"
-        "Comment=Compatibility alias that authorizes KWin screenshots for InstantJPDict\n"
-        "Exec=%s --capture\nTerminal=false\nStartupNotify=false\nNoDisplay=true\n"
-        "X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n", rexe);
-    write_file(alias, content);
-    (void)run_simple((const char *const[]){ "kbuildsycoca6", "--noincremental", NULL });
+    if (alias_is_ours(alias)) {
+        snprintf(content, sizeof(content),
+            "[Desktop Entry]\nType=Application\nName=InstantJPDict Capture (compatibility)\n"
+            "Comment=Compatibility alias that authorizes KWin screenshots for InstantJPDict\n"
+            "Exec=%s --capture\nTerminal=false\nStartupNotify=false\nNoDisplay=true\n"
+            "X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n", rexe);
+        write_file(alias, content);
+    }
+    (void)refresh_service_cache();
     const char *combo = existing_shortcut();
     int32_t live = 0;
     if (!combo) {

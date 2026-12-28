@@ -145,14 +145,32 @@ pub fn desktop_data_dir() -> str needs { std.sys.Fs, std.sys.Env } {
     dir
 }
 
-pub fn desktop_exe_path() -> str needs { std.sys.Env } {
+/// Actual executable currently running (inside an AppImage this is the stable
+/// copy under `~/.local/share/instantjpdict/bin` created by AppRun).
+pub fn desktop_runtime_path() -> str needs { std.sys.Process } {
+    let self_opt: Option<str> = try {
+        .Some(std.sys.Process.self_path()?)
+    } catch {
+        _ => .None,
+    }
+    match self_opt {
+        .Some(p) => p,
+        .None => "instantjpdict".clone(),
+    }
+}
+
+/// Path the user's shortcut should launch: `$APPIMAGE` when packaged, otherwise
+/// the running executable.
+pub fn desktop_exe_path() -> str needs { std.sys.Env, std.sys.Process } {
     match std.sys.Env.var_non_empty("APPIMAGE") {
         .Some(p) => return p,
         .None => (),
     }
+    let runtime = desktop_runtime_path()
+    if runtime != "instantjpdict" { return runtime }
     match std.sys.Env.var_non_empty("_") {
         .Some(p) => p,
-        .None => "instantjpdict".clone(),
+        .None => runtime,
     }
 }
 
@@ -274,7 +292,7 @@ pub layer Host.Desktop: jp.app.Clipboard, jp.app.FileDialog, jp.app.Downloader, 
 }
 
 test "desktop asset/data path helpers resolve APPDIR and data dir" {
-    provide { std.sys.MemFs, std.sys.Env.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         std.sys.Env.Test.clear_args()
         std.sys.Env.Test.set("HOME", "/home/user")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/data")

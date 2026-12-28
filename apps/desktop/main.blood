@@ -930,7 +930,7 @@ pub fn main() -> u8 {
             }
             if first == "--setup-capture" {
                 let launch = desktop_exe_path()
-                let runtime = match std.sys.Env.var_non_empty("_") { .Some(v) => v, .None => launch.clone() }
+                let runtime = desktop_runtime_path()
                 let out = desktop_setup_capture(launch, runtime)
                 let text = "Capture setup: ${out}\nRun --capture or use the registered shortcut.\n"
                 let _ = try {
