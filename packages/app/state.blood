@@ -34,6 +34,10 @@ pub enum AppEffect {
     SaveTextFile { path: str, text: str }
     /// Open a `.zip` picker and import the chosen dictionary.
     ChooseImportZip
+    /// Desktop Window Capture section actions.
+    SetupCaptureShortcut
+    CopyCaptureCommand
+    OpenCaptureShortcutSettings
 }
 
 pub struct CatalogUiState {
@@ -112,6 +116,11 @@ pub struct AppState {
     pub mobile: bool = false
     /// Android SEND/PROCESS_TEXT manual activity: back finishes the activity.
     pub standalone_manual: bool = false
+    /// Desktop Window Capture state: current shortcut, launch command and the
+    /// latest setup/open-settings status message.
+    pub capture_shortcut: Option<str> = .None
+    pub capture_command: str = ""
+    pub capture_status: str = ""
 }
 
 pub fn AppState.new(settings: jp.data.AppSettings, dark: bool) -> AppState {
@@ -181,6 +190,39 @@ pub fn AppState.overlay_screenshot_alpha(s: AppState) -> f32 {
 // ---------------------------------------------------------------------------
 // Node builders for the ordinary screens
 // ---------------------------------------------------------------------------
+
+pub fn window_capture_section(s: AppState) -> jp.ui.AppNode {
+    let children: Vec<jp.ui.AppNode> = []
+    children.push(text_node_style(
+        "capture-note",
+        "Captures the focused window and looks up its Japanese text. This also authorizes KWin to pass screenshots to InstantJPDict.",
+        "caption",
+    ))
+    if s.capture_command.len() > 0u64 {
+        children.push(text_node_style(
+            "capture-command",
+            "Command: ${s.capture_command}",
+            "caption",
+        ))
+    }
+    let shortcut_label = match s.capture_shortcut {
+        .Some(combo) => "Current shortcut: ${combo}".clone(),
+        .None => "Current shortcut: not registered yet".clone(),
+    }
+    children.push(text_node_style("capture-shortcut", shortcut_label, "caption"))
+    if s.capture_status.len() > 0u64 {
+        children.push(text_node_style("capture-status", s.capture_status.clone(), "caption"))
+    }
+    children.push(button_node("capture:setup", "Set Up Capture Shortcut", "filled"))
+    children.push(button_node("capture:copy", "Copy Capture Command", "outlined"))
+    children.push(button_node("capture:open", "Open Keyboard Shortcuts", "outlined"))
+    children.push(text_node_style(
+        "capture-hint",
+        "Registers Meta+Print, or Ctrl+Alt+S if that key is taken. To use another key, open Keyboard Shortcuts and change the InstantJPDict: Capture Window entry.",
+        "caption",
+    ))
+    section_node("window-capture", "Window Capture", children)
+}
 
 pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
     let start_children: Vec<jp.ui.AppNode> = []
@@ -253,6 +295,9 @@ pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
     nodes.push(get_started)
     nodes.push(button_node("manager", "Manage dictionaries", "outlined"))
     nodes.push(button_node("bookmarks", "Bookmarks", "outlined"))
+    if !s.mobile {
+        nodes.push(window_capture_section(s.clone()))
+    }
     nodes.push(settings)
     nodes.push(button_node("feedback", "Have Feedback?", "outlined"))
     nodes
@@ -351,6 +396,30 @@ test "mobile home exposes lookup and camera as floating actions" {
         }
     }
     assert !has_manual_card
-    let desktop = app_model(AppState { mobile: false, ..AppState {} })
+    assert find_node(mobile.nodes.view_of(), "window-capture") is .None
+    let desktop = app_model(AppState {
+        mobile: false,
+        capture_shortcut: .Some("Meta+P".clone()),
+        capture_command: "/opt/InstantJPDict.AppImage --capture".clone(),
+        capture_status: "Window capture ready on Meta+P".clone(),
+        ..AppState {}
+    })
     assert desktop.fabs.len() == 0u64
+    let capture = find_node(desktop.nodes.view_of(), "window-capture")
+    assert capture is .Some(_)
+    assert find_node(desktop.nodes.view_of(), "capture:setup") is .Some(_)
+    assert find_node(desktop.nodes.view_of(), "capture:copy") is .Some(_)
+    assert find_node(desktop.nodes.view_of(), "capture:open") is .Some(_)
+    match capture {
+        .Some(section) => {
+            let has_shortcut = false
+            let has_status = false
+            for child in section.children {
+                if child.id == "capture-shortcut" && child.value.contains("Meta+P") { has_shortcut = true }
+                if child.id == "capture-status" && child.value.contains("ready on Meta+P") { has_status = true }
+            }
+            assert has_shortcut && has_status
+        }
+        .None => (),
+    }
 }

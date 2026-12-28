@@ -44,12 +44,21 @@ pub fn component_font(style: str) -> TypeStyle {
     else { TYPE_BODY }
 }
 
-/// Map a CSS-like weight onto Blood's face slots.
+/// Custom face slots for the bundled Noto JP faces. Both hosts register the
+/// canonical bundled files here so Japanese text never depends on a system
+/// fallback font (which may lack CJK glyphs on Linux).
+pub const FACE_SERIF: u8 = ui.FACE_USER
+pub const FACE_SANS_REGULAR: u8 = ui.FACE_USER + 1u8
+pub const FACE_SANS_MEDIUM: u8 = ui.FACE_USER + 2u8
+pub const FACE_SANS_SEMIBOLD: u8 = ui.FACE_USER + 3u8
+pub const FACE_SANS_BOLD: u8 = ui.FACE_USER + 4u8
+
+/// Map a CSS-like weight onto the bundled sans face slots.
 pub fn face_for_weight(weight: u16) -> u8 {
-    if weight >= 700u16 { ui.FACE_BOLD }
-    else if weight >= 600u16 { ui.FACE_SEMIBOLD }
-    else if weight >= 500u16 { ui.FACE_MEDIUM }
-    else { ui.FACE_REGULAR }
+    if weight >= 700u16 { FACE_SANS_BOLD }
+    else if weight >= 600u16 { FACE_SANS_SEMIBOLD }
+    else if weight >= 500u16 { FACE_SANS_MEDIUM }
+    else { FACE_SANS_REGULAR }
 }
 
 pub fn type_font(style: TypeStyle) -> ui.Font {
@@ -354,6 +363,16 @@ test "component fonts follow the mobile scale" {
     assert component_font("caption") == TYPE_SECTION
     assert component_font("label").size == 13.0
     assert component_font("unknown") == TYPE_BODY
+}
+
+test "app text maps weights to the bundled sans face slots" {
+    assert face_for_weight(400) == FACE_SANS_REGULAR
+    assert face_for_weight(500) == FACE_SANS_MEDIUM
+    assert face_for_weight(600) == FACE_SANS_SEMIBOLD
+    assert face_for_weight(700) == FACE_SANS_BOLD
+    assert FACE_SERIF == ui.FACE_USER
+    assert FACE_SANS_REGULAR >= ui.FACE_USER && FACE_SANS_REGULAR <= 255u8
+    assert FACE_SANS_BOLD != FACE_SERIF
 }
 
 test "overlay theme is always dark and accent mirrors the mobile slots" {

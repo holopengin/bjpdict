@@ -378,9 +378,15 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   (`--help`, `--setup-capture`, `--capture`, image path).
 - `apps/desktop/desktop_shim.c`: Linux C shims for KWin `ScreenShot2` capture
   (dynamic libdbus, QImage→RGBA), KDE desktop-file authorization and
-  `kglobalaccel` shortcut registration, clipboard (`wl-copy`/`xclip`/`xsel`),
-  `zenity`/`kdialog` file dialogs, `curl` downloads, external JXL conversion
-  fallback, and minimal PNG capture writer.
+  `kglobalaccel` shortcut registration, KDE Keyboard Shortcuts KCM launch
+  focused on the InstantJPDict command entry, clipboard
+  (`wl-copy`/`xclip`/`xsel`), `zenity`/`kdialog` file dialogs, `curl`
+  downloads, external JXL conversion fallback, and minimal PNG capture writer.
+- Desktop launcher Window Capture section: current shortcut/status, one-click
+  `Set Up Capture Shortcut`, capture-command copy, and `Open Keyboard
+  Shortcuts`; both hosts register canonical Noto Sans/Serif JP into shared
+  custom face slots so Japanese UI and OCR glyphs never rely on system CJK
+  font fallback.
 - `apps/desktop/packaging/`: desktop file, stable-path `AppRun`, icon and
   AppImage build script (`build_appimage.sh`) with pinned appimagetool
   retrieval fallback.

@@ -787,11 +787,11 @@ pub fn android_close(handle: u64) -> bool {
 
 priv fn load_fonts(handle: u64, fonts_loaded: bool) needs { ui.WindowHost } {
     if fonts_loaded { return }
-    let _ = ui.android.font(handle, ui.FACE_REGULAR, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
-    let _ = ui.android.font(handle, ui.FACE_MEDIUM, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
-    let _ = ui.android.font(handle, ui.FACE_SEMIBOLD, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
-    let _ = ui.android.font(handle, ui.FACE_BOLD, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
-    let _ = ui.android.font(handle, ui.FACE_USER, "fonts/NotoSerifJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, jp.ui.FACE_SANS_REGULAR, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, jp.ui.FACE_SANS_MEDIUM, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, jp.ui.FACE_SANS_SEMIBOLD, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, jp.ui.FACE_SANS_BOLD, "fonts/NotoSansJP-Regular.ttf", 0u16, false)
+    let _ = ui.android.font(handle, jp.ui.FACE_SERIF, "fonts/NotoSerifJP-Regular.ttf", 0u16, false)
 }
 
 priv fn run_home_effects(effects: [jp.app.AppEffect], handle: u64) needs { jp.app.Clipboard, jp.app.AppPlatform, AndroidBridge } {

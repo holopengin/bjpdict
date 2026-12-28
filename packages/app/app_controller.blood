@@ -186,6 +186,18 @@ fn app_dispatch_click(
         effects.push(AppEffect.OpenFeedback)
         return (s.clone(), effects)
     }
+    if id == "capture:setup" {
+        effects.push(AppEffect.SetupCaptureShortcut)
+        return (s.clone(), effects)
+    }
+    if id == "capture:copy" {
+        effects.push(AppEffect.CopyCaptureCommand)
+        return (s.clone(), effects)
+    }
+    if id == "capture:open" {
+        effects.push(AppEffect.OpenCaptureShortcutSettings)
+        return (s.clone(), effects)
+    }
     if id == "denial" {
         return (AppState { denial_shown: !s.denial_shown, ..s.clone() }, effects)
     }

@@ -286,11 +286,14 @@ fn launcher_process(
 ) -> LauncherState needs {
     std.sys.Fs,
     std.sys.Clock,
+    std.sys.Env,
+    std.sys.Process,
     jp.app.AppPlatform,
     jp.app.Clipboard,
     jp.app.Downloader,
     jp.app.FileDialog,
     jp.app.ImageDecode,
+    DesktopBridge,
 } {
     let next = state.clone()
     let actions = next.pending.clone()
@@ -416,6 +419,46 @@ fn launcher_process(
                     next.quit = true
                     return next
                 }
+                .SetupCaptureShortcut => {
+                    let launch = desktop_exe_path()
+                    let runtime = desktop_runtime_path()
+                    let out = desktop_setup_capture(launch, runtime)
+                    let (path, combo, live) = desktop_parse_capture_setup(out.clone())
+                    if path.len() == 0u64 {
+                        next.app.capture_status = "Capture setup failed: could not write the KDE desktop entry".clone()
+                    } else if combo.len() == 0u64 {
+                        next.app.capture_shortcut = .None
+                        next.app.capture_status = "No shortcut registered. Open Keyboard Shortcuts to add one for InstantJPDict: Capture Window.".clone()
+                    } else {
+                        next.app.capture_shortcut = .Some(combo.clone())
+                        next.app.capture_status = if live {
+                            "Window capture ready on ${combo}".clone()
+                        } else {
+                            "Saved ${combo}; log out and back in to activate it".clone()
+                        }
+                    }
+                }
+                .CopyCaptureCommand => {
+                    let cmd = next.app.capture_command.clone()
+                    if cmd.len() == 0u64 {
+                        next.app.capture_status = "Capture command unavailable".clone()
+                    } else {
+                        jp.app.Clipboard.write_text("capture".clone(), cmd.clone())
+                        next.app.capture_status = "Copied: ${cmd}".clone()
+                    }
+                }
+                .OpenCaptureShortcutSettings => {
+                    let cmd = next.app.capture_command.clone()
+                    if cmd.len() > 0u64 {
+                        jp.app.Clipboard.write_text("capture".clone(), cmd.clone())
+                    }
+                    let opened = desktop_open_shortcut_settings()
+                    next.app.capture_status = if opened {
+                        "Opened Keyboard Shortcuts at the InstantJPDict entry. The capture command is copied.".clone()
+                    } else {
+                        "Could not open System Settings (is KDE Plasma installed?)".clone()
+                    }
+                }
                 _ => {
                     let one: Vec<jp.app.AppEffect> = []
                     one.push(e.clone())
@@ -430,8 +473,36 @@ fn launcher_process(
 fn desktop_fonts() -> ui.app.FontSet needs { jp.app.AppPlatform } {
     let dir = jp.app.AppPlatform.asset_dir()
     let fonts = ui.app.FontSet.new()
-    fonts.add(ui.FACE_USER, "${dir}/fonts/NotoSerifJP-Regular.ttf".clone(), 0u8)
+    let sans = "${dir}/fonts/NotoSansJP-Regular.ttf".clone()
+    let serif = "${dir}/fonts/NotoSerifJP-Regular.ttf".clone()
+    fonts.add(jp.ui.FACE_SANS_REGULAR, sans.clone(), 0u8)
+    fonts.add(jp.ui.FACE_SANS_MEDIUM, sans.clone(), 0u8)
+    fonts.add(jp.ui.FACE_SANS_SEMIBOLD, sans.clone(), 0u8)
+    fonts.add(jp.ui.FACE_SANS_BOLD, sans, 0u8)
+    fonts.add(jp.ui.FACE_SERIF, serif, 0u8)
     fonts
+}
+
+/// Parse the `path\ncombo\nlive` reply printed by `desktop_setup_capture`.
+fn desktop_parse_capture_setup(out: str) -> (str, str, bool) {
+    let lines: Vec<str> = []
+    for line in std.text.lines(out) { lines.push(line.clone()) }
+    if lines.len() < 3u64 { return ("".clone(), "".clone(), false) }
+    (lines[0u64].clone(), lines[1u64].clone(), lines[2u64] == "1")
+}
+
+fn desktop_with_capture_state(s: jp.app.AppState) -> jp.app.AppState needs {
+    std.sys.Env,
+    std.sys.Process,
+    DesktopBridge,
+} {
+    let command = desktop_capture_command()
+    let shortcut = desktop_capture_shortcut_status()
+    jp.app.AppState {
+        capture_command: command,
+        capture_shortcut: shortcut,
+        ..s.clone()
+    }
 }
 
 priv fn apply_catalog_job_event(mut state: LauncherState, ev: CatalogJobEvent) {
@@ -486,6 +557,7 @@ priv fn apply_catalog_job_event(mut state: LauncherState, ev: CatalogJobEvent) {
 fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> LauncherOutcome needs {
     std.sys.Fs,
     std.sys.Clock,
+    std.sys.Env,
     std.sys.Process,
     std.tasks.Tasks,
     jp.app.AppPlatform,
@@ -493,6 +565,7 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
     jp.app.Downloader,
     jp.app.FileDialog,
     jp.app.ImageDecode,
+    DesktopBridge,
     ui.WindowHost,
 } {
     let r = ui.app.Runner.open<ui.app.Main, jp.ui.AppAction>()
@@ -998,20 +1071,20 @@ pub fn main() -> u8 {
             }
             .None => (),
         }
-        let launcher_app = app_state
+        let launcher_app = desktop_with_capture_state(app_state)
         loop {
             let outcome = launcher_run(mut db, LauncherState { app: launcher_app.clone() })
             match outcome {
                 .OpenImage { frame } => {
                     viewer_run(mut db, frame, launcher_app.settings.clone())
-                    launcher_app = jp.app.app_bootstrap(mut db, true)
+                    launcher_app = desktop_with_capture_state(jp.app.app_bootstrap(mut db, true))
                 }
                 .OpenPath { path } => {
                     match jp.app.ImageDecode.decode_file(path.clone()) {
                         .Some(frame) => viewer_run(mut db, frame, launcher_app.settings.clone()),
                         .None => (),
                     }
-                    launcher_app = jp.app.app_bootstrap(mut db, true)
+                    launcher_app = desktop_with_capture_state(jp.app.app_bootstrap(mut db, true))
                 }
                 .Quit => break,
             }
@@ -1026,4 +1099,19 @@ test "desktop usage documents capture flags" {
     assert u.contains("--capture")
     assert u.contains("--setup-capture")
     assert u.contains("IMAGE_PATH")
+}
+
+test "capture setup reply parses desktop path, shortcut and live flag" {
+    let (path, combo, live) = desktop_parse_capture_setup(
+        "/home/user/.local/share/applications/net.local.instantjpdict.desktop\nMeta+P\n1".clone(),
+    )
+    assert path.ends_with("net.local.instantjpdict.desktop")
+    assert combo == "Meta+P" && live
+    let (path2, combo2, live2) = desktop_parse_capture_setup(
+        "/tmp/net.local.instantjpdict.desktop\nCtrl+Alt+S\n0".clone(),
+    )
+    assert path2 == "/tmp/net.local.instantjpdict.desktop"
+    assert combo2 == "Ctrl+Alt+S" && !live2
+    let (path3, combo3, live3) = desktop_parse_capture_setup("".clone())
+    assert path3 == "" && combo3 == "" && !live3
 }

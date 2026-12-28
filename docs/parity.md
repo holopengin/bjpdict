@@ -81,12 +81,17 @@ Explicitly deferred or simplified (documented by ADR 0002):
 
 ## Desktop host (Linux/KDE)
 
-Implemented: shared launcher and OCR viewer, canonical font registration,
-KWin ScreenShot2 capture, desktop-file authorization and kglobalaccel
-registration, clipboard (`wl-copy`/`xclip`/`xsel`), zenity/kdialog pickers,
-curl downloader, external image converter fallback, PNG capture writer,
+Implemented: shared launcher and OCR viewer, canonical bundled Noto Sans/Serif
+JP registration into shared custom face slots, KWin ScreenShot2 capture,
+desktop-file authorization and kglobalaccel registration, Window Capture
+launcher UI (shortcut status, one-click setup, command copy and KDE Keyboard
+Shortcuts opener focused on the InstantJPDict component), clipboard
+(`wl-copy`/`xclip`/`xsel`), zenity/kdialog pickers, curl downloader, external
+image converter fallback, PNG capture writer,
 `--help`/`--capture`/`--setup-capture`/image path CLI, stable-path `AppRun`
-copy and AppImage packaging.
+copy and AppImage packaging. Verified on Bazzite: KWin capture, kglobalaccel
+shortcut invocation, KCM selection of InstantJPDict, and JP font rendering in
+the OCR viewer.
 
 Explicitly deferred or simplified:
 
@@ -96,8 +101,9 @@ Explicitly deferred or simplified:
   installed it is used as a fallback, otherwise decode fails clearly.
 - Feedback opens a `mailto:` link through the platform opener; native crash
   capture remains Android-only.
-- Real Wayland/KDE capture, shortcut activation, visual/font/layout goldens and
-  AppImage launch still need the maintainer's Bazzite physical run.
+- Visual layout/font goldens and drag-drop remain for the maintainer's
+  Bazzite/physical-device review; Wayland/KDE capture, shortcut activation,
+  KCM focus and AppImage launch have been smoke-tested on Bazzite.
 - Performance hill-climbing (startup/frame/OCR latency) is deferred; only
   obvious issues are fixed.
 

@@ -15,6 +15,8 @@ priv extern service DesktopBridge {
     fn capture(mut out: [u8]) -> u64 = "desktop_capture"
     fn save_png(path: [u8], w: u32, h: u32, rgba: [u8]) -> i32 = "desktop_save_png"
     fn setup_capture(launch: [u8], runtime: [u8], mut out: [u8]) -> u64 = "desktop_setup_capture"
+    fn capture_shortcut_status(mut out: [u8]) -> u64 = "desktop_capture_shortcut_status"
+    fn open_shortcut_settings() -> i32 = "desktop_open_shortcut_settings"
 }
 
 priv fn db_bytes(s: str) -> Vec<u8> {
@@ -103,6 +105,26 @@ pub fn desktop_setup_capture(launch: str, runtime: str) -> str needs { DesktopBr
     let got = DesktopBridge.setup_capture(l.view_of(), r.view_of(), mut dst)
     if got > n { return "".clone() }
     db_str_from(buf, got)
+}
+
+pub fn desktop_capture_shortcut_status() -> Option<str> needs { DesktopBridge } {
+    let empty: [u8; 0] = []
+    let n = DesktopBridge.capture_shortcut_status(mut empty)
+    if n == 0u64 { return .None }
+    let buf: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, n)
+    let got = DesktopBridge.capture_shortcut_status(mut dst)
+    if got == 0u64 || got > n { return .None }
+    .Some(db_str_from(buf, got))
+}
+
+/// Exact command shown in the UI and copied for manual KDE shortcut setup.
+pub fn desktop_capture_command() -> str needs { std.sys.Env, std.sys.Process } {
+    "${desktop_exe_path()} --capture"
+}
+
+pub fn desktop_open_shortcut_settings() -> bool needs { DesktopBridge } {
+    DesktopBridge.open_shortcut_settings() != 0
 }
 
 pub fn desktop_asset_dir() -> str needs { std.sys.Fs, std.sys.Env } {

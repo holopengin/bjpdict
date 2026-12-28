@@ -35,6 +35,8 @@ Package {
             "desktop_capture",
             "desktop_save_png",
             "desktop_setup_capture",
+            "desktop_capture_shortcut_status",
+            "desktop_open_shortcut_settings",
         ]
         linux: Link {
             c_sources: ["desktop_shim.c"]

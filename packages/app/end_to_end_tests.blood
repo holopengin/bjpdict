@@ -41,7 +41,26 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         assert app.wizard
         let home = app_model(app.clone())
         assert home.title == "Instant JP Dict" && home.subtitle == "Offline OCR"
-        assert home.nodes.len() == 5u64
+        assert home.nodes.len() == 6u64
+        assert find_node(home.nodes.view_of(), "window-capture") is .Some(_)
+        let (capture_app, capture_fx) = app_dispatch(
+            mut db,
+            app.clone(),
+            jp.ui.AppAction.Click { id: "capture:setup".clone() },
+        )
+        assert capture_fx.len() == 1u64 && capture_fx[0u64] == AppEffect.SetupCaptureShortcut
+        let (_, copy_fx) = app_dispatch(
+            mut db,
+            capture_app.clone(),
+            jp.ui.AppAction.Click { id: "capture:copy".clone() },
+        )
+        assert copy_fx.len() == 1u64 && copy_fx[0u64] == AppEffect.CopyCaptureCommand
+        let (_, open_fx) = app_dispatch(
+            mut db,
+            capture_app,
+            jp.ui.AppAction.Click { id: "capture:open".clone() },
+        )
+        assert open_fx.len() == 1u64 && open_fx[0u64] == AppEffect.OpenCaptureShortcutSettings
 
         // Home -> catalog -> install -> imported, gloss-indexed dictionary.
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "catalog".clone() })

@@ -214,6 +214,75 @@ static int run_simple_clean(const char *const argv[]) {
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
 }
 
+// Launch a host KDE GUI tool detached from this process, without the
+// AppImage/GPU environment. A close-on-exec pipe reports whether execvp
+// succeeded so callers can try the next available. The tool survives this
+// process (double fork) and never leaves a zombie.
+static bool spawn_detached_clean(const char *const argv[]) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return false;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        setsid();
+        pid_t grand = fork();
+        if (grand < 0) {
+            int err = errno;
+            ssize_t ignored = write(fds[1], &err, sizeof err);
+            (void)ignored;
+            _exit(127);
+        }
+        if (grand > 0) {
+            close(fds[1]);
+            _exit(0);
+        }
+        (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+        unsetenv("LD_LIBRARY_PATH");
+        unsetenv("APPDIR");
+        unsetenv("APPIMAGE");
+        unsetenv("ARGV0");
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execvp(argv[0], (char *const *)argv);
+        int err = errno;
+        ssize_t ignored = write(fds[1], &err, sizeof err);
+        (void)ignored;
+        _exit(127);
+    }
+    close(fds[1]);
+    int status = 0;
+    for (;;) {
+        pid_t done = waitpid(pid, &status, 0);
+        if (done == pid) break;
+        if (done < 0 && errno == EINTR) continue;
+        status = 0;
+        break;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        close(fds[0]);
+        return false;
+    }
+    int err = 0;
+    ssize_t n;
+    for (;;) {
+        n = read(fds[0], &err, sizeof err);
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(fds[0]);
+    return n == 0;
+}
+
 static void canonical_path(const char *in, char *out, size_t cap) {
     char resolved[4096];
     if (realpath(in, resolved) != NULL && strlen(resolved) < cap) {
@@ -909,6 +978,7 @@ size_t desktop_setup_capture(const uint8_t *launch, size_t launch_len,
             combo = "Ctrl+Alt+S";
             live = register_live_shortcut(combo);
         }
+        if (live != 1) combo = "";
     } else {
         live = register_live_shortcut(combo);
     }
@@ -919,4 +989,52 @@ size_t desktop_setup_capture(const uint8_t *launch, size_t launch_len,
     if (!copy) return 0;
     memcpy(copy, text, len);
     return reply_deliver(copy, len, out, cap);
+}
+
+size_t desktop_capture_shortcut_status(uint8_t *out, size_t cap) {
+    if (out != NULL && cap > 0 && g_reply_valid) return reply_copy(out, cap);
+    const char *combo = existing_shortcut();
+    if (!combo) return reply_deliver(NULL, 0, out, cap);
+    size_t len = strlen(combo);
+    uint8_t *copy = (uint8_t *)malloc(len);
+    if (!copy) return 0;
+    memcpy(copy, combo, len);
+    return reply_deliver(copy, len, out, cap);
+}
+
+int32_t desktop_open_shortcut_settings(void) {
+    // kcm_keys accepts an optional first argument matching a component id and
+    // selects that entry; the desktop-file id focuses InstantJPDict directly.
+    const char *kcmshell6[] = {
+        "kcmshell6", "--args", "net.local.instantjpdict.desktop", "kcm_keys", NULL,
+    };
+    const char *systemsettings[] = {
+        "systemsettings", "--args", "net.local.instantjpdict.desktop", "kcm_keys", NULL,
+    };
+    const char *kcmshell5[] = { "kcmshell5", "kcm_keys", NULL };
+    const char *systemsettings5[] = { "systemsettings5", "kcm_keys", NULL };
+    const char *const openers[] = {
+        "/usr/bin/kcmshell6", "/usr/bin/systemsettings",
+        "/usr/bin/kcmshell5", "/usr/bin/systemsettings5",
+    };
+    const char *const *tries[] = { kcmshell6, systemsettings, kcmshell5, systemsettings5 };
+    for (size_t i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
+        if (spawn_detached_clean(tries[i])) return 1;
+    }
+    for (size_t i = 0; i < sizeof(openers) / sizeof(openers[0]); i++) {
+        const char *prog = openers[i];
+        const char *const *args = i < 2
+            ? (i == 0 ? kcmshell6 : systemsettings)
+            : (i == 2 ? kcmshell5 : systemsettings5);
+        const char *argv[7];
+        argv[0] = prog;
+        size_t j = 1;
+        while (args[j] && j < 6) {
+            argv[j] = args[j];
+            j++;
+        }
+        argv[j] = NULL;
+        if (spawn_detached_clean(argv)) return 1;
+    }
+    return 0;
 }
