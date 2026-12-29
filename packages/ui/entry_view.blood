@@ -408,7 +408,7 @@ priv fn ev_example_box(
     theme: Theme,
 ) {
     let st = v.style(ui.Style {
-        bg: .Some(theme.control_off),
+        bg: .Some(theme.card),
         radius: RADIUS_CHIP_ALT,
         border_w: 1.0,
         border: .Some(theme.separator),
@@ -670,31 +670,7 @@ pub fn entry_view(
                 .None => .None,
             },
         }
-        if opts.show_bookmark {
-            match bkey {
-                .Some(k) => {
-                    let saved = opts.bookmark_saved || entry.bookmark_saved
-                    let star = if saved { "★" } else { "☆" }
-                    v.row("bookmark-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
-                        let bst = v.style(ui.Style {
-                            bg: .Some(theme.control_off),
-                            radius: 15.0,
-                            font: type_font_pt(16.0, 500),
-                            color: .Some(if saved { theme.text } else { theme.text_secondary }),
-                        })
-                        v.button_box(
-                            "bookmark-${k}",
-                            star,
-                            .Fixed { pt: 30.0 },
-                            .Fixed { pt: 30.0 },
-                            bst,
-                            OverlayAction.ToggleBookmark { term: k.clone() },
-                        )
-                    })
-                }
-                .None => (),
-            }
-        }
+        let bookmark_key: Option<str> = if opts.show_bookmark { bkey } else { .None }
 
         // Each definition-bearing block owns its headword forms: homophones
         // with different definitions no longer hoist every kanji spelling to
@@ -724,40 +700,72 @@ pub fn entry_view(
                 for p in pitches { blocks[last].pitch_items.push(p.clone()) }
             }
         }
-        for bi in 0..blocks.len() {
-            let b = blocks[bi].clone()
-            v.col("block${bi}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
-                ev_headword_block(
-                    mut v,
-                    "headwords",
-                    b.items,
-                    b.is_kanji_entry,
-                    b.pitch_items,
-                    opts.show_pitch,
-                    width,
-                    theme,
-                )
-                for sgi in 0..b.sense_groups.len() {
-                    ev_sense_group(
-                        mut v,
-                        "sg${sgi}",
-                        b.sense_groups[sgi].clone(),
-                        width,
-                        theme,
-                    )
+        // The bookmark star floats over the first block's top-right corner
+        // instead of taking a full empty row above the headword forms.
+        v.stack("entry-body", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+            v.col("entry-content", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                for bi in 0..blocks.len() {
+                    let b = blocks[bi].clone()
+                    let head_w = if bi == 0u64 && bookmark_key is .Some(_) {
+                        if width > 34.0 { width - 34.0 } else { 1.0 }
+                    } else { width }
+                    v.col("block${bi}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                        ev_headword_block(
+                            mut v,
+                            "headwords",
+                            b.items,
+                            b.is_kanji_entry,
+                            b.pitch_items,
+                            opts.show_pitch,
+                            head_w,
+                            theme,
+                        )
+                        for sgi in 0..b.sense_groups.len() {
+                            ev_sense_group(
+                                mut v,
+                                "sg${sgi}",
+                                b.sense_groups[sgi].clone(),
+                                width,
+                                theme,
+                            )
+                        }
+                    })
+                    let is_last = bi + 1u64 == blocks.len() && entry.dictionary_name is .Some
+                    if !is_last {
+                        let sep_st = v.style(ui.Style {
+                            pad: ui.Insets.xy(0.0, 10.0),
+                        })
+                        v.col("sep${bi}", ui.Box { w: .Fill, h: .Hug, style: sep_st }, |mut v| {
+                            let line_st = v.style(ui.Style { bg: .Some(theme.separator) })
+                            v.rect("line", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+                        })
+                    }
                 }
             })
-            let is_last = bi + 1u64 == blocks.len() && entry.dictionary_name is .Some
-            if !is_last {
-                let sep_st = v.style(ui.Style {
-                    pad: ui.Insets.xy(0.0, 10.0),
-                })
-                v.col("sep${bi}", ui.Box { w: .Fill, h: .Hug, style: sep_st }, |mut v| {
-                    let line_st = v.style(ui.Style { bg: .Some(theme.separator) })
-                    v.rect("line", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } })
-                })
+            match bookmark_key.clone() {
+                .Some(k) => {
+                    let saved = opts.bookmark_saved || entry.bookmark_saved
+                    let star = if saved { "★" } else { "☆" }
+                    v.row("bookmark-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+                        let bst = v.style(ui.Style {
+                            bg: .Some(theme.control_off),
+                            radius: 15.0,
+                            font: type_font_pt(16.0, 500),
+                            color: .Some(if saved { theme.text } else { theme.text_secondary }),
+                        })
+                        v.button_box(
+                            "bookmark-${k}",
+                            star,
+                            .Fixed { pt: 30.0 },
+                            .Fixed { pt: 30.0 },
+                            bst,
+                            OverlayAction.ToggleBookmark { term: k.clone() },
+                        )
+                    })
+                }
+                .None => (),
             }
-        }
+        })
 
         match entry.dictionary_name {
             .Some(name) => {
@@ -910,14 +918,15 @@ test "entry view wraps many headword forms and groups each form with its definit
         })
     })
     let inner = ui.key("root").child("card").child("inner")
-    let b0 = inner.child("block0")
-    let b1 = inner.child("block1")
+    let content = inner.child("entry-body").child("entry-content")
+    let b0 = content.child("block0")
+    let b1 = content.child("block1")
     assert w.slab.v.decl.find(b0.child("headwords").child("terms-row0")) is Option.Some(_)
     assert w.slab.v.decl.find(b0.child("headwords").child("terms-row1")) is Option.Some(_)
     assert w.slab.v.decl.find(b0.child("sg0")) is Option.Some(_)
     assert w.slab.v.decl.find(b1.child("headwords").child("terms-row0").child("term0")) is Option.Some(_)
     assert w.slab.v.decl.find(b1.child("sg0")) is Option.Some(_)
-    assert w.slab.v.decl.find(inner.child("sep0")) is Option.Some(_)
+    assert w.slab.v.decl.find(content.child("sep0")) is Option.Some(_)
 }
 
 test "entry card renders rich nodes and bookmark click emits action" {
@@ -925,8 +934,19 @@ test "entry card renders rich nodes and bookmark click emits action" {
     let w = ui.Scene.open<OverlayAction>(64, 320.0, 600.0)
     let shell = ui.FakeShell {}
     let _ = w.step_with(app, mut shell, ui.OutlineText {}, ev_test_draw)
-    let id = ui.key("root").child("card").child("inner").child("bookmark-row").child("bookmark-食べる｜たべる｜Jitendex")
+    let inner = ui.key("root").child("card").child("inner")
+    let body = inner.child("entry-body")
+    let id = body.child("bookmark-row").child("bookmark-食べる｜たべる｜Jitendex")
     assert w.slab.v.decl.find(id) is Option.Some(_)
+    // The star overlays the headword block's top-right corner rather than
+    // occupying a separate 30 pt row above the forms.
+    let head = body.child("entry-content").child("block0").child("headwords")
+    match (w.rect_of(id), w.rect_of(head)) {
+        (.Some(star), .Some(head_rect)) => {
+            assert star.y - head_rect.y < 12.0
+        }
+        _ => assert false,
+    }
     let msg = OverlayAction.ToggleBookmark { term: "食べる｜たべる｜Jitendex".clone() }
     let state = jp.ui.State {}
     ui.dispatch_with(mut w, mut state, msg, ev_test_draw, ev_test_on)

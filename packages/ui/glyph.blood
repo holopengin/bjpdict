@@ -120,6 +120,15 @@ pub struct GlyphLayerOptions {
     pub face: jp.core.FontFace = .Sans
 }
 
+/// Text painted for one glyph cell: vertical OCR lines use vertical
+/// presentation forms (e.g. `ー` -> `︱`, `。` -> `︒`) while stored line text
+/// keeps the recognised characters for lookup/copy.
+pub fn glyph_paint_text(line: GlyphLine, char_idx: u64) -> str {
+    if char_idx >= line.chars.len() { return "".clone() }
+    let ch = line.chars[char_idx].clone()
+    if line.vertical { jp.core.vertical_text(ch) } else { ch }
+}
+
 /// Font slot for a glyph: the bundled serif face when requested, otherwise the
 /// bundled bold/regular sans slots (bold only for a selected non-diff glyph).
 pub fn glyph_face_for(face: jp.core.FontFace, selected: bool, diff: bool) -> u8 {
@@ -397,7 +406,8 @@ pub fn glyph_layer(
                 } else {
                     (x, y, w, h)
                 }
-                let _ = v.paint_text(line.chars[ci].clone(), ui.PaintText {
+                let paint_ch = glyph_paint_text(line.clone(), ci)
+                let _ = v.paint_text(paint_ch, ui.PaintText {
                     at: ui.Rect.new(dx, dy, dw, dh),
                     color,
                     font,
@@ -457,6 +467,29 @@ pub fn glyph_layer(
             _ => .Pass,
         }
     })
+}
+
+test "vertical glyph lines paint vertical presentation forms" {
+    let vertical = GlyphLine {
+        index: 0u64,
+        text: "ー。あ".clone(),
+        chars: ["ー".clone(), "。".clone(), "あ".clone()],
+        boxes: [[0.0, 0.0, 20.0, 40.0], [0.0, 40.0, 20.0, 80.0], [0.0, 80.0, 20.0, 120.0]],
+        vertical: true,
+        ..GlyphLine {}
+    }
+    assert glyph_paint_text(vertical.clone(), 0u64) == "︱"
+    assert glyph_paint_text(vertical.clone(), 1u64) == "︒"
+    assert glyph_paint_text(vertical, 2u64) == "あ"
+    let horizontal = GlyphLine {
+        index: 0u64,
+        text: "ー".clone(),
+        chars: ["ー".clone()],
+        boxes: [[0.0, 0.0, 40.0, 20.0]],
+        vertical: false,
+        ..GlyphLine {}
+    }
+    assert glyph_paint_text(horizontal, 0u64) == "ー"
 }
 
 test "glyph font face selects bundled serif slot and keeps selected sans bold" {
