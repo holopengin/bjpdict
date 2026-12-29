@@ -94,7 +94,10 @@ image converter fallback, PNG capture writer,
 copy and AppImage packaging. Desktop OCR viewer controls match the Rust
 reference: mouse pan/zoom/right-click and long-press copy menu, full keyboard
 navigation/confirm/back/scroll/tuning/search shortcuts, and Escape on the
-launcher. Verified on Bazzite: KWin capture, kglobalaccel shortcut invocation,
+launcher. Desktop intentionally differs from mobile on background taps:
+left-clicking the OCR background does nothing, while right-click backs out or
+closes the window; mobile keeps touch tap-away. Verified on Bazzite: KWin
+capture, kglobalaccel shortcut invocation,
 KCM selection of InstantJPDict, JP font rendering in the OCR viewer, and the
 new keyboard/mouse control paths in headless UI tests.
 

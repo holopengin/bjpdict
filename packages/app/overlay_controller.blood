@@ -29,6 +29,10 @@ pub struct OverlayController {
     pub pointer_disabled: bool = false
     pub pointer_start_x: f32 = 0.0
     pub pointer_start_y: f32 = 0.0
+    /// PC UX constraint: a left click on the image/background does not back
+    /// out or close the window (right-click does that instead). Mobile keeps
+    /// the touch tap-away behavior.
+    pub background_tap_closes: bool = true
 }
 
 pub struct ControllerOutcome {
@@ -70,6 +74,7 @@ pub fn overlay_controller_new(
         pointer_disabled: false,
         pointer_start_x: 0.0,
         pointer_start_y: 0.0,
+        background_tap_closes: true,
     }
 }
 
@@ -705,7 +710,7 @@ pub fn overlay_controller_apply(
                         }
                     }
                     .None => {
-                        if !result.skip_next_lookup {
+                        if !result.skip_next_lookup && result.background_tap_closes {
                             manual_reset = true
                             for e in result.session.close_layer() { effects.push(e.clone()) }
                         }
@@ -1022,6 +1027,52 @@ test "overlay controller pans on pointer drag and looks up on tap" {
         x: 190.0, y: 280.0, copy_mod: false,
     })
     assert out_tap.effects.len() > 0u64
+}
+
+test "desktop background left click stays put while right click backs out" {
+    let lr = jp.core.LineResult {}
+    lr.text = "あ".clone()
+    lr.char_boxes = [jp.core.BoundingBox.new(10, 20, 30, 40, 1.0)]
+    let base = overlay_controller_set_lines(overlay_controller_new(400u32, 800u32, 411.0, 914.0), [lr.clone()], [])
+    let (base, _) = overlay_controller_apply(base, jp.ui.OverlayAction.Lookup { line: 0u64, char: 0u64 })
+    assert base.session.panel is .Lookup
+
+    // Desktop: left click on background keeps the panel open and never closes the window.
+    let desktop = OverlayController { background_tap_closes: false, ..base.clone() }
+    let (c, _) = overlay_controller_apply(desktop.clone(), jp.ui.OverlayAction.PointerDown {
+        x: 350.0, y: 300.0, clicks: 1u32, disabled: false, threshold: 4.0,
+    })
+    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerUp {
+        x: 350.0, y: 300.0, copy_mod: false,
+    })
+    assert out.effects.len() == 0u64 && !out.close_overlay
+    assert c.session.panel is .Lookup
+
+    let (closed, _) = overlay_controller_apply(desktop.clone(), jp.ui.OverlayAction.ClosePanel)
+    assert closed.session.panel is .Closed
+    let (c, _) = overlay_controller_apply(closed, jp.ui.OverlayAction.PointerDown {
+        x: 350.0, y: 300.0, clicks: 1u32, disabled: false, threshold: 4.0,
+    })
+    let (c, out2) = overlay_controller_apply(c, jp.ui.OverlayAction.PointerUp {
+        x: 350.0, y: 300.0, copy_mod: false,
+    })
+    assert out2.effects.len() == 0u64 && !out2.close_overlay
+
+    // Right click on background still backs out, including closing the window when no panel is open.
+    let (c, _out3) = overlay_controller_apply(desktop.clone(), jp.ui.OverlayAction.SecondaryPress { x: 350.0, y: 300.0 })
+    assert c.session.panel is .Closed
+    let (_, out4) = overlay_controller_apply(c, jp.ui.OverlayAction.SecondaryPress { x: 350.0, y: 300.0 })
+    assert out4.close_overlay
+
+    // Mobile default still closes on a left background tap.
+    let (m, _) = overlay_controller_apply(base, jp.ui.OverlayAction.ClosePanel)
+    let (m, _) = overlay_controller_apply(m, jp.ui.OverlayAction.PointerDown {
+        x: 350.0, y: 300.0, clicks: 1u32, disabled: false, threshold: 4.0,
+    })
+    let (_, mobile_out) = overlay_controller_apply(m, jp.ui.OverlayAction.PointerUp {
+        x: 350.0, y: 300.0, copy_mod: false,
+    })
+    assert mobile_out.close_overlay
 }
 
 test "overlay controller focused neighbor toggles alternatives" {

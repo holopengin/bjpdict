@@ -1182,7 +1182,7 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
         },
         .None => jp.core.Deinflector.empty(),
     }
-    let c = jp.app.OverlayController { ..c.clone() }
+    let c = jp.app.OverlayController { background_tap_closes: false, ..c.clone() }
     c.session.install_deinflector(.Some(deinflector))
     let settings_start = settings.clone()
     let (lines, boxes, models_ok, elapsed_ms) = desktop_ocr_frame(frame.clone(), settings.clone())
