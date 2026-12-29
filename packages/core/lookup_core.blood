@@ -448,26 +448,31 @@ pub fn format_dictionary_results(
             let seen_row_glossaries = std.Set.new<str>()
             let reading_groups: Vec<FormattedReadingGroup> = []
 
-            let grouped: Vec<(str, Vec<DictionaryEntry>)> = []
+            // Group spelling variants that share one definitions payload (and
+            // reading) together, but never merge homophones with different
+            // definitions into one headword list: each definition keeps the
+            // kanji form(s) it belongs to.
+            let grouped: Vec<(str, str, Vec<DictionaryEntry>)> = []
             for entry in dict_entries {
+                let definitions = entry.definitions.clone()
                 let reading = entry.reading.clone()
                 let pos: Option<u64> = .None
                 for j in 0..grouped.len() {
-                    if grouped[j].0 == reading { pos = .Some(j); break }
+                    if grouped[j].0 == definitions && grouped[j].1 == reading { pos = .Some(j); break }
                 }
                 match pos {
-                    .Some(p) => grouped[p].1.push(entry.clone()),
+                    .Some(p) => grouped[p].2.push(entry.clone()),
                     .None => {
                         let rows: Vec<DictionaryEntry> = []
                         rows.push(entry.clone())
-                        grouped.push((reading, rows))
+                        grouped.push((definitions, reading, rows))
                     }
                 }
             }
 
             for reading_pair in move grouped {
-                let reading = reading_pair.0
-                let reading_entries = reading_pair.1
+                let reading = reading_pair.1
+                let reading_entries = reading_pair.2
                 let is_kanji_entry = if reading_entries.len() > 0u64 {
                     match reading_entries[0].onyomi { .Some(_) => true, .None => false }
                         || match reading_entries[0].kunyomi { .Some(_) => true, .None => false }

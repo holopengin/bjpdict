@@ -330,6 +330,49 @@ pub fn circle_button<Msg>(mut v: ui.View<Msg>, key: str, icon: str, size: f32, t
     v.button_box(key, icon.clone(), .Fixed { pt: size }, .Fixed { pt: size }, st, move msg)
 }
 
+/// Vector copy icon button: two overlapping sheets drawn with canvas strokes
+/// (the old U+29C9 glyph is missing from the bundled JP font).
+pub fn copy_button<Msg>(mut v: ui.View<Msg>, key: str, size: f32, theme: Theme, move msg: Msg) {
+    let side = if size > 8.0 { size } else { 32.0 }
+    let st = v.style(ui.Style {
+        bg: .Some(theme.control_off),
+        radius: side * 0.5,
+    })
+    v.stack(key, ui.Box {
+        w: .Fixed { pt: side },
+        h: .Fixed { pt: side },
+        style: st,
+    }, |mut v| {
+        v.on_click(move msg)
+        v.describe_label("Copy")
+        let ink = theme.text
+        v.canvas("icon", ui.Size { w: side, h: side }, |mut c, _| {
+            let line_st = ui.canvas.StrokeStyle {
+                width: 1.6,
+                ink,
+                caps: ui.CAP_ROUND,
+            }
+            let bx = side * 0.30
+            let by = side * 0.20
+            let bw = side * 0.26
+            let bh = side * 0.32
+            let fx = side * 0.42
+            let fy = side * 0.34
+            let fw = side * 0.26
+            let fh = side * 0.32
+            c.line(ui.canvas.Pt.new(bx, by), ui.canvas.Pt.new(bx + bw, by), line_st)
+            c.line(ui.canvas.Pt.new(bx + bw, by), ui.canvas.Pt.new(bx + bw, by + bh), line_st)
+            c.line(ui.canvas.Pt.new(bx + bw, by + bh), ui.canvas.Pt.new(bx, by + bh), line_st)
+            c.line(ui.canvas.Pt.new(bx, by + bh), ui.canvas.Pt.new(bx, by), line_st)
+            c.line(ui.canvas.Pt.new(fx, fy), ui.canvas.Pt.new(fx + fw, fy), line_st)
+            c.line(ui.canvas.Pt.new(fx + fw, fy), ui.canvas.Pt.new(fx + fw, fy + fh), line_st)
+            c.line(ui.canvas.Pt.new(fx + fw, fy + fh), ui.canvas.Pt.new(fx, fy + fh), line_st)
+            c.line(ui.canvas.Pt.new(fx, fy + fh), ui.canvas.Pt.new(fx, fy), line_st)
+        })
+        v.decorative()
+    })
+}
+
 pub fn tag_chip<Msg>(mut v: ui.View<Msg>, key: str, tag: str, theme: Theme) {
     let st = v.style(ui.Style {
         bg: .Some(theme.control_off),

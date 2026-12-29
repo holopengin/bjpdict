@@ -203,21 +203,36 @@ priv fn ev_pitch_line(
     })
 }
 
+priv struct EvHeadBlock {
+    pub items: Vec<(jp.core.FormattedHeadword, str)> = []
+    pub sense_groups: Vec<jp.core.FormattedSenseGroup> = []
+    pub is_kanji_entry: bool = false
+    pub pitch_items: Vec<(str, Vec<i32>)> = []
+}
+
+priv fn ev_term_width(kanji: str, reading: str) -> f32 {
+    let base_w = inline_text_width(kanji, 32.0)
+    let ruby_w = inline_text_width(reading, 13.0)
+    if base_w > ruby_w { base_w } else { ruby_w }
+}
+
 priv fn ev_headword_block(
     mut v: ui.View<OverlayAction>,
     key: str,
-    entry: jp.core.FormattedEntry,
-    theme: Theme,
+    items: Vec<(jp.core.FormattedHeadword, str)>,
+    is_kanji_entry: bool,
+    pitch_items: Vec<(str, Vec<i32>)>,
     show_pitch: bool,
+    width: f32,
+    theme: Theme,
 ) {
+    let avail = if width > 1.0 { width } else { 1.0 }
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-        // Kanji entries: large glyph + 訓/音 readings.
-        for gi in 0..entry.reading_groups.len() {
-            let group = entry.reading_groups[gi].clone()
-            if !group.is_kanji_entry { continue }
-            for hi in 0..group.headwords.len() {
-                let hw = group.headwords[hi].clone()
-                v.row("kanji${gi}_${hi}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+        if is_kanji_entry {
+            // Kanji entries: large glyph + 訓/音 readings.
+            for hi in 0..items.len() {
+                let hw = items[hi].0.clone()
+                v.row("kanji${hi}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
                     let kst = v.style(ui.Style {
                         font: type_font(TYPE_ENTRY_KANJI),
                         color: .Some(theme.text),
@@ -245,54 +260,56 @@ priv fn ev_headword_block(
                     })
                 })
             }
-        }
-
-        // Term entries: ruby headwords separated by 、 then pitch line.
-        let groups: Vec<jp.core.FormattedReadingGroup> = []
-        for g in entry.reading_groups {
-            if !g.is_kanji_entry { groups.push(g.clone()) }
-        }
-        if groups.len() > 0u64 {
-            let pairs: Vec<(str, str)> = []
-            let reserve: bool = false
+        } else {
+            // Term entries: ruby headwords separated by 、, wrapped to the
+            // card width, then this definition group's pitch line.
             let any_diff = false
-            for g in groups {
-                for hw in g.headwords {
-                    if hw.kanji != g.reading { any_diff = true }
-                    pairs.push((hw.kanji.clone(), g.reading.clone()))
-                }
+            for item in items {
+                if item.0.kanji != item.1 { any_diff = true }
             }
-            let _ = reserve
-            v.row("terms", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .End }, |mut v| {
-                for pi in 0..pairs.len() {
-                    ev_ruby_view(
-                        mut v,
-                        "term${pi}",
-                        pairs[pi].0.clone(),
-                        pairs[pi].1.clone(),
-                        false,
-                        any_diff,
-                        theme,
-                    )
-                    if pi + 1u64 < pairs.len() {
-                        let st = v.style(ui.Style {
-                            font: type_font_pt(24.0, 400),
-                            color: .Some(theme.text_secondary),
-                        })
-                        v.text("sep${pi}", "、", st)
+            let rows: Vec<Vec<(jp.core.FormattedHeadword, str)>> = []
+            let row: Vec<(jp.core.FormattedHeadword, str)> = []
+            let used: f32 = 0.0
+            let sep_w = inline_text_width("、".clone(), 24.0)
+            for k in 0..items.len() {
+                let item = items[k].clone()
+                let iw = ev_term_width(item.0.kanji.clone(), item.1.clone())
+                let add = if row.len() == 0u64 { iw } else { sep_w + 6.0 + iw }
+                if row.len() > 0u64 && used + add > avail {
+                    rows.push(row.clone())
+                    row.clear()
+                    used = 0.0
+                }
+                if row.len() > 0u64 { used += sep_w + 6.0 }
+                row.push(item.clone())
+                used += iw
+            }
+            if row.len() > 0u64 { rows.push(row.clone()) }
+            for ri in 0..rows.len() {
+                let r = rows[ri].clone()
+                v.row("terms-row${ri}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .End }, |mut v| {
+                    for pi in 0..r.len() {
+                        ev_ruby_view(
+                            mut v,
+                            "term${pi}",
+                            r[pi].0.kanji.clone(),
+                            r[pi].1.clone(),
+                            false,
+                            any_diff,
+                            theme,
+                        )
+                        if pi + 1u64 < r.len() {
+                            let st = v.style(ui.Style {
+                                font: type_font_pt(24.0, 400),
+                                color: .Some(theme.text_secondary),
+                            })
+                            v.text("sep${pi}", "、", st)
+                        }
                     }
-                }
-            })
-
-            let pitch: Vec<(str, Vec<i32>)> = []
-            if show_pitch {
-                for g in entry.reading_groups {
-                    if g.is_kanji_entry || g.pitch_positions.len() == 0u64 { continue }
-                    pitch.push((g.reading.clone(), g.pitch_positions.clone()))
-                }
+                })
             }
-            if pitch.len() > 0u64 {
-                ev_pitch_line(mut v, "pitch", pitch, theme)
+            if show_pitch && pitch_items.len() > 0u64 {
+                ev_pitch_line(mut v, "pitch", pitch_items, theme)
             }
         }
     })
@@ -679,34 +696,63 @@ pub fn entry_view(
             }
         }
 
-        ev_headword_block(mut v, "headwords", entry.clone(), theme, opts.show_pitch)
-
-        let last_rendered: Option<u64> = .None
-        for gi in 0..entry.reading_groups.len() {
-            if !entry.reading_groups[gi].render_senses { continue }
-            last_rendered = .Some(gi)
-        }
+        // Each definition-bearing block owns its headword forms: homophones
+        // with different definitions no longer hoist every kanji spelling to
+        // the top. A reading whose glossary repeats an earlier block contributes
+        // only its headwords (same word, another reading) to that block.
+        let blocks: Vec<EvHeadBlock> = []
         for gi in 0..entry.reading_groups.len() {
             let group = entry.reading_groups[gi].clone()
-            if !group.render_senses { continue }
-            for sgi in 0..group.sense_groups.len() {
-                ev_sense_group(
+            let items: Vec<(jp.core.FormattedHeadword, str)> = []
+            for hw in group.headwords {
+                items.push((hw.clone(), group.reading.clone()))
+            }
+            let pitches: Vec<(str, Vec<i32>)> = []
+            if group.pitch_positions.len() > 0u64 {
+                pitches.push((group.reading.clone(), group.pitch_positions.clone()))
+            }
+            if group.render_senses || blocks.len() == 0u64 {
+                blocks.push(EvHeadBlock {
+                    items,
+                    sense_groups: group.sense_groups.clone(),
+                    is_kanji_entry: group.is_kanji_entry,
+                    pitch_items: pitches,
+                })
+            } else {
+                let last = blocks.len() - 1u64
+                for item in items { blocks[last].items.push(item.clone()) }
+                for p in pitches { blocks[last].pitch_items.push(p.clone()) }
+            }
+        }
+        for bi in 0..blocks.len() {
+            let b = blocks[bi].clone()
+            v.col("block${bi}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                ev_headword_block(
                     mut v,
-                    "sg${gi}_${sgi}",
-                    group.sense_groups[sgi].clone(),
+                    "headwords",
+                    b.items,
+                    b.is_kanji_entry,
+                    b.pitch_items,
+                    opts.show_pitch,
                     width,
                     theme,
                 )
-            }
-            let is_last = match last_rendered {
-                .Some(last) => last == gi && entry.dictionary_name is .Some,
-                .None => false,
-            }
+                for sgi in 0..b.sense_groups.len() {
+                    ev_sense_group(
+                        mut v,
+                        "sg${sgi}",
+                        b.sense_groups[sgi].clone(),
+                        width,
+                        theme,
+                    )
+                }
+            })
+            let is_last = bi + 1u64 == blocks.len() && entry.dictionary_name is .Some
             if !is_last {
                 let sep_st = v.style(ui.Style {
                     pad: ui.Insets.xy(0.0, 10.0),
                 })
-                v.col("sep${gi}", ui.Box { w: .Fill, h: .Hug, style: sep_st }, |mut v| {
+                v.col("sep${bi}", ui.Box { w: .Fill, h: .Hug, style: sep_st }, |mut v| {
                     let line_st = v.style(ui.Style { bg: .Some(theme.separator) })
                     v.rect("line", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } })
                 })
@@ -813,6 +859,65 @@ priv fn ev_test_on(mut s: jp.ui.State, move msg: OverlayAction, move cmds: ui.Cm
         _ => (),
     }
     cmds
+}
+
+test "entry view wraps many headword forms and groups each form with its definition" {
+    let defs: Vec<jp.core.FormattedSenseGroup> = []
+    defs.push(jp.core.FormattedSenseGroup {
+        tags: [],
+        senses: [jp.core.FormattedSense { index: 1u64, nodes: [jp.core.DefinitionNode.Text("tooth".clone())] }],
+        is_forms: false,
+        header: [],
+        trailing: [],
+    })
+    let defs2 = defs.clone()
+    let hws: Vec<jp.core.FormattedHeadword> = []
+    for ch in ["歯", "齒", "牙", "齦", "齬", "齲", "齶", "齷", "齪", "齟"] {
+        hws.push(jp.core.FormattedHeadword { kanji: ch.clone(), onyomi: .None, kunyomi: .None })
+    }
+    let entry = jp.core.FormattedEntry {
+        term: "は".clone(),
+        reading_groups: [
+            jp.core.FormattedReadingGroup {
+                reading: "は".clone(),
+                headwords: hws,
+                sense_groups: defs,
+                is_kanji_entry: false,
+                pitch_positions: [],
+                render_senses: true,
+            },
+            jp.core.FormattedReadingGroup {
+                reading: "は".clone(),
+                headwords: [jp.core.FormattedHeadword { kanji: "刃".clone(), onyomi: .None, kunyomi: .None }],
+                sense_groups: defs2,
+                is_kanji_entry: false,
+                pitch_positions: [],
+                render_senses: true,
+            },
+        ],
+        deinflection: .None,
+        dictionary_name: .Some("Jitendex".clone()),
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+    let theme = overlay_theme()
+    let opts = EntryOptions { text_width: 280.0, ..EntryOptions {} }
+    let w = ui.Scene.open<OverlayAction>(128, 320.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(jp.ui.State {}, mut shell, ui.OutlineText {}, |_s: jp.ui.State, mut v| {
+        v.col("root", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug }, |mut v| {
+            entry_card(mut v, "card", entry.clone(), theme, opts.clone())
+        })
+    })
+    let inner = ui.key("root").child("card").child("inner")
+    let b0 = inner.child("block0")
+    let b1 = inner.child("block1")
+    assert w.slab.v.decl.find(b0.child("headwords").child("terms-row0")) is Option.Some(_)
+    assert w.slab.v.decl.find(b0.child("headwords").child("terms-row1")) is Option.Some(_)
+    assert w.slab.v.decl.find(b0.child("sg0")) is Option.Some(_)
+    assert w.slab.v.decl.find(b1.child("headwords").child("terms-row0").child("term0")) is Option.Some(_)
+    assert w.slab.v.decl.find(b1.child("sg0")) is Option.Some(_)
+    assert w.slab.v.decl.find(inner.child("sep0")) is Option.Some(_)
 }
 
 test "entry card renders rich nodes and bookmark click emits action" {

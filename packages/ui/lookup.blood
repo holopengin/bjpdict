@@ -178,10 +178,9 @@ pub fn lookup_panel(
             }
             if model.show_copy {
                 let copy_text = model.copy_text()
-                circle_button(
+                copy_button(
                     mut v,
                     "lookup-copy",
-                    "⧉",
                     SHEET_HEADER_BUTTON,
                     theme,
                     OverlayAction.Copy { text: copy_text, label: .Some("Word") },
@@ -312,11 +311,25 @@ test "lookup panel lays out and header actions activate" {
     assert w.slab.v.decl.find(panel) is Option.Some(_)
     assert w.slab.v.decl.find(panel.child("lookup-header").child("lookup-alternatives-2-3")) is Option.Some(_)
     assert w.slab.v.decl.find(panel.child("dictionary-scroll").child("lookup-content").child("lookup-entry-0")) is Option.Some(_)
+    let copy_btn = panel.child("lookup-header").child("lookup-copy")
+    assert w.slab.v.decl.find(copy_btn.child("icon")) is Option.Some(_)
     let state = LkTestState {}
     w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-alternatives-2-3") }, lk_test_draw, lk_test_on)
     w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-copy") }, lk_test_draw, lk_test_on)
     w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-close") }, lk_test_draw, lk_test_on)
     assert state.alts == 1u64 && state.copies == 1u64 && state.closes == 1u64
+    // The vector copy control is a clickable stack whose decorative canvas does not intercept.
+    match w.rect_of(copy_btn) {
+        .Some(r) => {
+            let cx = r.x + r.w * 0.5
+            let cy = r.y + r.h * 0.5
+            w.input_with(mut state, .Move { x: cx, y: cy }, lk_test_draw, lk_test_on)
+            w.input_with(mut state, .Down { x: cx, y: cy }, lk_test_draw, lk_test_on)
+            w.input_with(mut state, .Up { x: cx, y: cy }, lk_test_draw, lk_test_on)
+        }
+        .None => assert false,
+    }
+    assert state.copies == 2u64
 }
 
 priv fn lk_side_draw(_s: LkTestState, mut v: ui.View<OverlayAction>) {

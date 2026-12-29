@@ -250,6 +250,36 @@ test "duplicate glossary rows and repeated reading entries do not multiply sense
     }
 }
 
+test "homophones with different definitions keep their own kanji forms" {
+    let entries: Vec<DictionaryEntry> = []
+    entries.push(lct_entry("歯", "は", "[\"tooth\"]", "", 1i64))
+    entries.push(lct_entry("齒", "は", "[\"tooth\"]", "", 1i64))
+    entries.push(lct_entry("刃", "は", "[\"blade\"]", "", 1i64))
+    let matches: Vec<TermMatch> = [TermMatch { term: "は".clone(), entries, chain: .None }]
+    let out = format_dictionary_results(matches.view_of(), lct_dict_names(1i64, "JMdict"))
+    assert out.len() == 1u64
+    let rg = out[0].reading_groups
+    assert rg.len() == 2u64
+    assert rg[0].reading == "は" && rg[1].reading == "は"
+    assert rg[0].headwords.len() == 2u64
+    assert rg[0].headwords[0].kanji == "歯" && rg[0].headwords[1].kanji == "齒"
+    assert rg[0].sense_groups[0].senses[0].nodes == [DefinitionNode.Text("tooth")]
+    assert rg[1].headwords.len() == 1u64 && rg[1].headwords[0].kanji == "刃"
+    assert rg[1].sense_groups[0].senses[0].nodes == [DefinitionNode.Text("blade")]
+    assert rg[0].render_senses && rg[1].render_senses
+}
+
+test "same word across readings merges its headwords without repeating senses" {
+    let entries: Vec<DictionaryEntry> = []
+    entries.push(lct_entry("今日", "きょう", "[\"today\"]", "", 1i64))
+    entries.push(lct_entry("今日", "こんにち", "[\"today\"]", "", 1i64))
+    let matches: Vec<TermMatch> = [TermMatch { term: "今日".clone(), entries, chain: .None }]
+    let out = format_dictionary_results(matches.view_of(), lct_dict_names(1i64, "JMdict"))
+    assert out[0].reading_groups.len() == 2u64
+    assert out[0].reading_groups[0].render_senses
+    assert !out[0].reading_groups[1].render_senses
+}
+
 test "format jitendex fixture splits sense groups and keeps forms trailing" {
     provide { std.sys.SystemFs } {
         let defs = lct_defs_json("支持杭")

@@ -456,8 +456,10 @@ pub fn overlay_view(
             SheetStyle.SideColumn { right } => {
                 let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
                 let width = layout.side_column_width * scale
-                let x = if right { vp_w - width } else { 0.0 }
-                .Some([x, 0.0, width, vp_h])
+                let neighbor_w = SHEET_NEIGHBOR_COLUMN_WIDTH * scale
+                let region_w = width + SHEET_PADDING + neighbor_w
+                let x = if right { vp_w - region_w } else { 0.0 }
+                .Some([x, 0.0, region_w, vp_h])
             }
         }
     }
@@ -663,15 +665,28 @@ pub fn overlay_view(
         let prog_opt = model.progress_fraction()
         let indeterminate = model.loading && prog_opt is .None
         if model.status.len() > 0u64 || prog_opt is .Some || indeterminate {
-            let sy = status_chip_y(vp_h, top, bottom, panel_open, panel_top, at_top)
-            let wrap_pad = ui.Insets { left: 0.0, right: 0.0, top: sy, bottom: 0.0 }
-            v.col("overlay-status-wrap", ui.Box {
-                w: .Fill,
-                h: .Hug,
-                align: .Center,
-                pad: wrap_pad,
-            }, |mut v| {
-                v.col("overlay-status", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+            let side_column = layout.sheet_style is SheetStyle.SideColumn { .. }
+            let status_box = if side_column {
+                ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    align: .Center,
+                    justify: .End,
+                    pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 8.0 + bottom },
+                }
+            } else {
+                let sy = status_chip_y(vp_h, top, bottom, panel_open, panel_top, at_top)
+                let wrap_pad = ui.Insets { left: 0.0, right: 0.0, top: sy, bottom: 0.0 }
+                ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    align: .Center,
+                    pad: wrap_pad,
+                }
+            }
+            v.col("overlay-status-wrap", status_box, |mut v| {
+                let status_style = v.style(ui.Style { overlay: side_column, blocks_input: false })
+                v.col("overlay-status", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: status_style }, |mut v| {
                     if model.status.len() > 0u64 {
                         let cst = v.style(ui.Style {
                             bg: .Some(theme.card),
@@ -1390,6 +1405,8 @@ struct OvTestState {
     copies: u64 = 0u64
     rotates: u64 = 0u64
     pointers: u64 = 0u64
+    zooms: u64 = 0u64
+    pans: u64 = 0u64
     last_clockwise: bool = false
 }
 
@@ -1410,6 +1427,8 @@ priv fn ov_test_on(mut s: OvTestState, move msg: OverlayAction, move cmds: ui.Cm
         .Lookup { .. } => s.lookups += 1u64,
         .Copy { .. } => s.copies += 1u64,
         .PointerDown { .. } => s.pointers += 1u64,
+        .Zoom { .. } => s.zooms += 1u64,
+        .Pan { .. } => s.pans += 1u64,
         .Rotate { clockwise } => { s.rotates += 1u64; s.last_clockwise = clockwise },
         _ => (),
     }
@@ -1572,4 +1591,122 @@ test "overlay copy menu renders targets and routes copy or cancel" {
     assert state.copies == 1u64
     w.input_with(mut state, .Activate { id: cancel }, ov_copy_draw, ov_test_on)
     assert state.tapaways == 1u64
+}
+
+priv fn ov_scroll_model() -> OverlayModel {
+    let sense_groups: Vec<jp.core.FormattedSenseGroup> = []
+    for i in 0..20u64 {
+        sense_groups.push(jp.core.FormattedSenseGroup {
+            tags: ["noun".clone()],
+            senses: [jp.core.FormattedSense {
+                index: i + 1u64,
+                nodes: [jp.core.DefinitionNode.Text("definition line ${i} with enough words to wrap across several rows in the side column".clone())],
+            }],
+            is_forms: false,
+            header: [],
+            trailing: [],
+        })
+    }
+    let headwords: Vec<jp.core.FormattedHeadword> = []
+    headwords.push(jp.core.FormattedHeadword { kanji: "歯".clone(), onyomi: .None, kunyomi: .None })
+    let entry = jp.core.FormattedEntry {
+        term: "は".clone(),
+        reading_groups: [jp.core.FormattedReadingGroup {
+            reading: "は".clone(),
+            headwords,
+            sense_groups,
+            is_kanji_entry: false,
+            pitch_positions: [],
+            render_senses: true,
+        }],
+        deinflection: .None,
+        dictionary_name: .Some("JMdict".clone()),
+        bookmark: .None,
+        bookmark_saved: false,
+    }
+    let nlines: Vec<NeighborLineModel> = []
+    for l in 0..30u64 {
+        let chars: Vec<str> = []
+        for c in 0..6u64 {
+            let s = ""
+            s.push_scalar(0x3042u32 + ((l * 6u64 + c) % 40u64).to_u32())
+            chars.push(s)
+        }
+        nlines.push(NeighborLineModel { line: l, chars })
+    }
+    OverlayModel {
+        status: "20 ln | 120 chr".clone(),
+        density: 1.0,
+        image_width: 800u32,
+        image_height: 600u32,
+        lines: [],
+        lookup: .Some(LookupPanelModel {
+            line: 0u64,
+            char: 0u64,
+            word: "は".clone(),
+            entries: [entry],
+            ..LookupPanelModel {}
+        }),
+        neighbors: .Some(NeighborsModel {
+            lines: nlines,
+            selected_line: 0u64,
+            selected_char: 0u64,
+        }),
+        panel: .Some(PanelKind.Lookup),
+        ..OverlayModel {}
+    }
+}
+
+priv fn ov_scroll_draw(model: OverlayModel, mut v: ui.View<OverlayAction>) {
+    overlay_view(
+        mut v,
+        model,
+        OverlayLayout {
+            sheet_style: SheetStyle.SideColumn { right: false },
+            viewport_w: 800.0,
+            viewport_h: 600.0,
+            ui_scale: 1.0,
+            input: InputKind.Pointer,
+            zoom_mode: ZoomMode.Relayout,
+            ..OverlayLayout {}
+        },
+        OverlayResources {},
+    )
+}
+
+test "side column wheel scrolls dictionary and neighbors without zooming" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(256, 800.0, 600.0)
+    let shell = ui.FakeShell {}
+    let model = ov_scroll_model()
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, |_s: OvTestState, mut v| {
+        ov_scroll_draw(model, mut v)
+    })
+    let root = ui.key("overlay-root")
+    let panel = root.child("overlay-panel-wrap").child("dictionary-panel-0-0")
+    let scroll = panel.child("dict_scroll")
+    let before = w.scroll_of(scroll)
+    let state = OvTestState {}
+    w.input_with(mut state, ui.Input.Wheel { x: 100.0, y: 300.0, dy: 120.0, dx: 0.0, precise: false }, |_s: OvTestState, mut v| {
+        ov_scroll_draw(model, mut v)
+    }, ov_test_on)
+    let after = w.scroll_of(scroll)
+    assert after > before
+    assert state.zooms == 0u64
+    let column = root.child("overlay-neighbors-wrap").child("neighbor-column")
+    let nbefore = w.scroll_of(column)
+    let state2 = OvTestState {}
+    w.input_with(mut state2, ui.Input.Wheel { x: 330.0, y: 300.0, dy: 120.0, dx: 0.0, precise: false }, |_s: OvTestState, mut v| {
+        ov_scroll_draw(model, mut v)
+    }, ov_test_on)
+    let nafter = w.scroll_of(column)
+    assert nafter > nbefore
+    assert state2.zooms == 0u64
+    // Status is pinned to the bottom of the window in the side-column layout.
+    let status = w.rect_of(root.child("overlay-status-wrap").child("overlay-status"))
+    assert status is .Some(_)
+    match status {
+        .Some(r) => assert r.y + r.h > 560.0 && r.y + r.h <= 600.0,
+        .None => assert false,
+    }
 }
