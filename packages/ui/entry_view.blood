@@ -22,7 +22,7 @@ priv fn ev_text<Msg>(mut v: ui.View<Msg>, key: str, text: str, style: TypeStyle,
     v.text(key, text, st)
 }
 
-priv fn ev_tag_chip(mut v: ui.View<OverlayAction>, key: str, tag: str, theme: Theme) {
+priv fn ev_tag_chip<Msg>(mut v: ui.View<Msg>, key: str, tag: str, theme: Theme) {
     let bg = tag_color(tag.clone(), theme)
     let st = v.style(ui.Style {
         bg: .Some(bg),
@@ -36,7 +36,7 @@ priv fn ev_tag_chip(mut v: ui.View<OverlayAction>, key: str, tag: str, theme: Th
     })
 }
 
-priv fn ev_tag_rows(mut v: ui.View<OverlayAction>, key: str, tags: [str], width: f32, theme: Theme) {
+priv fn ev_tag_rows<Msg>(mut v: ui.View<Msg>, key: str, tags: [str], width: f32, theme: Theme) {
     if tags.len() == 0u64 { return }
     let rows: Vec<Vec<str>> = []
     let row: Vec<str> = []
@@ -65,8 +65,8 @@ priv fn ev_tag_rows(mut v: ui.View<OverlayAction>, key: str, tags: [str], width:
     })
 }
 
-priv fn ev_ruby_view(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_ruby_view<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     term: str,
     reading: str,
@@ -144,8 +144,8 @@ priv fn ev_ruby_view(
     }
 }
 
-priv fn ev_full_ruby_view(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_full_ruby_view<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     term: str,
     reading: str,
@@ -167,8 +167,8 @@ priv fn ev_full_ruby_view(
     })
 }
 
-priv fn ev_pitch_line(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_pitch_line<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     items: Vec<(str, Vec<i32>)>,
     theme: Theme,
@@ -216,8 +216,8 @@ priv fn ev_term_width(kanji: str, reading: str) -> f32 {
     if base_w > ruby_w { base_w } else { ruby_w }
 }
 
-priv fn ev_headword_block(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_headword_block<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     items: Vec<(jp.core.FormattedHeadword, str)>,
     is_kanji_entry: bool,
@@ -327,7 +327,7 @@ priv fn ev_kana_list_text(raw: str) -> str {
     out
 }
 
-priv fn ev_kun_row(mut v: ui.View<OverlayAction>, key: str, label: str, readings: str, theme: Theme) {
+priv fn ev_kun_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, readings: str, theme: Theme) {
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
         let ls = v.style(ui.Style {
             font: type_font(TYPE_ENTRY_META),
@@ -342,8 +342,8 @@ priv fn ev_kun_row(mut v: ui.View<OverlayAction>, key: str, label: str, readings
     })
 }
 
-priv fn ev_inline_flow(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_inline_flow<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     inline: Vec<jp.core.DefinitionNode>,
     width: f32,
@@ -400,8 +400,8 @@ priv fn ev_inline_flow(
     })
 }
 
-priv fn ev_example_box(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_example_box<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     ex: jp.core.ExampleNode,
     width: f32,
@@ -448,8 +448,8 @@ priv fn ev_example_box(
     })
 }
 
-priv fn ev_definition_table(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_definition_table<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     rows: Vec<Vec<Vec<jp.core.DefinitionNode>>>,
     width: f32,
@@ -513,8 +513,8 @@ priv fn ev_definition_table(
     })
 }
 
-priv fn ev_render_definition(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_render_definition<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     nodes: Vec<jp.core.DefinitionNode>,
     width: f32,
@@ -594,8 +594,8 @@ priv fn ev_render_definition(
     })
 }
 
-priv fn ev_sense_group(
-    mut v: ui.View<OverlayAction>,
+priv fn ev_sense_group<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     sg: jp.core.FormattedSenseGroup,
     width: f32,
@@ -636,12 +636,13 @@ priv fn ev_sense_group(
 }
 
 /// Render a `FormattedEntry` column from shared core models.
-pub fn entry_view(
-    mut v: ui.View<OverlayAction>,
+pub fn entry_view<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     entry: jp.core.FormattedEntry,
     theme: Theme,
     opts: EntryOptions,
+    on_bookmark: |str| -> Msg,
 ) {
     let width = if opts.text_width > 1.0 { opts.text_width } else { 1.0 }
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
@@ -752,6 +753,8 @@ pub fn entry_view(
                             radius: 15.0,
                             font: type_font_pt(16.0, 500),
                             color: .Some(if saved { theme.text } else { theme.text_secondary }),
+                            text_align: .Some(.Center),
+                            text_trim: ui.TextTrim.Cap,
                         })
                         v.button_box(
                             "bookmark-${k}",
@@ -759,7 +762,7 @@ pub fn entry_view(
                             .Fixed { pt: 30.0 },
                             .Fixed { pt: 30.0 },
                             bst,
-                            OverlayAction.ToggleBookmark { term: k.clone() },
+                            on_bookmark(k.clone()),
                         )
                     })
                 }
@@ -784,12 +787,13 @@ pub fn entry_view(
 }
 
 /// Render a mobile-style entry card (theme.bg, radius 10, padding 10).
-pub fn entry_card(
-    mut v: ui.View<OverlayAction>,
+pub fn entry_card<Msg>(
+    mut v: ui.View<Msg>,
     key: str,
     entry: jp.core.FormattedEntry,
     theme: Theme,
     opts: EntryOptions,
+    on_bookmark: |str| -> Msg,
 ) {
     let st = v.style(ui.Style {
         bg: .Some(theme.bg),
@@ -797,7 +801,7 @@ pub fn entry_card(
         pad: ui.Insets.all(ENTRY_CARD_PADDING),
     })
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: st }, |mut v| {
-        entry_view(mut v, "inner", entry.clone(), theme, opts.clone())
+        entry_view(mut v, "inner", entry.clone(), theme, opts.clone(), on_bookmark)
     })
 }
 
@@ -857,7 +861,7 @@ priv fn ev_test_draw(s: jp.ui.State, mut v: ui.View<OverlayAction>) {
         ..EntryOptions {}
     }
     v.col("root", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 600.0 }, style: v.style(ui.Style { bg: .Some(theme.bg) }) }, |mut v| {
-        entry_card(mut v, "card", entry, theme, opts)
+        entry_card(mut v, "card", entry, theme, opts, |term: str| -> OverlayAction { OverlayAction.ToggleBookmark { term: term.clone() } })
     })
 }
 
@@ -914,7 +918,7 @@ test "entry view wraps many headword forms and groups each form with its definit
     let shell = ui.FakeShell {}
     let _ = w.step_with(jp.ui.State {}, mut shell, ui.OutlineText {}, |_s: jp.ui.State, mut v| {
         v.col("root", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug }, |mut v| {
-            entry_card(mut v, "card", entry.clone(), theme, opts.clone())
+            entry_card(mut v, "card", entry.clone(), theme, opts.clone(), |term: str| -> OverlayAction { OverlayAction.ToggleBookmark { term: term.clone() } })
         })
     })
     let inner = ui.key("root").child("card").child("inner")

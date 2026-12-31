@@ -8,6 +8,12 @@ pub const GLYPH_FIT_RATIO: f32 = 0.92
 pub const GLYPH_FILL_RATIO: f32 = 0.98
 pub const DEFAULT_INK_RATIO: f32 = 0.85
 pub const GLYPH_PAINT_RATIO: f32 = 0.90
+/// Per-side hit-box padding around a glyph cell, as a fraction of cell height
+/// and clamped in image points. Kept generous so taps near a character select
+/// it instead of falling through to the overlay background.
+pub const GLYPH_HIT_PAD_RATIO: f32 = 0.25
+pub const GLYPH_HIT_PAD_MIN: f32 = 3.0
+pub const GLYPH_HIT_PAD_MAX: f32 = 12.0
 
 pub fn line_glyph_px(line: LineResult) -> f32 {
     line.glyph_size_px()
@@ -86,7 +92,7 @@ pub fn glyph_rect_points(b: [f32; 4], points_per_px: f32) -> (f32, f32, f32, f32
     let box_y = b[1] * points_per_px
     let box_w = std.f32.max((b[2] - b[0]) * points_per_px, 1.0)
     let box_h = std.f32.max((b[3] - b[1]) * points_per_px, 1.0)
-    let pad = std.f32.clamp(box_h * 0.15, 2.0, 8.0)
+    let pad = std.f32.clamp(box_h * GLYPH_HIT_PAD_RATIO, GLYPH_HIT_PAD_MIN, GLYPH_HIT_PAD_MAX)
     (box_x - pad, box_y - pad, box_w + pad * 2.0, box_h + pad * 2.0)
 }
 
@@ -177,7 +183,7 @@ priv fn glyph_close(a: f32, b: f32, eps: f32) -> bool {
 
 test "glyph rect pads box and hit rect uses density" {
     let r = glyph_rect_points([100.0, 100.0, 140.0, 180.0], 0.5)
-    assert r.0 == 44.0 && r.1 == 44.0 && r.2 == 32.0 && r.3 == 52.0
+    assert r.0 == 40.0 && r.1 == 40.0 && r.2 == 40.0 && r.3 == 60.0
 }
 
 test "nearest glyph picks nearest centre and tie-breaks" {

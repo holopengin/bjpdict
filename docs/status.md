@@ -426,3 +426,20 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 - Launcher Escape closes open modals/manual screens and completes the first-run
   wizard, matching the Rust frontend.
 - Desktop `--help` now documents the viewer keyboard and mouse controls.
+
+
+## Recent parity pass (2026-12-31)
+
+- Manual lookup now runs results live on every text edit (shared app screen and
+  desktop OCR viewer), and renders the same rich `entry_card` format as the
+  overlay on desktop and Android; per-result Copy remains available below the
+  card.
+- Removed the Diff view mode, Diff button, `show_overlay_diff_button` setting,
+  diff-image uploads and blue-scan utility; the snapshot JSON no longer carries
+  `showDiff`.
+- Overlay side-column neighbours now touch the dictionary pane with no gap;
+  the lookup header top inset is tightened; copy and bookmark-star icons are
+  centred; mobile lookup drops the header close button while desktop keeps it.
+- Glyph hit padding widened from `0.15×box_h` clamped `2..8pt` to `0.25×box_h`
+  clamped `3..12pt`, making near-miss taps select the character instead of
+  closing the overlay.

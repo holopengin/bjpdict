@@ -7,15 +7,15 @@ Status as of 2026-12-26. Scope decisions are recorded in
 
 - Core/data/dictionary/OCR logic: **48 / 48** conformance cases (including
   recognition **330 / 330** lines exact to the Rust/ncnn baseline); workspace
-  tests **333** passing.
+  tests **344** passing.
 - English→Japanese gloss search uses the prebuilt plain-gloss index/FTS path
   with prepared point fetches; rare substring queries fall back to a plain
   gloss scan. Dictionaries with a legacy pending flag are indexed in the
   background on first EN→JP use.
 - Shared app flows: home/first-run, catalog/install/remove, dictionary
   manager, bookmarks + CSV export, settings/tuning/gamepad/debug, licences,
-  manual JP→EN/EN→JP lookup, share image decode/rotation/re-OCR chrome,
-  overlay controller.
+  live manual JP→EN/EN→JP lookup with rich overlay-style entry cards, share
+  image decode/rotation/re-OCR chrome, overlay controller.
 - Android: arm64 cdylib + signed release APK builds; JNI exports and 16 KiB
   LOAD alignment verified. Manual lookup editor, overlay screenshot OCR/lookup/
   bookmark/copy, system camera handoff, EXIF-aware share decode/rotate/re-OCR,
@@ -28,16 +28,20 @@ Status as of 2026-12-26. Scope decisions are recorded in
 
 ## Shared UI / overlay
 
-Implemented: rich entry cards, lookup/alternatives/neighbours panels, theme/
-widgets, app node screens, glyph hit testing, blue-scan/red diff images,
-compiled camera fit/zoom, drag pan with sheet guard, wheel zoom around pointer
+Implemented: rich entry cards (shared by overlay and manual lookup), lookup/
+alternatives/neighbours panels, theme/widgets, app node screens, glyph hit
+testing with generous per-glyph padding, compiled camera fit/zoom, drag pan
+with sheet guard, wheel zoom around pointer
 (including precise trackpads; wheel over the dictionary column scrolls it),
 double-tap zoom preference, shift-click/right-click/long-press copy-target
-menu, bookmark/copy effects, status/progress/toast/chrome. The desktop OCR
+menu, bookmark/copy effects, status/progress/toast/chrome. Mobile lookup
+sheets omit the redundant header close button, while desktop side columns keep
+it; side-column neighbours butt directly against the dictionary pane. The
+obsolete OCR Diff view/button and its setting are removed. The desktop OCR
 viewer ports the Rust keyboard map (arrows/hjkl/wasd navigation, Enter/Space
-confirm, Esc/Backspace/q back, u/e/f/m/c dictionary scroll, `/` manual lookup
-overlay, `[`/`]`/`-`/`=`/`R` live detection tuning with F1 HUD) and Escape
-backs out of launcher modals/wizard like the Rust frontend.
+confirm, Esc/Backspace/q back, u/e/f/m/c dictionary scroll, `/` live manual
+lookup overlay, `[`/`]`/`-`/`=`/`R` live detection tuning with F1 HUD) and
+Escape backs out of launcher modals/wizard like the Rust frontend.
 
 Deferred/non-blocking:
 

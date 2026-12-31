@@ -9,8 +9,6 @@ pub struct OverlayController {
     pub camera: jp.core.CameraState = jp.core.CameraState {}
     pub window_width: f32 = 411.0
     pub window_height: f32 = 914.0
-    pub show_diff_button: bool = false
-    pub diff_active: bool = false
     pub is_zooming: bool = false
     pub zoom_idle_frames: u64 = 0u64
     pub manual_text: str = ""
@@ -54,8 +52,6 @@ pub fn overlay_controller_new(
         camera: jp.core.CameraState {},
         window_width: window_w,
         window_height: window_h,
-        show_diff_button: false,
-        diff_active: false,
         is_zooming: false,
         zoom_idle_frames: 0u64,
         manual_text: "",
@@ -409,11 +405,6 @@ pub fn overlay_controller_apply(
             manual_reset = true
             for e in result.session.close_layer() { effects.push(e.clone()) }
         }
-        .ToggleDiff => {
-            if result.show_diff_button {
-                result.diff_active = !result.diff_active
-            }
-        }
         .Copy { text, label } => {
             let label_text = match label {
                 .Some(l) => l.clone(),
@@ -738,18 +729,13 @@ pub fn overlay_controller_apply(
     )
 }
 
-test "overlay controller maps lookup, diff, copy and camera actions" {
+test "overlay controller maps lookup, copy and camera actions" {
     let c = overlay_controller_new(400u32, 800u32, 411.0, 914.0)
-    let c = OverlayController { show_diff_button: true, ..c.clone() }
     let lr = jp.core.LineResult {}
     lr.text = "あ".clone()
     lr.char_boxes = [jp.core.BoundingBox.new(10, 20, 30, 40, 1.0)]
     let c = overlay_controller_set_lines(c, [lr], [])
     assert c.session.status == "1 ln | 1 chr"
-    let (c, out) = overlay_controller_apply(c, jp.ui.OverlayAction.ToggleDiff)
-    assert c.diff_active
-    let (c, out2) = overlay_controller_apply(c, jp.ui.OverlayAction.ToggleDiff)
-    assert !c.diff_active
     let (c, out3) = overlay_controller_apply(c, jp.ui.OverlayAction.Pan { dx: 5.0, dy: -3.0 })
     assert c.camera.tx == 5.0 && c.camera.ty == -3.0 && c.is_zooming
     assert out3.effects.len() == 0u64
@@ -767,8 +753,6 @@ test "overlay controller maps lookup, diff, copy and camera actions" {
     })
     assert c2.camera.scale == 2.0 && c2.is_zooming
     assert zoom_out.effects.len() == 0u64
-    let _ = out
-    let _ = out2
 }
 
 test "overlay controller lookup action opens session panel and returns effects" {
@@ -871,8 +855,8 @@ pub fn overlay_controller_gamepad(
     GamepadOutcome { controller: result, effects, scroll_dy, handled: true }
 }
 
-/// Apply persisted app settings to an overlay controller (font, pitch, diff
-/// button, blank gaps/alpha, density, status bar and back chrome).
+/// Apply persisted app settings to an overlay controller (font, pitch,
+/// blank gaps/alpha, density, status bar and back chrome).
 pub fn overlay_controller_apply_settings(
     c: OverlayController,
     settings: jp.data.AppSettings,
@@ -883,16 +867,11 @@ pub fn overlay_controller_apply_settings(
     let next = OverlayController { ..c.clone() }
     next.session.show_pitch = settings.pitch_accent
     next.session.face = settings.overlay_font
-    next.session.show_diff = settings.show_overlay_diff_button
     next.session.set_overlay_screenshot_alpha(settings.overlay_screenshot_alpha)
     next.session.show_back = show_back
     next.session.density = if density > 0.0 { density } else { 1.0 }
     next.session.status_bar_height = status_bar_height
-    next.show_diff_button = settings.show_overlay_diff_button
     next.double_tap_zoom = settings.double_tap_zoom
-    if !settings.show_overlay_diff_button {
-        next.diff_active = false
-    }
     next
 }
 
@@ -919,8 +898,6 @@ pub fn overlay_controller_model(c: OverlayController) -> jp.ui.OverlayModel {
         .None => Option<jp.ui.AlternativesModel>.None,
     }
     jp.ui.OverlayModel {
-        diff: c.diff_active,
-        show_diff: c.show_diff_button,
         overlay_screenshot_alpha: c.session.overlay_screenshot_alpha,
         copy_menu: c.copy_menu.clone(),
         neighbors_scroll_x: c.neighbor_scroll_x,

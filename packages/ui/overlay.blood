@@ -1,5 +1,5 @@
 /// Shared overlay composition: glyph world + sheet + neighbours + status +
-/// toast + diff/back chrome, ported from `jpdict-ui/src/overlay.rs`.
+/// toast + back chrome, ported from `jpdict-ui/src/overlay.rs`.
 namespace jp.ui
 
 @derive(Copy, Eq)
@@ -25,8 +25,6 @@ pub struct OverlayModel {
     pub toast: Option<str> = .None
     pub panel: Option<PanelKind> = .None
     pub show_back: bool = false
-    pub show_diff: bool = false
-    pub diff: bool = false
     pub overlay_screenshot_alpha: f32 = IMAGE_OPACITY
     pub copy_menu: Vec<jp.core.CopyTarget> = []
     pub neighbors_scroll_x: f32 = 0.0
@@ -99,7 +97,6 @@ pub fn OverlayModel.glyph_char_at(model: OverlayModel, line: u64, char: u64) -> 
 
 pub struct OverlayResources {
     pub image: Option<ui.ImageId> = .None
-    pub diff_image: Option<ui.ImageId> = .None
     pub preview: Option<ui.ImageId> = .None
     pub preview_line: u64 = 0u64
     pub preview_char: u64 = 0u64
@@ -457,7 +454,7 @@ pub fn overlay_view(
                 let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
                 let width = layout.side_column_width * scale
                 let neighbor_w = SHEET_NEIGHBOR_COLUMN_WIDTH * scale
-                let region_w = width + SHEET_PADDING + neighbor_w
+                let region_w = width + neighbor_w
                 let x = if right { vp_w - region_w } else { 0.0 }
                 .Some([x, 0.0, region_w, vp_h])
             }
@@ -479,20 +476,13 @@ pub fn overlay_view(
         h: .Fixed { pt: vp_h },
         style: root_st,
     }, |mut v| {
-        // Background image / diff image.
-        let bg_img: Option<ui.ImageId> = if model.diff {
-            match resources.diff_image {
-                .Some(id) => .Some(id),
-                .None => resources.image,
-            }
-        } else {
-            match resources.image {
-                .Some(id) => .Some(id),
-                .None => .None,
-            }
+        // Background image.
+        let bg_img: Option<ui.ImageId> = match resources.image {
+            .Some(id) => .Some(id),
+            .None => .None,
         }
         let has_bg = match bg_img { .Some(_) => true, .None => false }
-        if layout.translucent && has_bg && !model.diff {
+        if layout.translucent && has_bg {
             let scrim_st = v.style(ui.Style {
                 bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 140.0 / 255.0)),
             })
@@ -508,9 +498,7 @@ pub fn overlay_view(
                 let img_h = ih * view_scale
                 let (box_w, box_h) = overlay_image_box(view_tx, view_ty, img_w, img_h)
                 let img_style = v.style(ui.Style {
-                    opacity: if model.diff { 1.0 } else {
-                        match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha }
-                    },
+                    opacity: match layout.screenshot_alpha { .Some(a) => a, .None => model.overlay_screenshot_alpha },
                 })
                 v.col("overlay-image-wrap", ui.Box {
                     w: .Fixed { pt: box_w },
@@ -527,10 +515,7 @@ pub fn overlay_view(
                 })
             }
             .None => {
-                if model.diff {
-                    let white_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) })
-                    v.rect("overlay-diff-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: white_st })
-                } else if !layout.translucent {
+                if !layout.translucent {
                     let empty_st = v.style(ui.Style { bg: .Some(empty_backdrop()) })
                     v.rect("overlay-empty-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: empty_st })
                 }
@@ -551,8 +536,6 @@ pub fn overlay_view(
             camera: layer_cam,
             zoom_mode: ZoomMode.Relayout,
             image: resources.image,
-            diff_image: resources.diff_image,
-            diff: model.diff,
             fit_mode: layout.fit_mode,
             show_boxes: layout.show_boxes,
             pan_threshold: pan_threshold,
@@ -605,33 +588,6 @@ pub fn overlay_view(
                 })
             }
             .None => (),
-        }
-
-        // Diff toggle (only when enabled).
-        if model.show_diff {
-            let active = model.diff
-            let fill = if active { theme.indicator } else { theme.card }
-            let st = v.style(ui.Style {
-                bg: .Some(fill),
-                radius: 20.0,
-                font: type_font_pt(13.0, 600),
-                color: .Some(if active { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { theme.text }),
-                text_align: .Some(.Center),
-            })
-            v.row("overlay-diff-row", ui.Box {
-                w: .Fill,
-                h: .Fill,
-                justify: .End,
-                align: .Start,
-                pad: ui.Insets {
-                    left: 0.0,
-                    right: 8.0 + right_safe,
-                    top: top,
-                    bottom: 0.0,
-                },
-            }, |mut v| {
-                v.button_box("overlay-diff", "Diff", .Fixed { pt: 58.0 }, .Fixed { pt: 40.0 }, st, OverlayAction.ToggleDiff)
-            })
         }
 
         // Share-image rotation controls, bottom-left under panels.
@@ -815,8 +771,8 @@ pub fn overlay_view(
                         SheetStyle.SideColumn { right } => {
                             let scale = if layout.ui_scale > 0.1 { layout.ui_scale } else { 0.1 }
                             let width = layout.side_column_width * scale
-                            let pad_left = if right { 0.0 } else { width + SHEET_PADDING }
-                            let pad_right = if right { width + SHEET_PADDING } else { 0.0 }
+                            let pad_left = if right { 0.0 } else { width }
+                            let pad_right = if right { width } else { 0.0 }
                             v.row("overlay-neighbors-wrap", ui.Box {
                                 w: .Fill,
                                 h: .Fill,
@@ -1074,6 +1030,7 @@ pub fn overlay_view(
                                         bookmark_saved: model.search_results[i].bookmark_saved,
                                         ..opts.clone()
                                     },
+                                    |term: str| -> OverlayAction { OverlayAction.ToggleBookmark { term: term.clone() } },
                                 )
                             }
                         })
@@ -1095,7 +1052,6 @@ pub fn overlay_view(
             }
         }
 
-        // Reserved top-level key when hide diff chrome for tests.
         let _ = panel_top
     })
 }
@@ -1124,6 +1080,9 @@ priv fn ov_render_panel(
                 },
             }
             lookup.show_bookmark = layout.show_bookmark
+            // Mobile has no top-right lookup close button; tap-away/back closes
+            // the sheet. Desktop keeps the side-column close control.
+            lookup.show_close = layout.input is InputKind.Pointer
             lookup_panel(mut v, lookup, theme, placement)
         }
         .Some(.Alternatives) => {
@@ -1257,8 +1216,6 @@ pub fn overlay_model_from_snapshot(snapshot: jp.core.ViewSnapshot) -> OverlayMod
         toast: snapshot.toast.clone(),
         panel,
         show_back: snapshot.show_back,
-        show_diff: snapshot.show_diff,
-        diff: false,
         overlay_screenshot_alpha: snapshot.overlay_screenshot_alpha,
         face: snapshot.face,
     }
@@ -1311,8 +1268,6 @@ priv fn ov_sample_model() -> OverlayModel {
         toast: .Some("Copied".clone()),
         panel: .Some(PanelKind.Lookup),
         show_back: true,
-        show_diff: true,
-        diff: false,
         ..OverlayModel {}
     }
 }
@@ -1398,7 +1353,6 @@ test "overlay model and layout helpers match mobile rules" {
 }
 
 struct OvTestState {
-    diffs: u64 = 0u64
     tapaways: u64 = 0u64
     closes: u64 = 0u64
     lookups: u64 = 0u64
@@ -1421,7 +1375,6 @@ priv fn ov_test_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
 
 priv fn ov_test_on(mut s: OvTestState, move msg: OverlayAction, move cmds: ui.Cmds<OverlayAction>) -> ui.Cmds<OverlayAction> {
     match msg {
-        .ToggleDiff => s.diffs += 1u64,
         .TapAway => s.tapaways += 1u64,
         .ClosePanel => s.closes += 1u64,
         .Lookup { .. } => s.lookups += 1u64,
@@ -1489,13 +1442,12 @@ test "overlay composes panel neighbours status toast and chrome" {
     assert w.slab.v.decl.find(root.child("overlay-status-wrap").child("overlay-status")) is Option.Some(_)
     assert w.slab.v.decl.find(root.child("overlay-toast-wrap").child("overlay-toast")) is Option.Some(_)
     assert w.slab.v.decl.find(root.child("overlay-back-wrap").child("overlay-back")) is Option.Some(_)
-    let diff_btn = root.child("overlay-diff-row").child("overlay-diff")
-    assert w.slab.v.decl.find(diff_btn) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("overlay-diff-row")) is Option.None
+    // Mobile lookup has no top-right close button.
+    assert w.slab.v.decl.find(panel.child("lookup-header").child("lookup-close")) is Option.None
     let state = OvTestState {}
-    w.input_with(mut state, .Activate { id: diff_btn }, ov_test_draw, ov_test_on)
     w.input_with(mut state, .Activate { id: root.child("overlay-back-wrap").child("overlay-back") }, ov_test_draw, ov_test_on)
-    w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-close") }, ov_test_draw, ov_test_on)
-    assert state.diffs == 1u64 && state.tapaways == 1u64 && state.closes == 1u64
+    assert state.tapaways == 1u64
 }
 
 priv fn ov_alt_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
@@ -1524,8 +1476,44 @@ test "overlay alternatives panel with side column flow" {
     let shell = ui.FakeShell {}
     let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_alt_draw)
     let root = ui.key("overlay-root")
-    assert w.slab.v.decl.find(root.child("overlay-panel-wrap").child("alternatives-panel-0-0")) is Option.Some(_)
-    assert w.slab.v.decl.find(root.child("overlay-neighbors-wrap").child("neighbor-column")) is Option.Some(_)
+    let panel = root.child("overlay-panel-wrap").child("alternatives-panel-0-0")
+    let column = root.child("overlay-neighbors-wrap").child("neighbor-column")
+    assert w.slab.v.decl.find(panel) is Option.Some(_)
+    assert w.slab.v.decl.find(column) is Option.Some(_)
+    // The neighbour column touches the dictionary pane (no horizontal gap).
+    match (w.rect_of(panel), w.rect_of(column)) {
+        (.Some(p), .Some(c)) => assert std.f32.abs((c.x + c.w) - p.x) < 0.01,
+        _ => assert false,
+    }
+}
+
+priv fn ov_desktop_lookup_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
+    let model = OverlayModel {
+        panel: .Some(PanelKind.Lookup),
+        ..ov_sample_model()
+    }
+    overlay_view(
+        mut v,
+        model,
+        OverlayLayout {
+            sheet_style: SheetStyle.SideColumn { right: true },
+            zoom_mode: ZoomMode.Relayout,
+            input: InputKind.Pointer,
+            viewport_w: 800.0,
+            viewport_h: 600.0,
+            ..OverlayLayout {}
+        },
+        OverlayResources {},
+    )
+}
+
+test "desktop side-column lookup keeps the close button" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 800.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_desktop_lookup_draw)
+    let panel = ui.key("overlay-root").child("overlay-panel-wrap").child("dictionary-panel-0-0")
+    assert w.slab.v.decl.find(panel.child("lookup-header").child("lookup-close")) is Option.Some(_)
 }
 
 test "snapshot bridge builds overlay lines panel and selection" {
@@ -1537,7 +1525,6 @@ test "snapshot bridge builds overlay lines panel and selection" {
     s.set_cursor(0u64, 0u64)
     s.panel = .Lookup
     s.show_back = true
-    s.show_diff = true
     s.status = "ok".clone()
     s.toast = .Some("Copied".clone())
     let snap = s.view_snapshot()
@@ -1549,7 +1536,7 @@ test "snapshot bridge builds overlay lines panel and selection" {
     assert model.lines[0u64].boxes[0u64] == [10.0, 20.0, 40.0, 60.0]
     assert model.selection == .Some(glyph_selection_new(0u64, 0u64, 1u64))
     assert model.panel == .Some(PanelKind.Lookup)
-    assert model.show_back && model.show_diff
+    assert model.show_back
     assert model.status == "ok" && model.toast == .Some("Copied".clone())
 }
 

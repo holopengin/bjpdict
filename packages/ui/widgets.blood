@@ -352,12 +352,12 @@ pub fn copy_button<Msg>(mut v: ui.View<Msg>, key: str, size: f32, theme: Theme, 
                 ink,
                 caps: ui.CAP_ROUND,
             }
-            let bx = side * 0.30
-            let by = side * 0.20
+            let bx = side * 0.31
+            let by = side * 0.27
             let bw = side * 0.26
             let bh = side * 0.32
-            let fx = side * 0.42
-            let fy = side * 0.34
+            let fx = side * 0.43
+            let fy = side * 0.41
             let fw = side * 0.26
             let fh = side * 0.32
             c.line(ui.canvas.Pt.new(bx, by), ui.canvas.Pt.new(bx + bw, by), line_st)

@@ -121,10 +121,6 @@ pub fn highlight_color() -> ui.Color {
     ui.Color.srgb(0xFFu8, 0xFFu8, 0x00u8, 1.0)
 }
 
-pub fn diff_red() -> ui.Color {
-    ui.Color.srgb(0xFFu8, 0x00u8, 0x00u8, 1.0)
-}
-
 pub fn source_tint() -> ui.Color {
     ui.Color.srgb(0x96u8, 0xCDu8, 0xFFu8, 1.0)
 }
@@ -297,6 +293,9 @@ pub const SHEET_HEIGHT_RATIO: f32 = 0.42
 pub const SHEET_MIN_HEIGHT: f32 = 180.0
 pub const SHEET_MAX_HEIGHT: f32 = 440.0
 pub const SHEET_PADDING: f32 = 12.0
+/// Top inset above the lookup header (tighter than the body padding so the
+/// looked-up word / copy / close strip does not waste vertical space).
+pub const SHEET_HEADER_PADDING: f32 = 6.0
 pub const SHEET_GAP: f32 = 8.0
 pub const SHEET_TRANSITION_OFFSET: f32 = 28.0
 pub const SHEET_CHIP_GAP: f32 = 6.0
@@ -307,9 +306,9 @@ pub const SHEET_DESCRIPTION_WIDTH: f32 = 278.0
 pub const SHEET_SIDE_COLUMN_WIDTH: f32 = 300.0
 pub const SHEET_NEIGHBOR_COLUMN_WIDTH: f32 = 42.0
 
-pub const GLYPH_PAD_RATIO: f32 = 0.15
-pub const GLYPH_PAD_MIN: f32 = 2.0
-pub const GLYPH_PAD_MAX: f32 = 8.0
+pub const GLYPH_PAD_RATIO: f32 = 0.25
+pub const GLYPH_PAD_MIN: f32 = 3.0
+pub const GLYPH_PAD_MAX: f32 = 12.0
 pub const GLYPH_FONT_SCALE: f32 = 0.90
 pub const GLYPH_HALF_WIDTH_SCALE: f32 = 0.90
 pub const GLYPH_MIN_FONT_SIZE: f32 = 6.0
@@ -352,7 +351,6 @@ pub fn body_font() -> ui.Font {
 test "overlay palette constants are exact" {
     assert ocr_color() == ui.Color.srgb(0xFFu8, 0x77u8, 0x77u8, 1.0)
     assert highlight_color() == ui.Color.srgb(0xFFu8, 0xFFu8, 0x00u8, 1.0)
-    assert diff_red() == ui.Color.srgb(0xFFu8, 0x00u8, 0x00u8, 1.0)
     assert source_tint() == ui.Color.srgb(0x96u8, 0xCDu8, 0xFFu8, 1.0)
     assert IMAGE_OPACITY == 0.86
 }

@@ -90,28 +90,34 @@ test "headless app runs catalog, import, gloss, bookmarks, settings, manual and 
         assert app.manager.status == "English gloss index rebuilt"
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manager:close".clone() })
 
-        // Manual lookup JP->EN and bookmark toggle/copy.
+        // Manual lookup live-updates on text edits (no submit required), then
+        // supports bookmark toggle/copy and EN->JP gloss search.
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual".clone() })
         assert app.screen == .Manual
-        let app = app_manual_set_query(app, "食べる".clone())
-        assert app.manual.loading
-        let app = app_manual_run(mut db, app)
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.SetText {
+            id: "manual:query".clone(),
+            text: "食べる".clone(),
+        })
         assert !app.manual.loading && app.manual.results.len() == 1u64
         assert app.manual.results[0u64].term == "食べる"
         let manual_model = app_model(app.clone())
-        assert manual_model.manual is .Some(_) && manual_model.nodes.len() > 0u64
-        let card = find_node(manual_model.nodes.view_of(), "manual:entry:0")
-        assert card is .Some(_)
+        assert manual_model.manual is .Some(_) && manual_model.nodes.len() == 0u64
+        match manual_model.manual.clone() {
+            .Some(m) => assert m.results.len() == 1u64 && m.results[0u64].term == "食べる",
+            .None => assert false,
+        }
         let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:bookmark:0".clone() })
         assert app.manual.results[0u64].bookmark_saved
         let (app, fx) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:copy:0".clone() })
         app_execute_effects(fx.view_of())
         assert MemoryHostCtrl.clipboard_writes().len() == 1u64
         assert MemoryHostCtrl.clipboard_writes()[0u64] == "食べる"
-        // EN->JP gloss search from the manual screen.
-        let app = app_manual_set_mode(app, true)
-        let app = app_manual_set_query(app, "eat".clone())
-        let app = app_manual_run(mut db, app)
+        // EN->JP gloss search from the manual screen also updates live.
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.Click { id: "manual:mode:en".clone() })
+        let (app, _) = app_dispatch(mut db, app, jp.ui.AppAction.SetText {
+            id: "manual:query".clone(),
+            text: "eat".clone(),
+        })
         assert app.manual.results.len() == 1u64
         let app = app_manual_set_mode(app, false)
 

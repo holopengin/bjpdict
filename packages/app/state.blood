@@ -266,13 +266,6 @@ pub fn home_nodes(s: AppState) -> Vec<jp.ui.AppNode> {
         false,
     ))
     settings_children.push(switch_node_sub(
-        "diffButton",
-        "Overlay diff button",
-        "Show the OCR blue/red diff toggle",
-        s.settings.show_overlay_diff_button,
-        false,
-    ))
-    settings_children.push(switch_node_sub(
         "furigana",
         "Filter furigana in screenshots",
         "Hide small ruby text from OCR overlay captures",
@@ -328,7 +321,6 @@ pub fn app_lookup_fab() -> jp.ui.AppNode {
 /// Build the platform-neutral `AppUiModel` for the current controller state.
 pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
     if s.screen == .Manual {
-        let nodes = manual_result_nodes(s.manual)
         return jp.ui.AppUiModel {
             screen: "manual".clone(),
             title: "Manual lookup".clone(),
@@ -340,13 +332,14 @@ pub fn app_model(s: AppState) -> jp.ui.AppUiModel {
             spray_id: s.spray_id.clone(),
             spray_start_ns: s.spray_start_ns,
             fabs: [],
-            nodes,
+            nodes: [],
             modal: .None,
             manual: .Some(jp.ui.ManualUi {
                 query: s.manual.query.clone(),
                 hint: manual_hint(s.manual.en_to_jp),
                 en_to_jp: s.manual.en_to_jp,
                 loading: s.manual.loading,
+                results: s.manual.results.clone(),
             }),
         }
     }

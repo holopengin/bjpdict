@@ -1,4 +1,4 @@
-/// Glyph layer models, hit testing, OCR diff tint and painting ported from
+/// Glyph layer models, hit testing and painting ported from
 /// `jpdict-ui/src/glyph.rs` onto Blood's retained `ui` marks.
 namespace jp.ui
 
@@ -104,8 +104,6 @@ pub struct GlyphLayerOptions {
     pub camera: jp.core.CameraState = jp.core.CameraState {}
     pub zoom_mode: ZoomMode = ZoomMode.CompositedTransform
     pub image: Option<ui.ImageId> = .None
-    pub diff_image: Option<ui.ImageId> = .None
-    pub diff: bool = false
     pub fit_mode: GlyphFitMode = GlyphFitMode.Mobile
     pub show_boxes: Option<BoxStyle> = .None
     pub pan_threshold: f32 = GLYPH_PAN_THRESHOLD
@@ -130,10 +128,10 @@ pub fn glyph_paint_text(line: GlyphLine, char_idx: u64) -> str {
 }
 
 /// Font slot for a glyph: the bundled serif face when requested, otherwise the
-/// bundled bold/regular sans slots (bold only for a selected non-diff glyph).
-pub fn glyph_face_for(face: jp.core.FontFace, selected: bool, diff: bool) -> u8 {
+/// bundled bold/regular sans slots (bold for a selected glyph).
+pub fn glyph_face_for(face: jp.core.FontFace, selected: bool) -> u8 {
     if face == .Serif { FACE_SERIF }
-    else if selected && !diff { FACE_SANS_BOLD }
+    else if selected { FACE_SANS_BOLD }
     else { FACE_SANS_REGULAR }
 }
 
@@ -237,45 +235,6 @@ pub fn glyph_at(
     jp.core.nearest_glyph(candidates.view_of(), x, y)
 }
 
-/// Turn a screenshot into the "scan" half of the OCR diff view: blue ink on
-/// white paper; dark screens invert so light text becomes blue ink.
-pub fn blue_scan(rgba: [u8]) -> Vec<u8> {
-    let pixels = rgba.len() / 4u64
-    if pixels == 0u64 { return [] }
-    let sum: f64 = 0.0
-    let i: u64 = 0u64
-    while i < pixels {
-        let p = i * 4u64
-        let l = (0.2126f32 * rgba[p].to_f32() + 0.7152f32 * rgba[p + 1u64].to_f32()
-            + 0.0722f32 * rgba[p + 2u64].to_f32()) / 255.0f32
-        sum += l.to_f64()
-        i += 1u64
-    }
-    let light_page = sum / pixels.to_f64() >= 0.5
-    let out: Vec<u8> = []
-    let j: u64 = 0u64
-    while j < pixels {
-        let p = j * 4u64
-        let l = (0.2126f32 * rgba[p].to_f32() + 0.7152f32 * rgba[p + 1u64].to_f32()
-            + 0.0722f32 * rgba[p + 2u64].to_f32()) / 255.0f32
-        if l < 0.0 { l = 0.0 } else if l > 1.0 { l = 1.0 }
-        let ink = if light_page { 1.0 - l } else { l }
-        let paper_f = (1.0 - ink) * 255.0
-        if paper_f < 0.0 { paper_f = 0.0 } else if paper_f > 255.0 { paper_f = 255.0 }
-        let paper = std.f32.round(paper_f).to_u8()
-        out.push(paper)
-        out.push(paper)
-        out.push(255u8)
-        out.push(255u8)
-        j += 1u64
-    }
-    out
-}
-
-pub fn diff_pixels(rgba: [u8]) -> Vec<u8> {
-    blue_scan(rgba)
-}
-
 /// Persistent per-gesture pan state, exposed as pure value transitions so
 /// hosts can keep it across view rebuilds (ported from `DragTracker`).
 @derive(Copy)
@@ -345,15 +304,7 @@ pub fn glyph_layer(
         style: layer_st,
     }, |mut v| {
         let has_image = match options.image { .Some(_) => true, .None => false }
-        let has_diff_image = match options.diff_image { .Some(_) => true, .None => false }
-        if options.diff {
-            if !has_diff_image && !has_image {
-                let _ = v.paint_rect(ui.PaintRect {
-                    at: ui.Rect.new(0.0, 0.0, vw, vh),
-                    fill: ui.Color.srgb(255u8, 255u8, 255u8, 1.0),
-                })
-            }
-        } else if !has_image && !options.translucent {
+        if !has_image && !options.translucent {
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(0.0, 0.0, vw, vh),
                 fill: empty_backdrop(),
@@ -392,10 +343,8 @@ pub fn glyph_layer(
                 let (x, y, w, h) = jp.core.glyph_rect_points(b, pp)
                 let size = glyph_font_size_with_mode(line.clone(), ci, box_h, options.fit_mode)
                 let selected = model.is_selected(line.index, ci)
-                let color = if options.diff { diff_red() }
-                    else if selected { highlight_color() }
-                    else { ocr_color() }
-                let face = glyph_face_for(options.face, selected, options.diff)
+                let color = if selected { highlight_color() } else { ocr_color() }
+                let face = glyph_face_for(options.face, selected)
                 let font = ui.Font.aligned(
                     if options.zoom_mode is ZoomMode.Relayout { size * scale } else { size },
                     face,
@@ -493,37 +442,16 @@ test "vertical glyph lines paint vertical presentation forms" {
 }
 
 test "glyph font face selects bundled serif slot and keeps selected sans bold" {
-    assert glyph_face_for(.Serif, false, false) == FACE_SERIF
-    assert glyph_face_for(.Serif, true, false) == FACE_SERIF
-    assert glyph_face_for(.Sans, false, false) == FACE_SANS_REGULAR
-    assert glyph_face_for(.Sans, true, false) == FACE_SANS_BOLD
-    assert glyph_face_for(.Sans, true, true) == FACE_SANS_REGULAR
+    assert glyph_face_for(.Serif, false) == FACE_SERIF
+    assert glyph_face_for(.Serif, true) == FACE_SERIF
+    assert glyph_face_for(.Sans, false) == FACE_SANS_REGULAR
+    assert glyph_face_for(.Sans, true) == FACE_SANS_BOLD
 }
 
 test "parse glyph key round trips" {
     assert parse_glyph_key("glyph-3-17") == .Some((3u64, 17u64))
     assert parse_glyph_key("glyph-3") is .None
     assert parse_glyph_key("neighbor-3-17") is .None
-}
-
-test "blue scan tints ink blue on white paper" {
-    let page: Vec<u8> = [
-        255u8, 255u8, 255u8, 255u8,
-        255u8, 255u8, 255u8, 255u8,
-        255u8, 255u8, 255u8, 255u8,
-        0u8, 0u8, 0u8, 255u8,
-    ]
-    let out = blue_scan(page.view_of())
-    assert out[0u64] == 255u8 && out[1u64] == 255u8 && out[2u64] == 255u8 && out[3u64] == 255u8
-    assert out[12u64] == 0u8 && out[13u64] == 0u8 && out[14u64] == 255u8 && out[15u64] == 255u8
-    let screen: Vec<u8> = [
-        0u8, 0u8, 0u8, 255u8,
-        0u8, 0u8, 0u8, 255u8,
-        0u8, 0u8, 0u8, 255u8,
-        255u8, 255u8, 255u8, 255u8,
-    ]
-    let out2 = blue_scan(screen.view_of())
-    assert out2[0u64] == 255u8 && out2[12u64] == 0u8 && out2[14u64] == 255u8
 }
 
 test "glyph font sizing honours scale halfwidth and char scales" {

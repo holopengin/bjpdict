@@ -87,8 +87,6 @@ pub struct AppSettings {
     pub pitch_accent: bool = false
     /// Whether the first-run wizard has been shown and dismissed.
     pub first_run_complete: bool = false
-    /// Experimental OCR diff button in the overlay.
-    pub show_overlay_diff_button: bool = false
     /// Double-tap zoom is opt-in.
     pub double_tap_zoom: bool = false
     /// Clickable blanks where a vertical line looks like it dropped a char.
@@ -114,7 +112,6 @@ pub fn AppSettings.default() -> AppSettings {
         furigana_filter_camera: false,
         pitch_accent: false,
         first_run_complete: false,
-        show_overlay_diff_button: false,
         double_tap_zoom: false,
         blank_gaps: true,
         overlay_screenshot_alpha: 0.7,
@@ -135,7 +132,6 @@ priv struct SettingsWire {
     furigana_filter_camera: bool = false
     pitch_accent: bool = false
     first_run_complete: bool = false
-    show_overlay_diff_button: bool = false
     double_tap_zoom: bool = false
     blank_gaps: bool = true
     overlay_screenshot_alpha: f32 = 0.7
@@ -159,7 +155,6 @@ priv fn settings_to_wire(s: AppSettings) -> SettingsWire {
         furigana_filter_camera: s.furigana_filter_camera,
         pitch_accent: s.pitch_accent,
         first_run_complete: s.first_run_complete,
-        show_overlay_diff_button: s.show_overlay_diff_button,
         double_tap_zoom: s.double_tap_zoom,
         blank_gaps: s.blank_gaps,
         overlay_screenshot_alpha: s.overlay_screenshot_alpha,
@@ -178,7 +173,6 @@ priv fn settings_from_wire(move w: SettingsWire) -> AppSettings {
         furigana_filter_camera: w.furigana_filter_camera,
         pitch_accent: w.pitch_accent,
         first_run_complete: w.first_run_complete,
-        show_overlay_diff_button: w.show_overlay_diff_button,
         double_tap_zoom: w.double_tap_zoom,
         blank_gaps: w.blank_gaps,
         overlay_screenshot_alpha: w.overlay_screenshot_alpha,
@@ -230,7 +224,6 @@ test "missing file reads defaults with shipped mobile values" {
         assert !settings.furigana_filter_camera
         assert !settings.pitch_accent
         assert !settings.first_run_complete
-        assert !settings.show_overlay_diff_button
         assert !settings.double_tap_zoom
         assert settings.blank_gaps
         assert settings.overlay_screenshot_alpha == 0.7
@@ -311,7 +304,6 @@ test "face selection and every extended setting round-trip" {
             furigana_filter_camera: true,
             pitch_accent: true,
             first_run_complete: true,
-            show_overlay_diff_button: true,
             double_tap_zoom: true,
             blank_gaps: false,
             overlay_screenshot_alpha: 0.85,

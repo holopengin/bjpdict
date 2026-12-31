@@ -12,7 +12,6 @@ pub enum OverlayAction {
     ManualEdit { text: str }
     ClosePanel
     TapAway
-    ToggleDiff
     Copy { text: str, label: Option<str> }
     ToggleBookmark { term: str }
     LongPressCopy { line: u64, char: u64 }

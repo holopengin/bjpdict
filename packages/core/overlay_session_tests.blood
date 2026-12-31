@@ -732,7 +732,10 @@ test "overlay session nearest glyph uses padded boxes and nearest centre" {
     assert s.nearest_glyph(20.0, 120.0, 1.0) == .None
     assert s.nearest_glyph(200.0, 200.0, 1.0) == .None
     assert s.nearest_glyph(20.0, 80.0, 1.0) == .Some((1u64, 0u64))
-    assert glyph_rect_points([100.0, 100.0, 140.0, 180.0], 0.5) == (44.0, 44.0, 32.0, 52.0)
+    // Hit boxes now extend 10pt beyond a 40pt cell (was 6pt).
+    assert s.nearest_glyph(20.0, -8.0, 1.0) == .Some((0u64, 0u64))
+    assert s.nearest_glyph(20.0, -11.0, 1.0) is .None
+    assert glyph_rect_points([100.0, 100.0, 140.0, 180.0], 0.5) == (40.0, 40.0, 40.0, 60.0)
 }
 
 test "overlay session refit moves boxes and quads and identity is noop" {
@@ -1048,7 +1051,6 @@ test "overlay session snapshot is camel case serialisable and carries state" {
     s.progress = .Some(0.5)
     s.face = .Serif
     s.show_pitch = true
-    s.show_diff = true
     s.toast = .Some("食べる copied")
     let _ = s.tap_glyph(0u64, 0u64)
     let snapshot = s.view_snapshot()
@@ -1076,7 +1078,6 @@ test "overlay session snapshot is camel case serialisable and carries state" {
     assert ost_jis_null(root, "alternatives")
     assert ost_jfield_str(root, "face") == "serif"
     assert ost_jfield_bool(root, "showPitch")
-    assert ost_jfield_bool(root, "showDiff")
     assert ost_jfield_str(root, "panel") == "lookup"
 }
 

@@ -140,7 +140,12 @@ pub fn lookup_panel(
     let panel_h = if layout.panel_h > 1.0 { layout.panel_h } else { 1.0 }
     let pst = v.style(ui.Style {
         bg: .Some(theme.card),
-        pad: ui.Insets.all(SHEET_PADDING),
+        pad: ui.Insets {
+            left: SHEET_PADDING,
+            right: SHEET_PADDING,
+            top: SHEET_HEADER_PADDING,
+            bottom: SHEET_PADDING,
+        },
         radius: match layout.style {
             SheetStyle.BottomSheet => RADIUS_SHEET,
             SheetStyle.SideColumn { .. } => 0.0,
@@ -233,7 +238,7 @@ pub fn lookup_panel(
                             bookmark_saved: entry.bookmark_saved,
                             ..opts_base.clone()
                         }
-                        entry_card(mut v, "lookup-entry-${i}", entry, theme, opts)
+                        entry_card(mut v, "lookup-entry-${i}", entry, theme, opts, |term: str| -> OverlayAction { OverlayAction.ToggleBookmark { term: term.clone() } })
                     }
                 }
             })
@@ -313,6 +318,11 @@ test "lookup panel lays out and header actions activate" {
     assert w.slab.v.decl.find(panel.child("dictionary-scroll").child("lookup-content").child("lookup-entry-0")) is Option.Some(_)
     let copy_btn = panel.child("lookup-header").child("lookup-copy")
     assert w.slab.v.decl.find(copy_btn.child("icon")) is Option.Some(_)
+    // Header strip sits tight to the top of the panel (6pt instead of 12pt).
+    match (w.rect_of(panel), w.rect_of(panel.child("lookup-header"))) {
+        (.Some(p), .Some(h)) => assert std.f32.abs((h.y - p.y) - SHEET_HEADER_PADDING) < 0.01,
+        _ => assert false,
+    }
     let state = LkTestState {}
     w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-alternatives-2-3") }, lk_test_draw, lk_test_on)
     w.input_with(mut state, .Activate { id: panel.child("lookup-header").child("lookup-copy") }, lk_test_draw, lk_test_on)

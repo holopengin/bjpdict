@@ -60,6 +60,7 @@ pub struct ManualUi {
     pub hint: str = ""
     pub en_to_jp: bool = false
     pub loading: bool = false
+    pub results: Vec<jp.core.FormattedEntry> = []
 }
 
 pub struct AppUiModel {
@@ -861,6 +862,53 @@ priv fn au_modal_view(
     }
 }
 
+/// Rich manual-lookup result card, reusing the overlay entry renderer and
+/// keeping the per-entry copy action below the card.
+pub fn manual_result_card(
+    mut v: ui.View<AppAction>,
+    index: u64,
+    entry: jp.core.FormattedEntry,
+    theme: Theme,
+    width: f32,
+) {
+    let text_w = if width > ENTRY_CARD_PADDING * 2.0 { width - ENTRY_CARD_PADDING * 2.0 } else { 1.0 }
+    let opts = EntryOptions {
+        show_pitch: true,
+        show_bookmark: true,
+        bookmark_saved: entry.bookmark_saved,
+        bookmark_key: .None,
+        text_width: text_w,
+        show_copy_actions: true,
+    }
+    let bookmark_id = "manual:bookmark:${index}".clone()
+    entry_card(
+        mut v,
+        "manual-entry-${index}",
+        entry,
+        theme,
+        opts,
+        |term: str| -> AppAction { let _ = term; AppAction.Click { id: bookmark_id.clone() } },
+    )
+    v.row("manual-entry-actions-${index}", ui.Box { w: .Fill, h: .Hug, justify: .End }, |mut v| {
+        let copy_st = v.style(ui.Style {
+            bg: .Some(theme.control_off),
+            radius: RADIUS_BUTTON,
+            font: type_font(TYPE_BUTTON),
+            color: .Some(theme.text),
+            text_align: .Some(.Center),
+            text_trim: ui.TextTrim.Cap,
+        })
+        v.button_box(
+            "manual-copy-${index}",
+            "Copy",
+            .Fixed { pt: 72.0 },
+            .Fixed { pt: 36.0 },
+            copy_st,
+            AppAction.Click { id: "manual:copy:${index}".clone() },
+        )
+    })
+}
+
 priv fn au_manual_view(
     mut v: ui.View<AppAction>,
     model: AppUiModel,
@@ -1051,8 +1099,15 @@ priv fn au_manual_view(
             min_h: 0.0,
             gap: 10.0,
         }, |mut v| {
-            for i in 0..model.nodes.len() {
-                au_node_view(mut v, model.nodes[i].clone(), theme, accent, bloody, body_w, model.spray_id.clone(), model.spray_start_ns)
+            if manual.results.len() == 0u64 && !manual.loading && std.text.trim(manual.query.clone()).len() > 0u64 {
+                let empty_st = v.style(ui.Style {
+                    font: type_font(TYPE_BODY),
+                    color: .Some(theme.text_secondary),
+                })
+                v.text("manual-empty", "No results found", empty_st)
+            }
+            for i in 0..manual.results.len() {
+                manual_result_card(mut v, i, manual.results[i].clone(), theme, body_w)
             }
         })
         match model.toast {
@@ -1293,6 +1348,47 @@ test "mobile modal omits close button and dismisses on scrim tap only" {
     assert state.clicks == 1u64
 }
 
+priv fn au_manual_entry() -> jp.core.FormattedEntry {
+    let sg = jp.core.FormattedSenseGroup {
+        tags: ["v1".clone()],
+        senses: [
+            jp.core.FormattedSense {
+                index: 1u64,
+                nodes: [jp.core.DefinitionNode.Text("to eat".clone())],
+            },
+        ],
+        is_forms: false,
+        header: [],
+        trailing: [],
+    }
+    jp.core.FormattedEntry {
+        term: "食べる".clone(),
+        reading_groups: [
+            jp.core.FormattedReadingGroup {
+                reading: "たべる".clone(),
+                headwords: [jp.core.FormattedHeadword {
+                    kanji: "食べる".clone(),
+                    onyomi: .None,
+                    kunyomi: .None,
+                }],
+                sense_groups: [sg],
+                is_kanji_entry: false,
+                pitch_positions: [],
+                render_senses: true,
+            },
+        ],
+        deinflection: .None,
+        dictionary_name: .Some("JMdict".clone()),
+        bookmark: .Some(jp.core.BookmarkCandidate {
+            kanji: "食べる".clone(),
+            reading: "たべる".clone(),
+            dictionary_name: "JMdict".clone(),
+            definitions_text: "to eat".clone(),
+        }),
+        bookmark_saved: false,
+    }
+}
+
 priv fn au_manual_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
     let model = AppUiModel {
         title: "Manual".clone(),
@@ -1300,18 +1396,15 @@ priv fn au_manual_draw(_s: AuTestState, mut v: ui.View<AppAction>) {
             query: "食べる".clone(),
             hint: "Search".clone(),
             en_to_jp: false,
-            loading: true,
+            loading: false,
+            results: [au_manual_entry()],
         }),
-        nodes: [AppNode {
-            children: [app_node("res-text", "text").with_title("result")],
-            ..app_node("res", "card")
-        }],
         ..AppUiModel {}
     }
     app_view(mut v, model, AppUiEnv { safe_area: [24.0, 0.0, 12.0, 0.0], keyboard_inset: 200.0 })
 }
 
-test "manual view lays out and activates controls" {
+test "manual view renders rich entry cards and activates controls" {
     let app = AuTestState {}
     let w = ui.Scene.open<AppAction>(128, 411.0, 914.0)
     let shell = ui.FakeShell {}
@@ -1319,13 +1412,23 @@ test "manual view lays out and activates controls" {
     let root = ui.key("manual-root")
     assert w.slab.v.decl.find(root) is Option.Some(_)
     assert w.slab.v.decl.find(root.child("manual-query-row").child("manual-query")) is Option.Some(_)
-    assert w.slab.v.decl.find(root.child("manual-results").child("res").child("res-text")) is Option.Some(_)
+    let card = root.child("manual-results").child("manual-entry-0")
+    let inner = card.child("inner")
+    let bookmark = inner.child("entry-body").child("bookmark-row").child("bookmark-食べる｜たべる｜JMdict")
+    assert w.slab.v.decl.find(bookmark) is Option.Some(_)
+    assert w.slab.v.decl.find(inner.child("entry-body").child("entry-content").child("block0").child("headwords")) is Option.Some(_)
+    let copy = root.child("manual-results").child("manual-entry-actions-0").child("manual-copy-0")
+    assert w.slab.v.decl.find(copy) is Option.Some(_)
     let state = AuTestState {}
     let submit = root.child("manual-query-row").child("manual-submit")
     let mode_en = root.child("manual-modes").child("manual-mode-en")
     let back = root.child("manual-header").child("manual-back")
+    w.input_with(mut state, .Activate { id: bookmark }, au_manual_draw, au_test_on)
+    assert state.last_id == "manual:bookmark:0"
     w.input_with(mut state, .Activate { id: submit }, au_manual_draw, au_test_on)
     w.input_with(mut state, .Activate { id: mode_en }, au_manual_draw, au_test_on)
+    w.input_with(mut state, .Activate { id: copy }, au_manual_draw, au_test_on)
+    assert state.last_id == "manual:copy:0"
     w.input_with(mut state, .Activate { id: back }, au_manual_draw, au_test_on)
-    assert state.clicks == 3u64 && state.last_id == "manual:back"
+    assert state.clicks == 5u64 && state.last_id == "manual:back"
 }

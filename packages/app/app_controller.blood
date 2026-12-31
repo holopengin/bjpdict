@@ -106,7 +106,8 @@ pub fn app_dispatch(
         .SetText { id, text } => {
             let empty_effects: Vec<AppEffect> = []
             if id == "manual:query" {
-                (jp.app.app_manual_set_query(cur.clone(), text), empty_effects)
+                let pending = jp.app.app_manual_set_query(cur.clone(), text);
+                (jp.app.app_manual_run(mut db, pending), empty_effects)
             } else {
                 (cur.clone(), empty_effects)
             }
@@ -208,13 +209,6 @@ fn app_dispatch_click(
     }
     if id == "pitch" {
         let settings = jp.data.AppSettings { pitch_accent: !s.settings.pitch_accent, ..s.settings.clone() }
-        return (AppState { settings, ..s.clone() }, effects)
-    }
-    if id == "diffButton" {
-        let settings = jp.data.AppSettings {
-            show_overlay_diff_button: !s.settings.show_overlay_diff_button,
-            ..s.settings.clone()
-        }
         return (AppState { settings, ..s.clone() }, effects)
     }
     if id == "furigana" {

@@ -694,7 +694,6 @@ pub struct ViewerState {
     pub layout: jp.ui.OverlayLayout = jp.ui.OverlayLayout {},
     pub frame: Option<jp.app.ImageFrame> = .None,
     pub image_uploaded: bool = false,
-    pub diff_uploaded: bool = false,
     pub pending_effects: Vec<jp.core.Effect> = [],
     pub preview_crop: Option<jp.ui.PreviewCrop> = .None,
     pub preview_line: u64 = 0u64,
@@ -845,6 +844,7 @@ pub fn viewer_on(
         .SearchClose => viewer_close_search(mut s),
         .SearchEdit { text } => {
             s.search_query = text.clone()
+            s.search_refresh_pending = true
         }
         .SearchMode { en_to_jp } => {
             s.search_en_to_jp = en_to_jp
@@ -1207,7 +1207,6 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
         },
         frame: .Some(frame.clone()),
         image_uploaded: false,
-        diff_uploaded: false,
         pending_effects: [],
         preview_crop: .None,
         preview_line: 0u64,
@@ -1301,33 +1300,17 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
                 r.wake_now()
             }
         }
-        if !mut_state.image_uploaded || !mut_state.diff_uploaded {
+        if !mut_state.image_uploaded {
             match mut_state.frame.clone() {
                 .Some(f) => {
                     let uploaded: Option<ui.ImageId> = .None
-                    let uploaded_diff: Option<ui.ImageId> = .None
                     let _ = r.with_window(ui.app.MAIN, |mut sh| {
-                        if !mut_state.image_uploaded {
-                            uploaded = .Some(sh.upload_image(f.rgba.view_of(), f.width.to_u64(), f.height.to_u64()))
-                        }
-                        if !mut_state.diff_uploaded {
-                            let diff = jp.ui.blue_scan(f.rgba.view_of())
-                            uploaded_diff = .Some(sh.upload_image(diff.view_of(), f.width.to_u64(), f.height.to_u64()))
-                        }
+                        uploaded = .Some(sh.upload_image(f.rgba.view_of(), f.width.to_u64(), f.height.to_u64()))
                     })
                     match uploaded {
                         .Some(id) => {
                             mut_state.resources.image = .Some(id)
                             mut_state.image_uploaded = true
-                            r.invalidate(ui.app.MAIN)
-                        }
-                        .None => (),
-                    }
-                    match uploaded_diff {
-                        .Some(id) => {
-                            mut_state.resources.diff_image = .Some(id)
-                            mut_state.diff_uploaded = true
-                            mut_state.model = jp.app.overlay_controller_model(mut_state.overlay)
                             r.invalidate(ui.app.MAIN)
                         }
                         .None => (),
