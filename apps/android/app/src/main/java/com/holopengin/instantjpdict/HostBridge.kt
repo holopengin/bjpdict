@@ -301,11 +301,68 @@ object HostBridge {
     @JvmStatic private external fun nativeCatalogRemove(id: String): Boolean
     @JvmStatic private external fun nativeOcrRun(payload: ByteArray, host: Long, token: Long): Int
     @JvmStatic private external fun nativeEnsureGlossIndex(): Boolean
+    @JvmStatic private external fun nativeManualSearch(query: String, token: Long): Boolean
     private val catalogWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bjp-catalog").apply { isDaemon = true }
     }
     private val glossWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "bjp-gloss-index").apply { isDaemon = true }
+    }
+    private val manualSearchWorker = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bjp-manual-search").apply { isDaemon = true }
+    }
+    private class ManualSearchJob(val query: String, val token: Long)
+    private val manualSearchLock = Object()
+    private var pendingManualSearch: ManualSearchJob? = null
+    private var manualSearchActive = false
+
+    @JvmStatic fun startManualSearch(query: String, token: Long): Boolean {
+        val job = ManualSearchJob(query, token)
+        synchronized(manualSearchLock) {
+            pendingManualSearch = job
+            if (!manualSearchActive) {
+                manualSearchActive = true
+                try {
+                    manualSearchWorker.execute { manualSearchDrain() }
+                } catch (t: Throwable) {
+                    manualSearchActive = false
+                    pendingManualSearch = null
+                    Log.w(TAG, "manual search worker rejected job", t)
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun manualSearchDrain() {
+        while (true) {
+            val job: ManualSearchJob? = synchronized(manualSearchLock) {
+                val next = pendingManualSearch
+                pendingManualSearch = null
+                if (next == null) manualSearchActive = false
+                next
+            }
+            if (job == null) return
+            try {
+                // Short debounce: typing bursts coalesce to the latest query.
+                Thread.sleep(80L)
+                val superseded = synchronized(manualSearchLock) { pendingManualSearch != null }
+                if (superseded) continue
+                nativeManualSearch(job.query, job.token)
+            } catch (t: Throwable) {
+                Log.w(TAG, "manual search worker failed", t)
+                val payload = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN)
+                payload.putLong(job.token)
+                payload.put(0)
+                manualSearchDone(payload.array())
+            }
+        }
+    }
+
+    @JvmStatic fun manualSearchDone(payload: ByteArray): Boolean {
+        val view = currentView ?: return false
+        return view.postEvent(110, payload)
     }
     private var glossIndexBusy = false
 

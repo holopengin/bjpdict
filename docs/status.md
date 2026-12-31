@@ -443,3 +443,15 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 - Glyph hit padding widened from `0.15×box_h` clamped `2..8pt` to `0.25×box_h`
   clamped `3..12pt`, making near-miss taps select the character instead of
   closing the overlay.
+
+
+## Manual search follow-up (2026-12-31)
+
+- EN→JP manual searches now run on background workers in the desktop launcher,
+  desktop OCR viewer and Android host, with query-generation checks and short
+  debounce/coalescing so stale keystroke results are dropped and the UI stays
+  responsive. Worker results cross boundaries as formatted-entry JSON.
+- Fixed structured Jitendex example layout: fallback example content now
+  concatenates inline text/ruby fragments with `""` instead of inserting
+  `\n`, which had rendered hard line breaks inside one text run and scrambled
+  ruby alignment/wrapping.

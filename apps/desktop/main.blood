@@ -65,6 +65,152 @@ pub enum CatalogJobEvent {
     GlossIndexDone { ok: bool }
 }
 
+pub enum LookupJob {
+    Manual { seq: u64, query: str, db_path: str }
+    Viewer { seq: u64, query: str, db_path: str }
+}
+
+pub enum LookupEvent {
+    Done { seq: u64, viewer: bool, ok: bool, entries_json: str }
+}
+
+/// Background gloss lookup worker. EN->JP searches can take hundreds of
+/// milliseconds on large dictionaries; keeping them off the UI thread prevents
+/// the manual lookup screen from freezing while typing.
+priv fn lookup_worker(
+    jobs: std.sync.Channel<LookupJob>,
+    events: std.sync.Channel<LookupEvent>,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let sink = events.sink()
+    let running = true
+    while running {
+        let next: Option<LookupJob> = try {
+            Option<LookupJob>.Some(jobs.recv()?)
+        } catch {
+            std.sync.ChannelClosed { .. } => Option<LookupJob>.None,
+        }
+        match next {
+            .Some(first_job) => {
+                // Coalesce a burst of keystrokes into the newest query.
+                std.time.sleep(std.time.millis(90))
+                let latest = first_job
+                let draining = true
+                while draining {
+                    match jobs.try_recv() {
+                        .Ok(newer) => { latest = newer }
+                        .Err(_) => { draining = false }
+                    }
+                }
+                let jseq: u64 = 0u64
+                let jquery = "".clone()
+                let jpath = "".clone()
+                let jviewer = false
+                match latest {
+                    .Manual { seq, query, db_path } => {
+                        jseq = seq
+                        jquery = query
+                        jpath = db_path
+                        jviewer = false
+                    }
+                    .Viewer { seq, query, db_path } => {
+                        jseq = seq
+                        jquery = query
+                        jpath = db_path
+                        jviewer = true
+                    }
+                }
+                let query = std.text.trim(jquery)
+                let ok = true
+                let json = "[]".clone()
+                if query.len() > 0u64 {
+                    let db_opt: Option<jp.data.DictionaryDatabase> = try {
+                        Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(jpath.clone())?)
+                    } catch {
+                        _ => Option<jp.data.DictionaryDatabase>.None,
+                    }
+                    match db_opt {
+                        .Some(db) => {
+                            let encoded: Option<str> = try {
+                                let entries = jp.data.lookup_definition_text(mut db, query.clone())?
+                                .Some(jp.core.formatted_entries_to_json(entries.view_of()))
+                            } catch {
+                                _ => .None
+                            }
+                            jp.data.DictionaryDatabase.close(move db)
+                            match encoded {
+                                .Some(text) => { json = text }
+                                .None => { ok = false }
+                            }
+                        }
+                        .None => { ok = false }
+                    }
+                }
+                let _ = sink.try_send(LookupEvent.Done {
+                    seq: jseq,
+                    viewer: jviewer,
+                    ok,
+                    entries_json: json,
+                })
+            }
+            .None => { running = false }
+        }
+    }
+    sink.release()
+}
+
+priv fn launcher_queue_gloss_index(mut s: LauncherState) needs { jp.app.AppPlatform } {
+    if s.gloss_index_queued || s.gloss_index_done { return }
+    s.gloss_index_queued = true
+    let dir = jp.app.AppPlatform.data_dir()
+    s.pending_jobs.push(CatalogJob.IndexGloss { db_path: "${dir}/dictionary.sqlite" })
+}
+
+priv fn launcher_queue_manual_search(mut s: LauncherState) needs { jp.app.AppPlatform } {
+    let trimmed = std.text.trim(s.app.manual.query.clone())
+    s.lookup_seq += 1u64
+    if trimmed.len() == 0u64 {
+        s.lookup_pending = false
+        let m = s.app.manual.clone()
+        m.loading = false
+        m.results = []
+        m.status = "".clone()
+        s.app.manual = m
+        return
+    }
+    let m = s.app.manual.clone()
+    m.loading = true
+    m.status = "".clone()
+    s.app.manual = m
+    s.lookup_pending = true
+    let dir = jp.app.AppPlatform.data_dir()
+    s.pending_lookups.push(LookupJob.Manual {
+        seq: s.lookup_seq,
+        query: trimmed,
+        db_path: "${dir}/dictionary.sqlite",
+    })
+}
+
+priv fn launcher_apply_lookup_event(mut state: LauncherState, ev: LookupEvent) {
+    match ev {
+        .Done { seq, viewer, ok, entries_json } => {
+            if viewer { return }
+            if !state.lookup_pending || seq != state.lookup_seq { return }
+            state.lookup_pending = false
+            if state.app.screen != .Manual || !state.app.manual.en_to_jp { return }
+            let m = state.app.manual.clone()
+            m.loading = false
+            if ok {
+                m.results = jp.core.formatted_entries_from_json(entries_json)
+                m.status = "".clone()
+            } else {
+                m.results = []
+                m.status = "Lookup failed".clone()
+            }
+            state.app.manual = m
+        }
+    }
+}
+
 priv fn catalog_worker(
     jobs: std.sync.Channel<CatalogJob>,
     events: std.sync.Channel<CatalogJobEvent>,
@@ -230,6 +376,9 @@ pub struct LauncherState {
     pub open_path: Option<str> = .None,
     pub gloss_index_queued: bool = false,
     pub gloss_index_done: bool = false,
+    pub pending_lookups: Vec<LookupJob> = [],
+    pub lookup_seq: u64 = 0u64,
+    pub lookup_pending: bool = false,
 }
 
 pub enum LauncherOutcome {
@@ -426,13 +575,51 @@ fn launcher_process(
             }
             continue
         }
+        // EN->JP manual lookup runs on the background lookup worker. Keep the
+        // query state updating synchronously, but never run the gloss search on
+        // the UI thread.
+        let mut_manual_async = false
+        if next.app.screen == .Manual {
+            match action.clone() {
+                .SetText { id, text } => {
+                    if id == "manual:query" {
+                        if next.app.manual.en_to_jp {
+                            next.app = jp.app.app_manual_set_query(next.app.clone(), text.clone())
+                            launcher_queue_manual_search(mut next)
+                            launcher_queue_gloss_index(mut next)
+                            mut_manual_async = true
+                        }
+                    }
+                }
+                .Click { id } => {
+                    if id == "manual:submit" && next.app.manual.en_to_jp {
+                        launcher_queue_manual_search(mut next)
+                        launcher_queue_gloss_index(mut next)
+                        mut_manual_async = true
+                    } else if id == "manual:mode:en" {
+                        next.app = jp.app.app_manual_set_mode(next.app.clone(), true)
+                        let _ = jp.app.app_save_settings(next.app.clone())
+                        launcher_queue_manual_search(mut next)
+                        launcher_queue_gloss_index(mut next)
+                        mut_manual_async = true
+                    } else if id == "manual:mode:jp" || id == "manual:back" || id == "back" || id == "modal:close" {
+                        next.lookup_seq += 1u64
+                        next.lookup_pending = false
+                    }
+                }
+                _ => (),
+            }
+        } else if click_id == "manual" {
+            next.lookup_seq += 1u64
+            next.lookup_pending = false
+        }
+        if mut_manual_async {
+            continue
+        }
         let (next_app, effects) = jp.app.app_dispatch(mut db, next.app.clone(), action)
         next.app = next_app
-        if next.app.screen == .Manual && next.app.manual.en_to_jp &&
-            !next.gloss_index_queued && !next.gloss_index_done {
-            next.gloss_index_queued = true
-            let dir = jp.app.AppPlatform.data_dir()
-            next.pending_jobs.push(CatalogJob.IndexGloss { db_path: "${dir}/dictionary.sqlite" })
+        if next.app.screen == .Manual && next.app.manual.en_to_jp {
+            launcher_queue_gloss_index(mut next)
         }
         for e in effects {
             match e {
@@ -617,6 +804,9 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
         let jobs: std.sync.Channel<CatalogJob> = std.sync.Channel.new<CatalogJob>(8u64)
         let events: std.sync.Channel<CatalogJobEvent> = std.sync.Channel.new<CatalogJobEvent>(0u64)
         let worker = fork { catalog_worker(jobs, events) }
+        let lookup_jobs: std.sync.Channel<LookupJob> = std.sync.Channel.new<LookupJob>(8u64)
+        let lookup_events: std.sync.Channel<LookupEvent> = std.sync.Channel.new<LookupEvent>(0u64)
+        let lookup_worker_task = fork { lookup_worker(lookup_jobs, lookup_events) }
         while !mut_state.quit && !mut_state.exit {
             let now = std.sys.Clock.now()
             let had_toast = mut_state.app.toast is .Some(_)
@@ -645,13 +835,19 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
             let bloody = mut_state.app.settings.bloody_ui
             let spraying = jp.app.app_spray_active(mut_state.app.clone(), now)
             if bloody || spraying { r.invalidate(ui.app.MAIN) }
-            r.set_idle_wait_ms(if bloody || spraying { 16u64 } else if busy || toast_active { 30u64 } else { 60_000u64 })
+            r.set_idle_wait_ms(if bloody || spraying { 16u64 } else if busy || toast_active || mut_state.lookup_pending { 30u64 } else { 60_000u64 })
             let alive = r.next(mut mut_state, launcher_shell, launcher_draw, launcher_on)
             if !alive { break }
             let batch: Vec<CatalogJobEvent> = []
             let drained = std.sync.Channel.drain(events, mut batch)
             if drained > 0u64 {
                 for ev in batch { apply_catalog_job_event(mut mut_state, ev) }
+                r.invalidate(ui.app.MAIN)
+            }
+            let lookup_batch: Vec<LookupEvent> = []
+            let lookup_drained = std.sync.Channel.drain(lookup_events, mut lookup_batch)
+            if lookup_drained > 0u64 {
+                for ev in lookup_batch { launcher_apply_lookup_event(mut mut_state, ev) }
                 r.invalidate(ui.app.MAIN)
             }
             if mut_state.pending.len() > 0u64 {
@@ -662,6 +858,12 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
                     let sent = jobs.send(job.clone())
                     match sent { .Ok(_) => (), .Err(_) => () }
                 }
+                let lookups_to_start = mut_state.pending_lookups.clone()
+                mut_state.pending_lookups.clear()
+                for job in lookups_to_start {
+                    let sent = lookup_jobs.send(job.clone())
+                    match sent { .Ok(_) => (), .Err(_) => () }
+                }
                 r.invalidate(ui.app.MAIN)
             }
             if mut_state.open_frame is .Some(_) || mut_state.open_path is .Some(_) || mut_state.quit || mut_state.exit {
@@ -669,10 +871,15 @@ fn launcher_run(mut db: jp.data.DictionaryDatabase, state: LauncherState) -> Lau
             }
         }
         std.sync.Channel.close(jobs)
+        std.sync.Channel.close(lookup_jobs)
         let joined = std.tasks.Task.join(move worker)
         match joined { .Ok(_) => (), .Err(_) => () }
+        let lookup_joined = std.tasks.Task.join(move lookup_worker_task)
+        match lookup_joined { .Ok(_) => (), .Err(_) => () }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move events)
+        std.sync.Channel.release(move lookup_jobs)
+        std.sync.Channel.release(move lookup_events)
     }
     match mut_state.open_frame.clone() {
         .Some(frame) => .OpenImage { frame }
@@ -711,6 +918,8 @@ pub struct ViewerState {
     pub search_status: str = "",
     pub search_results: Vec<jp.core.FormattedEntry> = [],
     pub search_refresh_pending: bool = false,
+    pub search_lookup_seq: u64 = 0u64,
+    pub search_lookup_pending: bool = false,
     pub search_bookmark_pending: Option<str> = .None,
     pub pending_scroll_dy: f32 = 0.0,
 }
@@ -822,6 +1031,8 @@ fn viewer_close_search(mut s: ViewerState) {
     s.search_status = "".clone()
     s.search_results.clear()
     s.search_refresh_pending = false
+    s.search_lookup_seq += 1u64
+    s.search_lookup_pending = false
     s.search_bookmark_pending = .None
 }
 
@@ -837,6 +1048,8 @@ pub fn viewer_on(
             s.search_status = "".clone()
             s.search_results.clear()
             s.search_refresh_pending = false
+            s.search_lookup_seq += 1u64
+            s.search_lookup_pending = false
             s.search_bookmark_pending = .None
             let focus = ui.key("overlay-root").child("search-modal").child("search-center").child("search-card").child("search-query-row").child("search-query")
             cmds.focus(focus)
@@ -1224,6 +1437,8 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
         search_status: "".clone(),
         search_results: [],
         search_refresh_pending: false,
+        search_lookup_seq: 0u64,
+        search_lookup_pending: false,
         search_bookmark_pending: .None,
         pending_scroll_dy: 0.0,
     }
@@ -1249,9 +1464,33 @@ fn viewer_retune(frame: jp.app.ImageFrame, state: ViewerState) -> ViewerState ne
     next
 }
 
+priv fn viewer_apply_lookup_event(mut state: ViewerState, ev: LookupEvent) {
+    match ev {
+        .Done { seq, viewer, ok, entries_json } => {
+            if !viewer { return }
+            if !state.search_lookup_pending || seq != state.search_lookup_seq { return }
+            state.search_lookup_pending = false
+            if !state.search_open || !state.search_en_to_jp { return }
+            if ok {
+                let entries = jp.core.formatted_entries_from_json(entries_json)
+                state.search_status = if entries.len() == 0u64 {
+                    "No results found".clone()
+                } else {
+                    "${entries.len()} result(s)"
+                }
+                state.search_results = entries
+            } else {
+                state.search_results.clear()
+                state.search_status = "Search failed".clone()
+            }
+        }
+    }
+}
+
 fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, settings: jp.data.AppSettings) needs {
     std.sys.Fs,
     std.sys.Clock,
+    std.tasks.Tasks,
     jp.app.AppPlatform,
     jp.app.Clipboard,
     ui.WindowHost,
@@ -1262,16 +1501,49 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
     r.set_fonts(desktop_fonts())
     let mut_state = viewer_state_for(frame, settings)
     r.wake_now()
+    scope {
+        let lookup_jobs: std.sync.Channel<LookupJob> = std.sync.Channel.new<LookupJob>(8u64)
+        let lookup_events: std.sync.Channel<LookupEvent> = std.sync.Channel.new<LookupEvent>(0u64)
+        let lookup_worker_task = fork { lookup_worker(lookup_jobs, lookup_events) }
     while !mut_state.quit {
         if mut_state.layout.bloody_ui {
-            r.set_idle_wait_ms(16u64)
             r.invalidate(ui.app.MAIN)
         }
+        r.set_idle_wait_ms(if mut_state.layout.bloody_ui { 16u64 } else if mut_state.search_lookup_pending { 30u64 } else { 60_000u64 })
         let alive = r.next(mut mut_state, viewer_shell, viewer_draw, viewer_on)
         if !alive { break }
-        if mut_state.pending_effects.len() > 0u64
+        let lookup_batch: Vec<LookupEvent> = []
+        let lookup_drained = std.sync.Channel.drain(lookup_events, mut lookup_batch)
+        if lookup_drained > 0u64 {
+            for ev in lookup_batch { viewer_apply_lookup_event(mut mut_state, ev) }
+            r.invalidate(ui.app.MAIN)
+        }
+        if mut_state.search_refresh_pending && mut_state.search_en_to_jp {
+            mut_state.search_refresh_pending = false
+            mut_state.search_lookup_seq += 1u64
+            let query = std.text.trim(mut_state.search_query.clone())
+            if query.len() == 0u64 {
+                mut_state.search_lookup_pending = false
+                mut_state.search_results.clear()
+                mut_state.search_status = "".clone()
+            } else {
+                mut_state.search_lookup_pending = true
+                mut_state.search_status = "Searching…".clone()
+                let dir = jp.app.AppPlatform.data_dir()
+                let _ = lookup_jobs.send(LookupJob.Viewer {
+                    seq: mut_state.search_lookup_seq,
+                    query,
+                    db_path: "${dir}/dictionary.sqlite",
+                })
+            }
+            r.invalidate(ui.app.MAIN)
+        } else if mut_state.pending_effects.len() > 0u64
             || mut_state.search_refresh_pending
             || mut_state.search_bookmark_pending is .Some(_) {
+            if mut_state.search_refresh_pending {
+                mut_state.search_lookup_seq += 1u64
+                mut_state.search_lookup_pending = false
+            }
             mut_state = viewer_process(mut db, mut_state.clone())
             r.invalidate(ui.app.MAIN)
         }
@@ -1346,6 +1618,12 @@ fn viewer_run(mut db: jp.data.DictionaryDatabase, frame: jp.app.ImageFrame, sett
         if mut_state.quit { break }
         // Run again immediately to draw any state change at the top of the loop.
         r.invalidate(ui.app.MAIN)
+    }
+        std.sync.Channel.close(lookup_jobs)
+        let lookup_joined = std.tasks.Task.join(move lookup_worker_task)
+        match lookup_joined { .Ok(_) => (), .Err(_) => () }
+        std.sync.Channel.release(move lookup_jobs)
+        std.sync.Channel.release(move lookup_events)
     }
 }
 
@@ -1536,4 +1814,49 @@ test "capture setup reply parses desktop path, shortcut and live flag" {
     assert combo2 == "Ctrl+Alt+S" && !live2
     let (path3, combo3, live3) = desktop_parse_capture_setup("".clone())
     assert path3 == "" && combo3 == "" && !live3
+}
+
+test "background lookup events apply only to the current query generation" {
+    let state = LauncherState {
+        app: jp.app.AppState {
+            screen: .Manual,
+            manual: jp.app.ManualUiState {
+                query: "eat".clone(),
+                en_to_jp: true,
+                loading: true,
+                ..jp.app.ManualUiState {}
+            },
+            ..jp.app.AppState {}
+        },
+        lookup_seq: 2u64,
+        lookup_pending: true,
+        ..LauncherState {}
+    }
+    let stale = state.clone()
+    launcher_apply_lookup_event(mut stale, LookupEvent.Done {
+        seq: 1u64,
+        viewer: false,
+        ok: true,
+        entries_json: "[]".clone(),
+    })
+    assert stale.lookup_pending && stale.app.manual.loading
+
+    let fresh = state.clone()
+    launcher_apply_lookup_event(mut fresh, LookupEvent.Done {
+        seq: 2u64,
+        viewer: false,
+        ok: true,
+        entries_json: "[]".clone(),
+    })
+    assert !fresh.lookup_pending && !fresh.app.manual.loading
+    assert fresh.app.manual.status.len() == 0u64
+
+    let failed = state.clone()
+    launcher_apply_lookup_event(mut failed, LookupEvent.Done {
+        seq: 2u64,
+        viewer: false,
+        ok: false,
+        entries_json: "[]".clone(),
+    })
+    assert failed.app.manual.status == "Lookup failed"
 }

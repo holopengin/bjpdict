@@ -14,8 +14,9 @@ Status as of 2026-12-26. Scope decisions are recorded in
   background on first EN→JP use.
 - Shared app flows: home/first-run, catalog/install/remove, dictionary
   manager, bookmarks + CSV export, settings/tuning/gamepad/debug, licences,
-  live manual JP→EN/EN→JP lookup with rich overlay-style entry cards, share
-  image decode/rotation/re-OCR chrome, overlay controller.
+  live manual JP→EN/EN→JP lookup with rich overlay-style entry cards (EN→JP
+  searches run on a background worker on desktop and Android), share image
+  decode/rotation/re-OCR chrome, overlay controller.
 - Android: arm64 cdylib + signed release APK builds; JNI exports and 16 KiB
   LOAD alignment verified. Manual lookup editor, overlay screenshot OCR/lookup/
   bookmark/copy, system camera handoff, EXIF-aware share decode/rotate/re-OCR,
@@ -30,7 +31,9 @@ Status as of 2026-12-26. Scope decisions are recorded in
 
 Implemented: rich entry cards (shared by overlay and manual lookup), lookup/
 alternatives/neighbours panels, theme/widgets, app node screens, glyph hit
-testing with generous per-glyph padding, compiled camera fit/zoom, drag pan
+testing with generous per-glyph padding, concatenated structured example
+fragments (no stray hard newlines between ruby/text runs), compiled camera
+fit/zoom, drag pan
 with sheet guard, wheel zoom around pointer
 (including precise trackpads; wheel over the dictionary column scrolls it),
 double-tap zoom preference, shift-click/right-click/long-press copy-target

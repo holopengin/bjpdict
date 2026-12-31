@@ -33,6 +33,8 @@ priv extern service AndroidBridge {
     fn open_camera() -> i32 = "bj_android_open_camera"
     fn share_rotate(clockwise: i32) -> i32 = "bj_android_share_rotate"
     fn start_gloss_index() -> i32 = "bj_android_start_gloss_index"
+    fn start_manual_search(query: [u8], token: u64) -> i32 = "bj_android_start_manual_search"
+    fn manual_done(payload: [u8]) -> i32 = "bj_android_manual_done"
 }
 
 priv fn ab_bytes(s: str) -> Vec<u8> {
@@ -62,6 +64,48 @@ priv fn ab_str_slice(bytes: [u8], start: u64, end: u64) -> str {
         .Some(text) => text,
         .None => "".clone(),
     }
+}
+
+priv fn android_manual_lookup_async(mut state: AndroidHostState, query: str) needs { AndroidBridge } {
+    state.home.manual_lookup_token += 1u64
+    let token = state.home.manual_lookup_token
+    let trimmed = std.text.trim(query)
+    let m = state.home.app.manual.clone()
+    if trimmed.len == 0u64 {
+        m.loading = false
+        m.status = "".clone()
+        m.results = []
+        state.home.app.manual = m
+        return
+    }
+    m.loading = true
+    m.status = "".clone()
+    state.home.app.manual = m
+    let qb = ab_bytes(trimmed)
+    let sent = AndroidBridge.start_manual_search(qb.view_of(), token)
+    if sent == 0i32 {
+        let failed = state.home.app.manual.clone()
+        failed.loading = false
+        failed.status = "Lookup failed".clone()
+        failed.results = []
+        state.home.app.manual = failed
+    }
+}
+
+priv fn ab_manual_search_done(mut state: AndroidHostState, data: [u8]) {
+    if data.len < 9u64 { return }
+    let token = std.bytes.load_u64_le(data, 0u64)
+    if token != state.home.manual_lookup_token { return }
+    if state.home.app.screen != .Manual || !state.home.app.manual.en_to_jp { return }
+    let ok = data[8u64] != 0u8
+    let json = ab_str_slice(data, 9u64, data.len)
+    let entries = if ok { jp.core.formatted_entries_from_json(json) } else { [] }
+    let m = state.home.app.manual.clone()
+    m.loading = false
+    m.status = if ok { "".clone() } else { "Lookup failed".clone() }
+    m.results = entries
+    state.home.app.manual = m
+    state.home.dirty = true
 }
 
 priv fn ab_query_string(fn_id: u8) -> str needs { AndroidBridge } {
@@ -317,6 +361,8 @@ pub struct HomeModel {
     pub booted: bool = false,
     pub manual_editor: ui.android.Editor = ui.android.Editor {},
     pub manual_synced: bool = false,
+    /// Generation token for the background EN->JP manual search worker.
+    pub manual_lookup_token: u64 = 0u64,
 }
 
 pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
@@ -1076,6 +1122,49 @@ priv fn process_home_pending(
             _ => (),
         }
         if async_handled { continue }
+        // EN->JP manual lookup runs on the Kotlin background search worker.
+        let mut_manual_async = false
+        if state.home.app.screen == .Manual {
+            match action.clone() {
+                .SetText { id, text } => {
+                    if id == "manual:query" && state.home.app.manual.en_to_jp {
+                        state.home.app = jp.app.app_manual_set_query(state.home.app.clone(), text.clone())
+                        android_manual_lookup_async(mut state, text)
+                        let _ = AndroidBridge.start_gloss_index()
+                        state.home.dirty = true
+                        mut_manual_async = true
+                    }
+                }
+                .Click { id } => {
+                    if id == "manual:submit" && state.home.app.manual.en_to_jp {
+                        let q = state.home.app.manual.query.clone()
+                        android_manual_lookup_async(mut state, q)
+                        let _ = AndroidBridge.start_gloss_index()
+                        state.home.dirty = true
+                        mut_manual_async = true
+                    } else if id == "manual:mode:en" {
+                        state.home.app = jp.app.app_manual_set_mode(state.home.app.clone(), true)
+                        let _ = jp.app.app_save_settings(state.home.app.clone())
+                        let q = state.home.app.manual.query.clone()
+                        android_manual_lookup_async(mut state, q)
+                        let _ = AndroidBridge.start_gloss_index()
+                        state.home.dirty = true
+                        mut_manual_async = true
+                    } else if id == "manual:mode:jp" || id == "manual:back" || id == "back" || id == "modal:close" {
+                        state.home.manual_lookup_token += 1u64
+                    }
+                }
+                _ => (),
+            }
+        } else {
+            match action.clone() {
+                .Click { id } => {
+                    if id == "manual" { state.home.manual_lookup_token += 1u64 }
+                }
+                _ => (),
+            }
+        }
+        if mut_manual_async { continue }
         let db_opt: Option<jp.data.DictionaryDatabase> = try { Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path.clone())?) } catch { _ => Option<jp.data.DictionaryDatabase>.None }
         match db_opt {
             .None => (),
@@ -1798,6 +1887,7 @@ priv fn handle_home_event(
         if a == 104 { ab_catalog_download_done(mut state, text) }
         if a == 106 { ab_catalog_job_progress(mut state, text) }
         if a == 107 { ab_catalog_job_done(mut state, text) }
+        if a == 110 { ab_manual_search_done(mut state, text) }
     }
     if kind == ui.engine.EV_KEY && a == 27 && (mods & 16u32) == 0u32 && state.home.app.screen != .Home {
         state.home.pending.push(jp.ui.AppAction.Click { id: "modal:close".clone() })
@@ -1839,12 +1929,20 @@ priv fn handle_home_event(
             if changed {
                 state.home.manual_editor = ed
                 state.home.manual_synced = true
-                state.home.pending.push(jp.ui.AppAction.SetText {
-                    id: "manual:query".clone(),
-                    text: state.home.manual_editor.value.clone(),
-                })
-                process_home_pending(mut state, handle)
-                state.home.dirty = true
+                let text = state.home.manual_editor.value.clone()
+                if state.home.app.manual.en_to_jp {
+                    state.home.app = jp.app.app_manual_set_query(state.home.app.clone(), text.clone())
+                    android_manual_lookup_async(mut state, text)
+                    let _ = AndroidBridge.start_gloss_index()
+                    state.home.dirty = true
+                } else {
+                    state.home.pending.push(jp.ui.AppAction.SetText {
+                        id: "manual:query".clone(),
+                        text,
+                    })
+                    process_home_pending(mut state, handle)
+                    state.home.dirty = true
+                }
                 surface.inner.window.invalidate()
             }
         }
@@ -2388,6 +2486,48 @@ pub fn android_ensure_gloss_index() -> i32 {
             }
             .None => 0i32,
         }
+    }
+}
+
+@export("blood_android_manual_search")
+pub fn android_manual_search(query_bytes: [u8], token: u64) -> i32 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge } {
+        let query = ab_str_slice(query_bytes, 0u64, query_bytes.len)
+        let trimmed = std.text.trim(query)
+        let ok = true
+        let json = "[]".clone()
+        if trimmed.len > 0u64 {
+            let dir = jp.app.AppPlatform.data_dir()
+            let db_path = "${dir}/dictionary.sqlite"
+            let db_opt: Option<jp.data.DictionaryDatabase> = try {
+                Option<jp.data.DictionaryDatabase>.Some(jp.data.DictionaryDatabase.open(db_path)?)
+            } catch {
+                _ => Option<jp.data.DictionaryDatabase>.None
+            }
+            match db_opt {
+                .Some(db) => {
+                    let encoded: Option<str> = try {
+                        let entries = jp.data.lookup_definition_text(mut db, trimmed)?
+                        .Some(jp.core.formatted_entries_to_json(entries.view_of()))
+                    } catch {
+                        _ => .None
+                    }
+                    jp.data.DictionaryDatabase.close(move db)
+                    match encoded {
+                        .Some(text) => { json = text }
+                        .None => { ok = false }
+                    }
+                }
+                .None => { ok = false }
+            }
+        }
+        let payload: Vec<u8> = []
+        ocr_push_u64(mut payload, token)
+        ocr_push_u8(mut payload, if ok { 1u8 } else { 0u8 })
+        let jb = ab_bytes(json)
+        for b in jb { payload.push(b) }
+        let sent = AndroidBridge.manual_done(payload.view_of())
+        if sent != 0 { 1i32 } else { 0i32 }
     }
 }
 

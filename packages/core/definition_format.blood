@@ -372,8 +372,12 @@ priv fn df_parse_definition_into(
                             },
                         }))
                     } else {
+                        // Example sentences are inline flow text; an array of
+                        // text/ruby fragments must concatenate without inserted
+                        // newlines (which would render as hard breaks inside a
+                        // single text run and scramble ruby alignment).
                         let content_nodes = match df_content_of(data) {
-                            .Some(c) => parse_definition(c, "\n"),
+                            .Some(c) => parse_definition(c, ""),
                             .None => [],
                         }
                         nodes.push(DefinitionNode.Example(ExampleNode {
@@ -1052,3 +1056,311 @@ pub fn parse_glossary_to_json(glossary_json: str) -> str {
     }
     std.json.encode(out)
 }
+
+// ---------------------------------------------------------------------------
+// Formatted-entry JSON wire (background search workers <-> UI)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct FmtDeinflectionWire {
+    pub surface: str
+    pub steps: Vec<str>
+}
+
+@derive(std.Json)
+priv struct FmtHeadwordWire {
+    pub kanji: str
+    pub onyomi: Option<str>
+    pub kunyomi: Option<str>
+}
+
+@derive(std.Json)
+priv struct FmtSenseWire {
+    pub index: u64
+    pub nodes: Vec<DefinitionNodeJson>
+}
+
+@derive(std.Json)
+priv struct FmtSenseGroupWire {
+    pub tags: Vec<str>
+    pub senses: Vec<FmtSenseWire>
+    pub is_forms: bool
+    pub header: Vec<DefinitionNodeJson>
+    pub trailing: Vec<DefinitionNodeJson>
+}
+
+@derive(std.Json)
+priv struct FmtReadingGroupWire {
+    pub reading: str
+    pub headwords: Vec<FmtHeadwordWire>
+    pub sense_groups: Vec<FmtSenseGroupWire>
+    pub is_kanji_entry: bool
+    pub pitch_positions: Vec<i32>
+    pub render_senses: bool
+}
+
+@derive(std.Json)
+priv struct FmtBookmarkWire {
+    pub kanji: str
+    pub reading: str
+    pub dictionary_name: str
+    pub definitions_text: str
+}
+
+@derive(std.Json)
+priv struct FmtEntryWire {
+    pub term: str
+    pub reading_groups: Vec<FmtReadingGroupWire>
+    pub deinflection: Option<FmtDeinflectionWire>
+    pub dictionary_name: Option<str>
+    pub bookmark: Option<FmtBookmarkWire>
+    pub bookmark_saved: bool
+}
+
+@derive(std.Json)
+priv struct FmtEntriesWire {
+    pub entries: Vec<FmtEntryWire>
+}
+
+priv fn df_opt_str_wire(v: Option<str>) -> str {
+    match v { .Some(s) => s.clone(), .None => "".clone() }
+}
+
+priv fn df_node_from_json(node: DefinitionNodeJson) -> Option<DefinitionNode> {
+    let kind = node.kind.clone()
+    if kind == "text" { return .Some(DefinitionNode.Text(df_opt_str_wire(node.text))) }
+    if kind == "ruby" {
+        return .Some(DefinitionNode.Ruby {
+            term: df_opt_str_wire(node.term),
+            reading: df_opt_str_wire(node.reading),
+        })
+    }
+    if kind == "tag" { return .Some(DefinitionNode.Tag { text: df_opt_str_wire(node.text) }) }
+    if kind == "citation" { return .Some(DefinitionNode.Citation(df_opt_str_wire(node.text))) }
+    if kind == "example" {
+        let has_pair = node.japanese is .Some(_) || node.english is .Some(_)
+        if has_pair {
+            return .Some(DefinitionNode.Example(ExampleNode {
+                japanese: node.japanese.clone(),
+                english: node.english.clone(),
+                content: [],
+                parts: [],
+            }))
+        }
+        let content: Vec<DefinitionNode> = match node.content.clone() {
+            .Some(c) => df_nodes_from_json(c),
+            .None => [],
+        }
+        let parts: Vec<Vec<DefinitionNode>> = match node.parts.clone() {
+            .Some(p) => df_node_lists_from_json(p),
+            .None => [],
+        }
+        return .Some(DefinitionNode.Example(ExampleNode {
+            japanese: .None,
+            english: node.english.clone(),
+            content,
+            parts,
+        }))
+    }
+    if kind == "list" {
+        let items: Vec<Vec<DefinitionNode>> = match node.items.clone() {
+            .Some(i) => df_node_lists_from_json(i),
+            .None => [],
+        }
+        return .Some(DefinitionNode.ListBlock { items, list_type: node.list_type.clone() })
+    }
+    if kind == "table" {
+        let rows: Vec<Vec<Vec<DefinitionNode>>> = match node.rows.clone() {
+            .Some(r) => df_rows_from_json(r),
+            .None => [],
+        }
+        return .Some(DefinitionNode.Table { rows })
+    }
+    if kind == "group" {
+        let nodes: Vec<DefinitionNode> = match node.nodes.clone() {
+            .Some(n) => df_nodes_from_json(n),
+            .None => [],
+        }
+        return .Some(DefinitionNode.Group { nodes, is_inline: node.is_inline })
+    }
+    .None
+}
+
+priv fn df_nodes_from_json(nodes: Vec<DefinitionNodeJson>) -> Vec<DefinitionNode> {
+    let out: Vec<DefinitionNode> = []
+    for node in nodes {
+        match df_node_from_json(node) {
+            .Some(n) => out.push(n),
+            .None => (),
+        }
+    }
+    out
+}
+
+priv fn df_node_lists_from_json(groups: Vec<Vec<DefinitionNodeJson>>) -> Vec<Vec<DefinitionNode>> {
+    let out: Vec<Vec<DefinitionNode>> = []
+    for group in groups { out.push(df_nodes_from_json(group)) }
+    out
+}
+
+priv fn df_rows_from_json(rows: Vec<Vec<Vec<DefinitionNodeJson>>>) -> Vec<Vec<Vec<DefinitionNode>>> {
+    let out: Vec<Vec<Vec<DefinitionNode>>> = []
+    for row in rows {
+        let cells: Vec<Vec<DefinitionNode>> = []
+        for cell in row { cells.push(df_nodes_from_json(cell)) }
+        out.push(cells)
+    }
+    out
+}
+
+priv fn df_entry_to_wire(entry: FormattedEntry) -> FmtEntryWire {
+    let groups: Vec<FmtReadingGroupWire> = []
+    for rg in entry.reading_groups {
+        let hws: Vec<FmtHeadwordWire> = []
+        for hw in rg.headwords {
+            hws.push(FmtHeadwordWire {
+                kanji: hw.kanji.clone(),
+                onyomi: hw.onyomi.clone(),
+                kunyomi: hw.kunyomi.clone(),
+            })
+        }
+        let sgs: Vec<FmtSenseGroupWire> = []
+        for sg in rg.sense_groups {
+            let senses: Vec<FmtSenseWire> = []
+            for sense in sg.senses {
+                senses.push(FmtSenseWire {
+                    index: sense.index,
+                    nodes: df_nodes_to_json(sense.nodes.view_of()),
+                })
+            }
+            sgs.push(FmtSenseGroupWire {
+                tags: sg.tags.clone(),
+                senses,
+                is_forms: sg.is_forms,
+                header: df_nodes_to_json(sg.header.view_of()),
+                trailing: df_nodes_to_json(sg.trailing.view_of()),
+            })
+        }
+        groups.push(FmtReadingGroupWire {
+            reading: rg.reading.clone(),
+            headwords: hws,
+            sense_groups: sgs,
+            is_kanji_entry: rg.is_kanji_entry,
+            pitch_positions: rg.pitch_positions.clone(),
+            render_senses: rg.render_senses,
+        })
+    }
+    let deinflection: Option<FmtDeinflectionWire> = match entry.deinflection {
+        .Some(chain) => .Some(FmtDeinflectionWire {
+            surface: chain.surface.clone(),
+            steps: chain.steps.clone(),
+        }),
+        .None => .None,
+    }
+    let bookmark: Option<FmtBookmarkWire> = match entry.bookmark {
+        .Some(b) => .Some(FmtBookmarkWire {
+            kanji: b.kanji.clone(),
+            reading: b.reading.clone(),
+            dictionary_name: b.dictionary_name.clone(),
+            definitions_text: b.definitions_text.clone(),
+        }),
+        .None => .None,
+    }
+    FmtEntryWire {
+        term: entry.term.clone(),
+        reading_groups: groups,
+        deinflection,
+        dictionary_name: entry.dictionary_name.clone(),
+        bookmark,
+        bookmark_saved: entry.bookmark_saved,
+    }
+}
+
+priv fn df_entry_from_wire(entry: FmtEntryWire) -> FormattedEntry {
+    let groups: Vec<FormattedReadingGroup> = []
+    for rg in entry.reading_groups {
+        let hws: Vec<FormattedHeadword> = []
+        for hw in rg.headwords {
+            hws.push(FormattedHeadword {
+                kanji: hw.kanji.clone(),
+                onyomi: hw.onyomi.clone(),
+                kunyomi: hw.kunyomi.clone(),
+            })
+        }
+        let sgs: Vec<FormattedSenseGroup> = []
+        for sg in rg.sense_groups {
+            let senses: Vec<FormattedSense> = []
+            for sense in sg.senses {
+                senses.push(FormattedSense {
+                    index: sense.index,
+                    nodes: df_nodes_from_json(sense.nodes),
+                })
+            }
+            sgs.push(FormattedSenseGroup {
+                tags: sg.tags.clone(),
+                senses,
+                is_forms: sg.is_forms,
+                header: df_nodes_from_json(sg.header),
+                trailing: df_nodes_from_json(sg.trailing),
+            })
+        }
+        groups.push(FormattedReadingGroup {
+            reading: rg.reading.clone(),
+            headwords: hws,
+            sense_groups: sgs,
+            is_kanji_entry: rg.is_kanji_entry,
+            pitch_positions: rg.pitch_positions.clone(),
+            render_senses: rg.render_senses,
+        })
+    }
+    let deinflection: Option<DeinflectionChain> = match entry.deinflection {
+        .Some(chain) => .Some(DeinflectionChain {
+            surface: chain.surface.clone(),
+            steps: chain.steps.clone(),
+        }),
+        .None => .None,
+    }
+    let bookmark: Option<BookmarkCandidate> = match entry.bookmark {
+        .Some(b) => .Some(BookmarkCandidate {
+            kanji: b.kanji.clone(),
+            reading: b.reading.clone(),
+            dictionary_name: b.dictionary_name.clone(),
+            definitions_text: b.definitions_text.clone(),
+        }),
+        .None => .None,
+    }
+    FormattedEntry {
+        term: entry.term.clone(),
+        reading_groups: groups,
+        deinflection,
+        dictionary_name: entry.dictionary_name.clone(),
+        bookmark,
+        bookmark_saved: entry.bookmark_saved,
+    }
+}
+
+/// Serialize formatted lookup entries for handing off between worker threads.
+pub fn formatted_entries_to_json(entries: [FormattedEntry]) -> str {
+    let wires: Vec<FmtEntryWire> = []
+    for entry in entries { wires.push(df_entry_to_wire(entry.clone())) }
+    std.json.encode(FmtEntriesWire { entries: wires })
+}
+
+/// Parse entries produced by [`formatted_entries_to_json`]. Returns an empty
+/// list on malformed input so a worker failure degrades to "No results".
+pub fn formatted_entries_from_json(text: str) -> Vec<FormattedEntry> {
+    let decoded: Option<FmtEntriesWire> = try {
+        .Some(std.json.decode<FmtEntriesWire>(text)?)
+    } catch {
+        _ => .None,
+    }
+    match decoded {
+        .Some(wire) => {
+            let out: Vec<FormattedEntry> = []
+            for entry in wire.entries { out.push(df_entry_from_wire(entry)) }
+            out
+        }
+        .None => [],
+    }
+}
+

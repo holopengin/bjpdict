@@ -228,6 +228,26 @@ test "jitendex example splits into japanese and english parts" {
     }
 }
 
+test "fallback structured example concatenates inline fragments without newlines" {
+    let json = "[{\"type\":\"example\",\"content\":{\"tag\":\"span\",\"lang\":\"ja\",\"content\":[\"あなたのサイト\",\"は、\",{\"tag\":\"ruby\",\"content\":[\"猫\",{\"tag\":\"rt\",\"content\":\"ねこ\"}]},\"に\",\"です。\"]}}]"
+    let nodes = dft_parse_json(json, ", ")
+    let found = false
+    for n in dft_flatten(nodes.view_of()) {
+        match n {
+            .Example(ex) => {
+                found = true
+                for part in ex.content {
+                    if part is .Text(t) {
+                        assert !t.contains("\n")
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    assert found
+}
+
 test "cross references, notes and sense groups flatten safely" {
     provide { std.sys.SystemFs } {
         let nodes = dft_parse("湾内")
@@ -358,4 +378,70 @@ test "json boundary emits flat definition nodes and glossary shape" {
     assert gloss.contains("\"plain\":[{\"kind\":\"text\",\"text\":\"flat\",\"is_inline\":false}]")
     let bad = parse_glossary_to_json("not json")
     assert bad.contains("\"structured\":false")
+}
+
+test "formatted entries round-trip through worker wire JSON" {
+    let entry = FormattedEntry {
+        term: "猫".clone(),
+        reading_groups: [
+            FormattedReadingGroup {
+                reading: "ねこ".clone(),
+                headwords: [FormattedHeadword {
+                    kanji: "猫".clone(),
+                    onyomi: .None,
+                    kunyomi: .Some("ねこ".clone()),
+                }],
+                sense_groups: [FormattedSenseGroup {
+                    tags: ["n".clone()],
+                    senses: [FormattedSense {
+                        index: 1u64,
+                        nodes: [
+                            DefinitionNode.Ruby { term: "猫".clone(), reading: "ねこ".clone() },
+                            DefinitionNode.Text("cat".clone()),
+                            DefinitionNode.Example(ExampleNode {
+                                japanese: .None,
+                                english: .None,
+                                content: [],
+                                parts: [
+                                    [
+                                        DefinitionNode.Text("あなたのサイト".clone()),
+                                        DefinitionNode.Ruby { term: "猫".clone(), reading: "ねこ".clone() },
+                                    ],
+                                ],
+                            }),
+                        ],
+                    }],
+                    is_forms: false,
+                    header: [],
+                    trailing: [],
+                }],
+                is_kanji_entry: false,
+                pitch_positions: [1i32],
+                render_senses: true,
+            },
+        ],
+        deinflection: .Some(DeinflectionChain { surface: "猫だ".clone(), steps: ["copula".clone()] }),
+        dictionary_name: .Some("JMdict".clone()),
+        bookmark: .Some(BookmarkCandidate {
+            kanji: "猫".clone(),
+            reading: "ねこ".clone(),
+            dictionary_name: "JMdict".clone(),
+            definitions_text: "cat".clone(),
+        }),
+        bookmark_saved: true,
+    }
+    let list: Vec<FormattedEntry> = [entry.clone()]
+    let json = formatted_entries_to_json(list.view_of())
+    let back = formatted_entries_from_json(json)
+    assert back.len() == 1u64
+    assert back[0u64].term == "猫" && back[0u64].bookmark_saved
+    assert back[0u64].reading_groups.len() == 1u64
+    let rg = back[0u64].reading_groups[0u64]
+    assert rg.reading == "ねこ" && rg.pitch_positions == [1i32]
+    let sg = rg.sense_groups[0u64]
+    assert sg.senses[0u64].nodes.len() == 3u64
+    match sg.senses[0u64].nodes[2u64] {
+        .Example(ex) => assert ex.parts.len() == 1u64 && ex.parts[0u64].len() == 2u64,
+        _ => assert false,
+    }
 }

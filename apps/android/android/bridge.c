@@ -21,6 +21,7 @@ extern int32_t blood_android_catalog_import(const uint8_t *id, size_t id_len);
 extern int32_t blood_android_catalog_remove(const uint8_t *id, size_t id_len);
 extern int32_t blood_android_ocr_run(const uint8_t *payload, size_t len, uint64_t host, uint64_t token);
 extern int32_t blood_android_ensure_gloss_index(void);
+extern int32_t blood_android_manual_search(const uint8_t *query, size_t len, uint64_t token);
 
 static JavaVM *g_vm = NULL;
 static pthread_mutex_t g_vm_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -299,6 +300,17 @@ static jboolean jni_ensure_gloss_index(JNIEnv *env, jclass cls) {
     return blood_android_ensure_gloss_index() != 0 ? JNI_TRUE : JNI_FALSE;
 }
 
+static jboolean jni_manual_search(JNIEnv *env, jclass cls, jstring query, jlong token) {
+    (void)cls;
+    size_t len = 0;
+    uint8_t *utf = query != NULL ? jstring_to_utf8_alloc(env, query, &len) : NULL;
+    uint8_t empty = 0;
+    if (utf == NULL) utf = &empty;
+    jint ok = blood_android_manual_search(utf, len, (uint64_t)token);
+    if (utf != &empty) free(utf);
+    return ok != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 static jint jni_ocr_run(JNIEnv *env, jclass cls, jbyteArray payload, jlong host, jlong token) {
     (void)cls;
     if (payload == NULL) return 0;
@@ -324,6 +336,7 @@ static void register_host_bridge(void) {
             {"nativeCatalogRemove", "(Ljava/lang/String;)Z", (void *)jni_catalog_remove},
             {"nativeOcrRun", "([BJJ)I", (void *)jni_ocr_run},
             {"nativeEnsureGlossIndex", "()Z", (void *)jni_ensure_gloss_index},
+            {"nativeManualSearch", "(Ljava/lang/String;J)Z", (void *)jni_manual_search},
         };
         if (!clear_exc(env)) {
             (*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0]));
@@ -719,6 +732,59 @@ int32_t bj_android_start_gloss_index(void) {
         if (!clear_exc(env) && mid != NULL) {
             ok = (*env)->CallStaticBooleanMethod(env, cls, mid);
             if (clear_exc(env)) ok = 0;
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_start_manual_search(const uint8_t *query, size_t query_len, uint64_t token) {
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "startManualSearch",
+            "(Ljava/lang/String;J)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jstring jq = new_jstring(env, query, query_len);
+            if (!clear_exc(env) && jq != NULL) {
+                ok = (*env)->CallStaticBooleanMethod(env, cls, mid, jq, (jlong)token);
+                (*env)->DeleteLocalRef(env, jq);
+                if (clear_exc(env)) ok = 0;
+            }
+        }
+        (*env)->DeleteGlobalRef(env, cls);
+    }
+    bridge_leave(vm, attached);
+    return ok;
+}
+
+int32_t bj_android_manual_done(const uint8_t *payload, size_t len) {
+    if (payload == NULL || len == 0u || len > (size_t)INT32_MAX) return 0;
+    bool attached = false;
+    JNIEnv *env = bridge_env(&attached);
+    if (env == NULL) return 0;
+    JavaVM *vm = NULL;
+    (*env)->GetJavaVM(env, &vm);
+    jint ok = 0;
+    jclass cls = find_bridge_class(env);
+    if (cls != NULL) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "manualSearchDone", "([B)Z");
+        if (!clear_exc(env) && mid != NULL) {
+            jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+            if (!clear_exc(env) && arr != NULL) {
+                (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)payload);
+                if (!clear_exc(env)) {
+                    ok = (*env)->CallStaticBooleanMethod(env, cls, mid, arr);
+                    if (clear_exc(env)) ok = 0;
+                }
+                (*env)->DeleteLocalRef(env, arr);
+            }
         }
         (*env)->DeleteGlobalRef(env, cls);
     }
