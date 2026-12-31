@@ -410,25 +410,6 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
         }
         s.manual_editor.declare(mut v, "manual-query", hint, ed_st)
         v.row("manual-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-            let gst = v.style(ui.Style {
-                bg: .Some(accent),
-                radius: jp.ui.RADIUS_BUTTON,
-                font: jp.ui.type_font(jp.ui.TYPE_BUTTON_STRONG),
-                color: .Some(theme.knob),
-                text_align: .Some(.Center),
-                text_trim: ui.TextTrim.Cap,
-            })
-            if bloody {
-                let g = v.open_stack("manual-submit-blood".clone(), ui.Box {
-                    w: .Fixed { pt: 72.0 },
-                    h: .Fixed { pt: 44.0 },
-                })
-                jp.ui.blood_drips(mut v, "drip", 72.0, 44.0, accent, jp.ui.blood_seed("manual-submit".clone()), jp.ui.RADIUS_BUTTON)
-                v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
-                v.end(move g)
-            } else {
-                v.button_box("manual-submit", "Go", .Fixed { pt: 72.0 }, .Fixed { pt: 44.0 }, gst, jp.ui.AppAction.Click { id: "manual:submit".clone() })
-            }
             let jp_st = v.style(ui.Style {
                 bg: .Some(if !s.app.manual.en_to_jp { accent } else { theme.control_off }),
                 radius: jp.ui.RADIUS_FIELD,
@@ -437,7 +418,7 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
                 text_align: .Some(.Center),
                 text_trim: ui.TextTrim.Cap,
             })
-            let mode_w = if v.width() > 360.0 { (v.width() - 32.0 - 16.0 - 72.0) * 0.5 } else { 110.0 }
+            let mode_w = if v.width() > 360.0 { (v.width() - 32.0 - 8.0) * 0.5 } else { 110.0 }
             if bloody && !s.app.manual.en_to_jp {
                 let g = v.open_stack("manual-mode-jp-blood".clone(), ui.Box {
                     w: .Fixed { pt: mode_w },

@@ -972,39 +972,6 @@ priv fn au_manual_view(
                 },
                 |move text| AppAction.SetText { id: "manual:query".clone(), text },
             )
-            let gst = v.style(ui.Style {
-                bg: .Some(accent),
-                radius: RADIUS_BUTTON,
-                font: type_font(TYPE_BUTTON_STRONG),
-                color: .Some(theme.knob),
-                text_align: .Some(.Center),
-                text_trim: ui.TextTrim.Cap,
-            })
-            if bloody {
-                let g = v.open_stack("manual-submit-blood".clone(), ui.Box {
-                    w: .Fixed { pt: 58.0 },
-                    h: .Fixed { pt: CONTROL_FIELD_HEIGHT },
-                })
-                blood_drips(mut v, "drip", 58.0, CONTROL_FIELD_HEIGHT, accent, blood_seed("manual-submit".clone()), RADIUS_BUTTON)
-                v.button_box(
-                    "manual-submit",
-                    "Go",
-                    .Fixed { pt: 58.0 },
-                    .Fixed { pt: CONTROL_FIELD_HEIGHT },
-                    gst,
-                    AppAction.Click { id: "manual:submit".clone() },
-                )
-                v.end(move g)
-            } else {
-                v.button_box(
-                    "manual-submit",
-                    "Go",
-                    .Fixed { pt: 58.0 },
-                    .Fixed { pt: CONTROL_FIELD_HEIGHT },
-                    gst,
-                    AppAction.Click { id: "manual:submit".clone() },
-                )
-            }
         })
 
         let mode_w = if body_w > SPACE_SM { (body_w - SPACE_SM) * 0.5 } else { 1.0 }
@@ -1419,16 +1386,15 @@ test "manual view renders rich entry cards and activates controls" {
     assert w.slab.v.decl.find(inner.child("entry-body").child("entry-content").child("block0").child("headwords")) is Option.Some(_)
     let copy = root.child("manual-results").child("manual-entry-actions-0").child("manual-copy-0")
     assert w.slab.v.decl.find(copy) is Option.Some(_)
+    assert w.slab.v.decl.find(root.child("manual-query-row").child("manual-submit")) is Option.None
     let state = AuTestState {}
-    let submit = root.child("manual-query-row").child("manual-submit")
     let mode_en = root.child("manual-modes").child("manual-mode-en")
     let back = root.child("manual-header").child("manual-back")
     w.input_with(mut state, .Activate { id: bookmark }, au_manual_draw, au_test_on)
     assert state.last_id == "manual:bookmark:0"
-    w.input_with(mut state, .Activate { id: submit }, au_manual_draw, au_test_on)
     w.input_with(mut state, .Activate { id: mode_en }, au_manual_draw, au_test_on)
     w.input_with(mut state, .Activate { id: copy }, au_manual_draw, au_test_on)
     assert state.last_id == "manual:copy:0"
     w.input_with(mut state, .Activate { id: back }, au_manual_draw, au_test_on)
-    assert state.clicks == 5u64 && state.last_id == "manual:back"
+    assert state.clicks == 4u64 && state.last_id == "manual:back"
 }
