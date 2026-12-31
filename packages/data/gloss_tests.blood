@@ -227,3 +227,50 @@ test "gloss fallback ignores json markup keys" {
         assert search_definitions(mut db, "content", RESULT_LIMIT)?.len() == 0u64
     }
 }
+
+test "rank_prioritized puts higher-priority dictionaries first" {
+    let rows: [jp.core.DictionaryEntry; 2] = [
+        gt_entry(1i64, "低", "[\"eat\"]", 100i32, 2i64),
+        gt_entry(2i64, "高", "[\"very food to eat\"]", 0i32, 1i64),
+    ]
+    let priorities: [i32; 2] = [5i32, 0i32]
+    assert gt_kanjis(rank_prioritized(rows, priorities, "eat", RESULT_LIMIT).view_of()) == ["高", "低"]
+    let swapped: [i32; 2] = [0i32, 5i32]
+    assert gt_kanjis(rank_prioritized(rows, swapped, "eat", RESULT_LIMIT).view_of()) == ["低", "高"]
+}
+
+test "indexed and pending gloss searches follow dictionary priority and reorder" {
+    provide { std.sys.MemFs } {
+        let db = DictionaryDatabase.open_in_memory()?
+        defer DictionaryDatabase.close(move db)
+        let low = db.insert_dictionary("Low", 1i32)?
+        let high = db.insert_dictionary("High", 0i32)?
+        // Insert the high-priority row after several low-priority matches so
+        // unordered FTS rowid capping would lose it.
+        let lows: Vec<jp.core.DictionaryEntry> = []
+        let i: u64 = 1u64
+        while i <= 8u64 {
+            lows.push(gt_entry(i.to_i64(), "低語${i}", "[\"eat food\"]", i.to_i32(), low))
+            i += 1u64
+        }
+        db.insert_entries_with_gloss(lows.view_of(), true)?
+        db.insert_entries_with_gloss([
+            gt_entry(100i64, "高語", "[\"very food to eat\"]", 0i32, high),
+        ], true)?
+        // Pending-index path still follows priority.
+        let pending = search_definitions(mut db, "eat", RESULT_LIMIT)?
+        assert gt_kanjis(pending.view_of())[0] == "高語"
+        // FTS candidate cap is priority-ordered, not rowid-ordered.
+        let cands = db.find_gloss_candidates_fts("eat*", 2u64)?
+        assert cands.len() >= 1u64 && cands[0].entry.dictionary_id == high && cands[0].priority == 0i32
+        // Mark both dictionaries indexed and verify reordering takes effect.
+        db.set_dictionary_gloss_indexed(low, true)?
+        db.set_dictionary_gloss_indexed(high, true)?
+        let indexed = search_definitions(mut db, "eat", RESULT_LIMIT)?
+        assert gt_kanjis(indexed.view_of())[0] == "高語"
+        db.update_dictionary_priority(high, 2i32)?
+        db.update_dictionary_priority(low, 0i32)?
+        let swapped = search_definitions(mut db, "eat", RESULT_LIMIT)?
+        assert gt_kanjis(swapped.view_of())[0] == "低語8"
+    }
+}

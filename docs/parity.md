@@ -10,8 +10,11 @@ Status as of 2026-12-26. Scope decisions are recorded in
   tests **344** passing.
 - English→Japanese gloss search uses the prebuilt plain-gloss index/FTS path
   with prepared point fetches; rare substring queries fall back to a plain
-  gloss scan. Dictionaries with a legacy pending flag are indexed in the
-  background on first EN→JP use.
+  gloss scan. Results follow the manager's dictionary priority order first,
+  then gloss match quality within each dictionary; FTS/scan candidate caps are
+  priority-ordered too so reordering dictionaries changes the visible order.
+  Dictionaries with a legacy pending flag are indexed in the background on
+  first EN→JP use.
 - Shared app flows: home/first-run, catalog/install/remove, dictionary
   manager, bookmarks + CSV export, settings/tuning/gamepad/debug, licences,
   live manual JP→EN/EN→JP lookup with rich overlay-style entry cards (EN→JP

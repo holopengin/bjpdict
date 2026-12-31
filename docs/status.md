@@ -455,3 +455,13 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   concatenates inline text/ruby fragments with `""` instead of inserting
   `\n`, which had rendered hard line breaks inside one text run and scrambled
   ruby alignment/wrapping.
+
+
+## EN→JP dictionary priority fix (2026-12-31)
+
+- EN→JP ranking now uses dictionary priority as the primary key (then exactness,
+  sense position, offset and popularity within a dictionary), matching the
+  manager's reorder semantics and JP→EN lookup ordering.
+- FTS candidate fetch and scan candidate SQL now order/limit by dictionary
+  priority before popularity/match position, so the 2000-row candidate cap no
+  longer drops higher-priority dictionaries.
