@@ -322,13 +322,7 @@ pub fn app_debug_click(
         return (next, effects)
     }
     if id == "debug:copy" {
-        let text = "${"infer-log lines=${cur.infer_log.len()} dropped=0"}\n"
-        let body: str = text
-        for line in cur.infer_log {
-            body.push(line.clone())
-            body.push("\n")
-        }
-        effects.push(AppEffect.CopyToClipboard { label: "infer-log".clone(), text: body })
+        effects.push(AppEffect.CopyToClipboard { label: "infer-log".clone(), text: infer_log_dump_text(cur.clone()) })
         return (cur, effects)
     }
     if id == "debug:resetAll" {
@@ -671,4 +665,28 @@ test "gamepad and debug actions clamp and reset settings" {
     assert s.settings.ocr_tuning.det_thresh == 0.25
     assert !s.settings.double_tap_zoom
     assert s.toast == .Some("All tuning reset to defaults")
+}
+
+test "inference log caps at 400 lines and debug copy includes real diagnostics" {
+    let s = AppState.new(jp.data.AppSettings.default(), true)
+    let i: u64 = 0u64
+    while i < 402u64 {
+        s = app_infer_log_add(s, "line-${i}".clone())
+        i += 1u64
+    }
+    assert s.infer_log.len() == 400u64 && s.infer_log_dropped == 2u64
+    assert s.infer_log[0u64] == "line-2" && s.infer_log[399u64] == "line-401"
+    let text = infer_log_dump_text(s.clone())
+    assert text.starts_with("infer-log lines=400 dropped=2\n")
+    assert text.contains("line-401")
+    assert !text.contains("line-1\n")
+    let (_, effects) = app_debug_click(s, "debug:copy".clone(), false, 0.0)
+    assert effects.len() == 1u64
+    match effects[0u64] {
+        .CopyToClipboard { label, text } => {
+            assert label == "infer-log"
+            assert text.starts_with("infer-log lines=400 dropped=2\n")
+        }
+        _ => assert false,
+    }
 }

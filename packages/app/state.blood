@@ -112,6 +112,7 @@ pub struct AppState {
     pub wizard: bool = false
     pub drop_error: Option<str> = .None
     pub infer_log: Vec<str> = []
+    pub infer_log_dropped: u64 = 0u64
     /// Mobile hosts expose accessibility/overlay/camera entry points.
     pub mobile: bool = false
     /// Android SEND/PROCESS_TEXT manual activity: back finishes the activity.
@@ -316,6 +317,29 @@ pub fn app_lookup_fab() -> jp.ui.AppNode {
         icon: "book".clone(),
         ..jp.ui.AppNode {}
     }
+}
+
+pub const INFER_LOG_CAP: u64 = 400u64;
+
+/// Append one OCR/inference diagnostic line to the bounded in-memory log.
+pub fn app_infer_log_add(s: AppState, line: str) -> AppState {
+    let next = s.clone()
+    while next.infer_log.len() >= INFER_LOG_CAP {
+        next.infer_log.drop_front(1u64)
+        next.infer_log_dropped += 1u64
+    }
+    next.infer_log.push(line.clone())
+    next
+}
+
+/// Copyable inference-log payload (`infer-log lines=N dropped=K` + lines).
+pub fn infer_log_dump_text(s: AppState) -> str {
+    let out = "infer-log lines=${s.infer_log.len()} dropped=${s.infer_log_dropped}\n"
+    for line in s.infer_log {
+        out.push(line.clone())
+        out.push("\n")
+    }
+    out
 }
 
 /// Build the platform-neutral `AppUiModel` for the current controller state.

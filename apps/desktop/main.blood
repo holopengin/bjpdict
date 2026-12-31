@@ -25,6 +25,12 @@ pub fn desktop_usage() -> str {
     s.push("  Q                        Close viewer / back out of a selection (alias)\n")
     s.push("  Esc / Backspace          Close viewer / back out of a selection\n")
     s.push("  /                        Manual lookup search overlay\n")
+    s.push("  --headless [-h] <IMAGE|DIRECTORY>...\n")
+    s.push("                           Batch OCR without a UI; saves line crops + sidecars to temp\n")
+    s.push("  --vert / --hybrid        Recognition mode hint (vertical / both)\n")
+    s.push("  --batch-size N / -b N    Recognition batch size hint (default 10)\n")
+    s.push("  --det-thresh F           Initial detection threshold (0.01-0.99)\n")
+    s.push("  --det-unclip F           Initial detection unclip ratio (0.0-5.0)\n")
     s.push("  [ / ]                    Lower / raise DET_UNCLIP by 0.05 (live)\n")
     s.push("  - / =                    Lower / raise DET_THRESH by 0.01 (live)\n")
     s.push("  R                        Reset detection tuning to startup values\n")
@@ -33,6 +39,401 @@ pub fn desktop_usage() -> str {
     s.push("         wheel over the dictionary column to scroll it,\n")
     s.push("         right-click/long-press glyph for copy targets, right-click elsewhere to go back\n")
     s
+}
+
+// ---------------------------------------------------------------------------
+// CLI options + headless/batch OCR tooling
+// ---------------------------------------------------------------------------
+
+pub struct DesktopCliOptions {
+    pub headless: bool = false
+    pub capture: bool = false
+    pub image_paths: Vec<str> = []
+    /// "horizontal" (default), "vertical" (--vert) or "both" (--hybrid).
+    pub recognition_mode: str = "horizontal"
+    pub batch_size: i32 = 10i32
+    pub font_path: Option<str> = .None
+    pub det_thresh: Option<f32> = .None
+    pub det_unclip: Option<f32> = .None
+}
+
+priv fn desk_parse_f32(s: str) -> Option<f32> {
+    let res: Option<f32> = try {
+        .Some(std.num.parse_f32(s)?)
+    } catch {
+        _ => .None,
+    }
+    res
+}
+
+priv fn desk_parse_i32(s: str) -> Option<i32> {
+    let res: Option<i64> = try {
+        .Some(std.text.parse_i64(s)?)
+    } catch {
+        _ => .None,
+    }
+    match res {
+        .Some(v) => .Some(v.to_i32()),
+        .None => .None,
+    }
+}
+
+priv fn desk_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Parse the desktop argument list (excluding argv[0]). Positional image paths
+/// may appear anywhere; unknown flags are ignored.
+pub fn desktop_parse_cli(args: [str]) -> DesktopCliOptions {
+    let opts = DesktopCliOptions {}
+    let mut_i: u64 = 0u64
+    while mut_i < args.len {
+        let arg = args[mut_i].clone()
+        if arg == "--headless" || arg == "-h" {
+            opts.headless = true
+            mut_i += 1u64
+        } else if arg == "--capture" {
+            opts.capture = true
+            mut_i += 1u64
+        } else if arg == "--vert" || arg == "-v" {
+            opts.recognition_mode = "vertical".clone()
+            mut_i += 1u64
+        } else if arg == "--hybrid" {
+            opts.recognition_mode = "both".clone()
+            mut_i += 1u64
+        } else if arg == "-b" || arg == "--batch-size" {
+            if mut_i + 1u64 < args.len {
+                match desk_parse_i32(args[mut_i + 1u64].clone()) {
+                    .Some(v) => {
+                        opts.batch_size = if v < 1i32 { 1i32 } else if v > 128i32 { 128i32 } else { v }
+                    }
+                    .None => (),
+                }
+                mut_i += 2u64
+            } else {
+                mut_i += 1u64
+            }
+        } else if arg.starts_with("--batch-size=") {
+            match desk_parse_i32(arg[13u64..arg.len].clone()) {
+                .Some(v) => {
+                    opts.batch_size = if v < 1i32 { 1i32 } else if v > 128i32 { 128i32 } else { v }
+                }
+                .None => (),
+            }
+            mut_i += 1u64
+        } else if arg == "--font" || arg == "-f" {
+            if mut_i + 1u64 < args.len {
+                opts.font_path = .Some(args[mut_i + 1u64].clone())
+                mut_i += 2u64
+            } else {
+                mut_i += 1u64
+            }
+        } else if arg.starts_with("--font=") {
+            opts.font_path = .Some(arg[7u64..arg.len].clone())
+            mut_i += 1u64
+        } else if arg == "--det-thresh" {
+            if mut_i + 1u64 < args.len {
+                match desk_parse_f32(args[mut_i + 1u64].clone()) {
+                    .Some(v) => { opts.det_thresh = .Some(desk_clamp_f32(v, 0.01, 0.99)) }
+                    .None => (),
+                }
+                mut_i += 2u64
+            } else {
+                mut_i += 1u64
+            }
+        } else if arg.starts_with("--det-thresh=") {
+            match desk_parse_f32(arg[13u64..arg.len].clone()) {
+                .Some(v) => { opts.det_thresh = .Some(desk_clamp_f32(v, 0.01, 0.99)) }
+                .None => (),
+            }
+            mut_i += 1u64
+        } else if arg == "--det-unclip" {
+            if mut_i + 1u64 < args.len {
+                match desk_parse_f32(args[mut_i + 1u64].clone()) {
+                    .Some(v) => { opts.det_unclip = .Some(desk_clamp_f32(v, 0.0, 5.0)) }
+                    .None => (),
+                }
+                mut_i += 2u64
+            } else {
+                mut_i += 1u64
+            }
+        } else if arg.starts_with("--det-unclip=") {
+            match desk_parse_f32(arg[13u64..arg.len].clone()) {
+                .Some(v) => { opts.det_unclip = .Some(desk_clamp_f32(v, 0.0, 5.0)) }
+                .None => (),
+            }
+            mut_i += 1u64
+        } else if arg.starts_with("-") {
+            mut_i += 1u64
+        } else {
+            opts.image_paths.push(arg)
+            mut_i += 1u64
+        }
+    }
+    opts
+}
+
+priv fn desk_print(msg: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(msg)?; true } catch { _ => false }
+}
+
+priv fn desk_eprint(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+priv fn desk_basename(path: str) -> str {
+    let i = path.len
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == 47u8 { return path[i + 1u64..path.len].clone() }
+    }
+    path.clone()
+}
+
+priv fn desk_extension(path: str) -> str {
+    let base = desk_basename(path.clone())
+    let dot: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < base.len {
+        if base.byte(i) == 46u8 { dot = .Some(i) }
+        i += 1u64
+    }
+    match dot {
+        .Some(d) => std.text.lower(base[d + 1u64..base.len].clone()),
+        .None => "".clone(),
+    }
+}
+
+priv fn desk_is_image_path(path: str) -> bool {
+    let ext = desk_extension(path)
+    ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "bmp" || ext == "webp" || ext == "jxl"
+}
+
+priv fn desk_is_line_sample(path: str) -> bool {
+    desk_basename(path).starts_with("ocr_line_")
+}
+
+/// Expand positional inputs into a flat list of image paths. Directories are
+/// scanned one level deep (sorted) and previous `ocr_line_*` dataset samples
+/// are skipped.
+priv fn desk_expand_inputs(paths: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    for p in paths {
+        let path = p.clone()
+        let is_dir = true
+        let listed: Option<Vec<str>> = try {
+            let entries = std.sys.Fs.list(path.clone())?
+            let found: Vec<str> = []
+            for entry in entries {
+                let full = "${path}/${entry.name}"
+                if desk_is_image_path(full.clone()) && !desk_is_line_sample(full.clone()) {
+                    found.push(full)
+                }
+            }
+            .Some(found)
+        } catch {
+            _ => .None,
+        }
+        match listed {
+            .Some(entries) => {
+                entries.sort()
+                for f in entries { files.push(f.clone()) }
+                let _ = is_dir
+            }
+            .None => {
+                let exists: bool = try { std.sys.Fs.exists(path.clone())? } catch { _ => false }
+                if exists { files.push(path) }
+            }
+        }
+    }
+    files
+}
+
+priv fn desk_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len)
+    let i: u64 = 0u64
+    while i < s.len {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+priv fn desk_temp_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("TMPDIR") {
+        .Some(v) => v.clone(),
+        .None => "/tmp".clone(),
+    }
+}
+
+priv fn desk_pad_u64(value: u64, width: u64) -> str {
+    let raw = "${value}"
+    let out = ""
+    let left = if width > raw.len { width - raw.len } else { 0u64 }
+    let i: u64 = 0u64
+    while i < left { out.push("0"); i += 1u64 }
+    out.push(raw)
+    out
+}
+
+priv fn desk_fmt4(value: f32) -> str {
+    let rounded = std.f32.round(value * 10000.0).to_i64()
+    let scaled = if rounded < 0i64 { 0u64 } else { rounded.to_u64() }
+    let whole = scaled / 10000u64
+    let frac = scaled % 10000u64
+    "${whole}.${desk_pad_u64(frac, 4u64)}"
+}
+
+priv fn desk_line_confidence(line: jp.core.LineResult) -> f32 {
+    let sum: f32 = 0.0f32
+    let n: u64 = 0u64
+    for alts in line.alternatives {
+        if alts.len() == 0u64 { continue }
+        let m: f32 = -1.0e30f32
+        for pair in alts {
+            if pair.1 > m { m = pair.1 }
+        }
+        let z: f32 = 0.0f32
+        for pair in alts {
+            z += std.f32.exp(pair.1 - m)
+        }
+        if z > 0.0 { sum += 1.0 / z }
+        n += 1u64
+    }
+    if n == 0u64 { 0.0f32 } else { sum / n.to_f32() }
+}
+
+priv fn desk_mode_label(mode: str) -> str {
+    if mode == "vertical" { "Vertical".clone() }
+    else if mode == "both" { "Both".clone() }
+    else { "Horizontal".clone() }
+}
+
+priv fn desk_save_line_sample(
+    image: jp.ocr.RgbaImage,
+    dl: jp.ocr.DetectedLine,
+    text: str,
+    tmp_dir: str,
+    stamp: u64,
+    id: u64,
+) needs { std.sys.Fs, DesktopBridge } {
+    let crop_opt: Option<jp.ocr.RgbaImage> = match dl.quad.clone() {
+        .Some(q) => {
+            if q.is_rotated() { jp.ocr.warp_quad_crop(image.clone(), q) } else { Option<jp.ocr.RgbaImage>.None }
+        }
+        .None => {
+            let x0 = if dl.bbox.x > 0i32 { dl.bbox.x } else { 0i32 }
+            let y0 = if dl.bbox.y > 0i32 { dl.bbox.y } else { 0i32 }
+            let w = if dl.bbox.w > 0i32 { dl.bbox.w } else { 0i32 }
+            let h = if dl.bbox.h > 0i32 { dl.bbox.h } else { 0i32 }
+            if w <= 0i32 || h <= 0i32 {
+                Option<jp.ocr.RgbaImage>.None
+            } else {
+                .Some(jp.ocr.crop_imm(image.clone(), x0.to_u32(), y0.to_u32(), w.to_u32(), h.to_u32()))
+            }
+        }
+    }
+    match crop_opt {
+        .Some(crop) => {
+            if crop.w >= 4u32 && crop.h >= 4u32 {
+                let stem = "${tmp_dir}/ocr_line_${stamp}_${id}"
+                let frame = jp.app.ImageFrame {
+                    width: crop.w,
+                    height: crop.h,
+                    rgba: crop.pixels.clone(),
+                }
+                let _ = desktop_save_frame_png("${stem}.png".clone(), frame)
+                let _ = try { std.sys.Fs.write("${stem}.txt", desk_bytes(text.clone()))?; true } catch { _ => false }
+            }
+        }
+        .None => (),
+    }
+}
+
+/// Headless/batch OCR: process images or directories with one loaded model set,
+/// print timing/line records, and save `ocr_line_<stamp>_<id>.{png,txt}` samples
+/// in the temp directory. `PPOCR_DUMP_LINES=1` prints machine-readable [LINE]
+/// records (same format as the legacy PC tooling).
+pub fn desktop_run_headless(opts: DesktopCliOptions) -> i32 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.sys.Stdio,
+    jp.app.AppPlatform,
+    jp.app.ImageDecode,
+    jp.ocr.OcrNative,
+    DesktopBridge,
+} {
+    let files = desk_expand_inputs(opts.image_paths.view_of())
+    if files.len() == 0u64 {
+        desk_eprint("[Batch] No images found to process\n")
+        return 1i32
+    }
+    let mode_label = desk_mode_label(opts.recognition_mode.clone())
+    desk_print("[Batch] Processing ${files.len()} image(s) with ${mode_label} recognition\n")
+    let dir = jp.app.AppPlatform.data_dir()
+    let settings = jp.data.AppSettings.load(dir.clone())
+    let t = settings.ocr_tuning
+    let det_thresh = match opts.det_thresh { .Some(v) => v, .None => t.det_thresh }
+    let det_unclip = match opts.det_unclip { .Some(v) => v, .None => t.det_unclip }
+    let ocr_opts = jp.ocr.OcrOptions {
+        det_thresh,
+        det_unclip,
+        furigana: settings.furigana_filter,
+        x_overlap: t.x_overlap,
+        det_rotated: t.det_rotated,
+        det_long_side: t.det_long_side,
+        rec_squish: t.rec_squish,
+        box_placement_cap: t.box_placement_cap,
+    }
+    let engine_started = std.sys.Clock.now()
+    let base_dir = jp.app.AppPlatform.asset_dir()
+    let Some(models) = jp.ocr.OcrModels.load(base_dir) else {
+        desk_eprint("[Batch] Could not load OCR models\n")
+        return 1i32
+    }
+    let engine_ms = (std.sys.Clock.now() - engine_started) / 1_000_000u64
+    desk_print("[Batch] OCR engine created in ${engine_ms} ms\n")
+    desk_print("Recognition mode: ${mode_label}, batch size: ${opts.batch_size}\n")
+    let tmp_dir = desk_temp_dir()
+    let _ = try { std.sys.Fs.make_dir_all(tmp_dir.clone())?; true } catch { _ => false }
+    let dump = std.sys.Env.var_non_empty("PPOCR_DUMP_LINES") is .Some(_)
+    let stamp = (std.sys.Clock.wall().ns / 1_000_000i64).to_u64()
+    let line_id: u64 = 0u64
+    for file in files {
+        let frame_opt = jp.app.ImageDecode.decode_file(file.clone())
+        let Some(frame) = frame_opt else {
+            desk_eprint("[Batch] Failed to open ${file}\n")
+            continue
+        }
+        let image = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
+        let t_img = std.sys.Clock.now()
+        let t_det = std.sys.Clock.now()
+        let pairs = jp.ocr.ocr_detect_lines_tuned(models.det, image.clone(), ocr_opts)
+        let det_ms = (std.sys.Clock.now() - t_det) / 1_000_000u64
+        desk_print("[OCR timing] Line detection:       ${det_ms} ms (${pairs.len()} boxes)\n")
+        let recognized = jp.ocr.ocr_recognize_boxes_tuned(models, image.clone(), pairs.view_of(), ocr_opts)
+        for dl in recognized {
+            let line_opt = dl.line.clone()
+            match line_opt {
+                .Some(lr) => {
+                    let text = lr.text.clone()
+                    if dump {
+                        let conf = desk_fmt4(desk_line_confidence(lr.clone()))
+                        let vert: u8 = if lr.is_vertical { 1u8 } else { 0u8 }
+                        desk_print("[LINE] i=${dl.idx} x=${dl.bbox.x} y=${dl.bbox.y} w=${dl.bbox.w} h=${dl.bbox.h} vert=${vert} conf=${conf} text=${text}\n")
+                    }
+                    desk_save_line_sample(image.clone(), dl.clone(), text.clone(), tmp_dir.clone(), stamp, line_id)
+                    line_id += 1u64
+                }
+                .None => (),
+            }
+        }
+        let total_ms = (std.sys.Clock.now() - t_img) / 1_000_000u64
+        desk_print("[Batch] ${file}: ${pairs.len()} line(s) in ${total_ms} ms\n")
+    }
+    models.close()
+    0i32
 }
 
 // ---------------------------------------------------------------------------
@@ -615,6 +1016,14 @@ fn launcher_process(
         }
         if mut_manual_async {
             continue
+        }
+        if click_id == "debug" && next.app.screen == .Home {
+            let loaded = desktop_infer_log_load(jp.app.AppPlatform.data_dir())
+            next.app = jp.app.AppState {
+                infer_log: loaded,
+                infer_log_dropped: 0u64,
+                ..next.app.clone()
+            }
         }
         let (next_app, effects) = jp.app.app_dispatch(mut db, next.app.clone(), action)
         next.app = next_app
@@ -1359,6 +1768,12 @@ fn desktop_ocr_frame(
         .None => (),
     }
     let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000u64
+    let mut_chars: u64 = 0u64
+    for l in lines { mut_chars += std.text.char_count(l.text) }
+    let t = settings.ocr_tuning
+    let ok_text = if models_ok { "ok".clone() } else { "unavailable".clone() }
+    let log_line = "ocr models=${ok_text} boxes=${boxes.len()} lines=${lines.len()} chars=${mut_chars} elapsed=${elapsed_ms}ms thresh=${jp.app.format_tuning(t.det_thresh, false, 0.01)} unclip=${jp.app.format_tuning(t.det_unclip, false, 0.01)} cap=${t.box_placement_cap} rot=${t.det_rotated} furigana=${settings.furigana_filter} blank_gaps=${settings.blank_gaps}"
+    desktop_infer_log_append(jp.app.AppPlatform.data_dir(), log_line)
     (lines, boxes, models_ok, elapsed_ms)
 }
 
@@ -1656,6 +2071,10 @@ pub fn main() -> u8 {
                 return 0u8
             }
         }
+        let cli = desktop_parse_cli(args.view_of())
+        if cli.headless {
+            return desktop_run_headless(cli).to_u8()
+        }
         let data_dir = jp.app.AppPlatform.data_dir()
         let db_path = "${data_dir}/dictionary.sqlite"
         let db_opt: Option<jp.data.DictionaryDatabase> = try {
@@ -1668,11 +2087,20 @@ pub fn main() -> u8 {
             return 1u8
         }
         let app_state = jp.app.app_bootstrap(mut db, true)
-        let capture_mode = args.len() >= 1u64 && args[0u64] == "--capture"
+        let viewer_settings = app_state.settings.clone()
+        match cli.det_thresh {
+            .Some(v) => { viewer_settings.ocr_tuning.det_thresh = v }
+            .None => (),
+        }
+        match cli.det_unclip {
+            .Some(v) => { viewer_settings.ocr_tuning.det_unclip = v }
+            .None => (),
+        }
+        let capture_mode = cli.capture
         let image_arg: Option<str> = if capture_mode {
             .None
-        } else if args.len() >= 1u64 && !args[0u64].starts_with("-") {
-            .Some(args[0u64].clone())
+        } else if cli.image_paths.len() > 0u64 {
+            .Some(cli.image_paths[0u64].clone())
         } else {
             .None
         }
@@ -1692,7 +2120,7 @@ pub fn main() -> u8 {
                     let stamp = std.sys.Clock.wall().ns / 1_000_000i64
                     let path = "${runtime_dir}/instantjp_capture-${stamp}.png"
                     let _ = desktop_save_frame_png(path, frame.clone())
-                    viewer_run(mut db, frame, app_state.settings.clone())
+                    viewer_run(mut db, frame, viewer_settings.clone())
                 }
                 .None => {
                     std.sys.Stdio.eprintln("Capture failed (is this a KDE Plasma session?)")
@@ -1704,7 +2132,7 @@ pub fn main() -> u8 {
         match image_arg {
             .Some(path) => {
                 match jp.app.ImageDecode.decode_file(path.clone()) {
-                    .Some(frame) => viewer_run(mut db, frame, app_state.settings.clone()),
+                    .Some(frame) => viewer_run(mut db, frame, viewer_settings.clone()),
                     .None => {
                         std.sys.Stdio.eprintln("Could not decode ${path}")
                     }
@@ -1719,12 +2147,12 @@ pub fn main() -> u8 {
             let outcome = launcher_run(mut db, LauncherState { app: launcher_app.clone() })
             match outcome {
                 .OpenImage { frame } => {
-                    viewer_run(mut db, frame, launcher_app.settings.clone())
+                    viewer_run(mut db, frame, viewer_settings.clone())
                     launcher_app = desktop_with_capture_state(jp.app.app_bootstrap(mut db, true))
                 }
                 .OpenPath { path } => {
                     match jp.app.ImageDecode.decode_file(path.clone()) {
-                        .Some(frame) => viewer_run(mut db, frame, launcher_app.settings.clone()),
+                        .Some(frame) => viewer_run(mut db, frame, viewer_settings.clone()),
                         .None => (),
                     }
                     launcher_app = desktop_with_capture_state(jp.app.app_bootstrap(mut db, true))
@@ -1859,4 +2287,58 @@ test "background lookup events apply only to the current query generation" {
         entries_json: "[]".clone(),
     })
     assert failed.app.manual.status == "Lookup failed"
+}
+
+
+test "desktop CLI parser accepts headless batch flags and clamps tuning" {
+    let args: Vec<str> = []
+    args.push("--headless".clone())
+    args.push("a.png".clone())
+    args.push("shots".clone())
+    args.push("--vert".clone())
+    args.push("--batch-size=32".clone())
+    args.push("--det-thresh".clone())
+    args.push("9.0".clone())
+    args.push("--det-unclip=99".clone())
+    args.push("--font=/tmp/font.ttf".clone())
+    args.push("--unknown".clone())
+    let opts = desktop_parse_cli(args.view_of())
+    assert opts.headless && !opts.capture
+    assert opts.image_paths.len() == 2u64 && opts.image_paths[0u64] == "a.png" && opts.image_paths[1u64] == "shots"
+    assert opts.recognition_mode == "vertical"
+    assert opts.batch_size == 32i32
+    assert opts.det_thresh == .Some(0.99)
+    assert opts.det_unclip == .Some(5.0)
+    assert opts.font_path == .Some("/tmp/font.ttf".clone())
+
+    let args2: Vec<str> = []
+    args2.push("-h".clone())
+    args2.push("--hybrid".clone())
+    args2.push("-b".clone())
+    args2.push("4".clone())
+    args2.push("--det-thresh=0.0".clone())
+    let opts2 = desktop_parse_cli(args2.view_of())
+    assert opts2.headless && opts2.recognition_mode == "both" && opts2.batch_size == 4i32
+    assert opts2.det_thresh == .Some(0.01) && opts2.det_unclip is .None
+
+    assert desk_is_image_path("a.PNG".clone())
+    assert desk_is_image_path("a.jxl".clone())
+    assert !desk_is_image_path("a.txt".clone())
+    assert desk_extension("dir/a.tar.webp".clone()) == "webp"
+    assert desk_is_line_sample("dir/ocr_line_1_2.png".clone())
+    assert desk_fmt4(0.5) == "0.5000"
+}
+
+test "desktop headless expands directories and skips prior line samples" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/shots")?
+        let _ = std.sys.Fs.write("/shots/b.png", [1u8, 2u8])?
+        let _ = std.sys.Fs.write("/shots/a.jpg", [1u8])?
+        let _ = std.sys.Fs.write("/shots/notes.txt", [1u8])?
+        let _ = std.sys.Fs.write("/shots/ocr_line_123_0.png", [1u8])?
+        let paths: Vec<str> = ["/shots".clone(), "/missing.png".clone()]
+        let files = desk_expand_inputs(paths.view_of())
+        assert files.len() == 2u64
+        assert files[0u64] == "/shots/a.jpg" && files[1u64] == "/shots/b.png"
+    }
 }

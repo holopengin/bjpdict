@@ -1707,6 +1707,10 @@ priv fn apply_ocr_result(mut state: AndroidHostState, handle: u64, blob: [u8]) {
     let err = blob[24u64]
     if err != 0u8 {
         let msg = if err == 1u8 { "OCR models unavailable".clone() } else { "No screenshot".clone() }
+        state.home.app = jp.app.app_infer_log_add(
+            state.home.app.clone(),
+            "ocr failed: ${msg} elapsed=${elapsed_ms}ms".clone(),
+        )
         state.overlay.controller = jp.app.overlay_controller_set_status(
             state.overlay.controller,
             msg,
@@ -1744,6 +1748,9 @@ priv fn apply_ocr_result(mut state: AndroidHostState, handle: u64, blob: [u8]) {
     )
     let total_chars: u64 = 0u64
     for l in results { total_chars += std.text.char_count(l.text) }
+    let t = state.home.app.settings.ocr_tuning
+    let log_line = "ocr models=ok boxes=${box_count} lines=${line_count} chars=${total_chars} elapsed=${elapsed_ms}ms thresh=${jp.app.format_tuning(t.det_thresh, false, 0.01)} unclip=${jp.app.format_tuning(t.det_unclip, false, 0.01)} cap=${t.box_placement_cap} rot=${t.det_rotated} furigana=${state.home.app.settings.furigana_filter} furigana_camera=${state.home.app.settings.furigana_filter_camera} blank_gaps=${state.home.app.settings.blank_gaps}"
+    state.home.app = jp.app.app_infer_log_add(state.home.app.clone(), log_line)
     let st = if results.len() == 0u64 {
         "No text found".clone()
     } else {

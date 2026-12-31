@@ -117,3 +117,18 @@ The default GitHub OAuth token in this environment lacks `workflow` scope.
 Push with a one-shot `gh auth token -u vgf89` URL rather than changing the
 committed remote, keep the token out of logs, and finish with
 `git fetch origin main` to confirm `main...origin/main` is clean.
+
+
+## Desktop headless/batch OCR tooling
+
+For OCR regression/tuning work without a UI (uses the same models and
+pipeline as the viewer):
+
+```sh
+apps/desktop/build/AppDir/instantjpdict --headless IMAGE_OR_DIR...
+# optional: --vert / --hybrid, --batch-size N, --det-thresh F, --det-unclip F
+PPOCR_DUMP_LINES=1 apps/desktop/build/AppDir/instantjpdict --headless IMAGE...
+```
+
+Recognized line crops and `<stem>.txt` sidecars are written as
+`ocr_line_<stamp>_<id>.{png,txt}` in `$TMPDIR` (or `/tmp`).

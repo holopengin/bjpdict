@@ -89,6 +89,42 @@ pub fn desktop_capture_frame() -> Option<jp.app.ImageFrame> needs { DesktopBridg
     .Some(jp.app.ImageFrame { width: w, height: h, rgba: px })
 }
 
+/// Persistent inference log shared between the launcher (debug copy) and the
+/// separate viewer process (OCR happens there).
+pub fn desktop_infer_log_load(data_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = "${data_dir}/infer-log.txt"
+    let text: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+    let out: Vec<str> = []
+    match text {
+        .Some(raw) => {
+            for line in raw.split("\n") {
+                if line.len() > 0u64 { out.push(line.clone()) }
+            }
+            while out.len() > jp.app.INFER_LOG_CAP {
+                out.drop_front(1u64)
+            }
+        }
+        .None => (),
+    }
+    out
+}
+
+pub fn desktop_infer_log_append(data_dir: str, line: str) needs { std.sys.Fs } {
+    let lines = desktop_infer_log_load(data_dir.clone())
+    lines.push(line.clone())
+    while lines.len() > jp.app.INFER_LOG_CAP {
+        lines.drop_front(1u64)
+    }
+    let body = std.text.join(lines, "\n")
+    try {
+        let _ = std.sys.Fs.make_dir_all(data_dir.clone())?
+        let bytes = db_bytes(body)
+        std.sys.Fs.write("${data_dir}/infer-log.txt", bytes)?
+    } catch {
+        _ => (),
+    }
+}
+
 pub fn desktop_save_frame_png(path: str, frame: jp.app.ImageFrame) -> bool needs { DesktopBridge } {
     let p = db_bytes(path.clone())
     DesktopBridge.save_png(p.view_of(), frame.width, frame.height, frame.rgba.view_of()) != 0
@@ -324,5 +360,23 @@ test "desktop asset/data path helpers resolve APPDIR and data dir" {
         std.sys.Env.Test.set("APPDIR", "/app")
         std.sys.Fs.make_dir_all("/app/assets")?
         assert desktop_asset_dir() == "/app/assets"
+    }
+}
+
+test "desktop inference log persists bounded lines across launches" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert desktop_infer_log_load("/data").len() == 0u64
+        desktop_infer_log_append("/data", "first".clone())
+        desktop_infer_log_append("/data", "second".clone())
+        let lines = desktop_infer_log_load("/data")
+        assert lines == ["first".clone(), "second".clone()]
+        let i: u64 = 0u64
+        while i < 401u64 {
+            desktop_infer_log_append("/data", "line-${i}".clone())
+            i += 1u64
+        }
+        let capped = desktop_infer_log_load("/data")
+        assert capped.len() == 400u64 && capped[399u64] == "line-400"
     }
 }

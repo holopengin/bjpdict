@@ -474,3 +474,21 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   through the line breaker and flex-shrunk text runs wrapped inside their own
   boxes instead. Compute the card width from the viewport minus safe-area
   padding (like the shared desktop screen) and pass that consistently.
+
+
+## Backlog tooling + inference log pass (2026-12-31)
+
+- Implemented the legacy PC headless/batch OCR CLI on the Blood desktop host:
+  `--headless`/`-h` over image files or directories, `--vert`, `--hybrid`,
+  `--batch-size`, `--font`, `--det-thresh`, `--det-unclip`, line-crop + sidecar
+  samples in the temp directory and `PPOCR_DUMP_LINES=1` `[LINE]` records.
+- Implemented the shared bounded inference log (400 lines, dropped counter):
+  Android OCR result handling appends real box/line/char/timing/tuning
+  diagnostics; the desktop viewer persists diagnostics to
+  `data/infer-log.txt` and the launcher refreshes the Debug Settings log when
+  opened. `Copy inference log` now copies actual diagnostics.
+- Filed backlog issues #10 (native JXL), #11 (rotated glyphs, high priority),
+  #12 (drag-drop), #13 (visual goldens), #14 (performance, high priority), #15
+  (live camera viewfinder).
+- Updated legacy repo READMEs with deprecation notices pointing to
+  https://github.com/holopengin/bjpdict.

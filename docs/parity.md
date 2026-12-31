@@ -52,9 +52,9 @@ Escape backs out of launcher modals/wizard like the Rust frontend.
 Deferred/non-blocking:
 
 - Pixel/visual screenshot goldens (unified adaptive UI is the target; goldens
-  stay non-release-blocking for now).
+  stay non-release-blocking for now; backlog #13).
 - Rotated/tilted glyph transforms on the Blood `v0.0.26` paint API (axis-aligned
-  glyph rendering is the current fallback).
+  glyph rendering is the current fallback; high-priority backlog #11).
 - Screen-text/accessibility-tree mode was intentionally dropped (historical
   experiment; the experimental core/UI path was removed).
 
@@ -70,7 +70,8 @@ long-press copy event, share/copy effects, TFLite-free ncnn OCR assets.
 Explicitly deferred or simplified (documented by ADR 0002):
 
 - Full CameraX live viewfinder, crosshair reticle, orientation lock and focus
-  controls; the system camera intent handoff is the supported camera path.
+  controls; the system camera intent handoff is the supported camera path
+  (backlog #15).
 - Share images now decode with EXIF orientation and keep a sampled base image;
   the shared overlay renders rotate controls that re-rotate and re-run OCR
   while Activity configuration changes refit the existing layout without a
@@ -100,8 +101,13 @@ launcher UI (shortcut status, one-click setup, command copy and KDE Keyboard
 Shortcuts opener focused on the InstantJPDict component), clipboard
 (`wl-copy`/`xclip`/`xsel`), zenity/kdialog pickers, curl downloader, external
 image converter fallback, PNG capture writer,
-`--help`/`--capture`/`--setup-capture`/image path CLI, stable-path `AppRun`
-copy and AppImage packaging. Desktop OCR viewer controls match the Rust
+`--help`/`--capture`/`--setup-capture`/image path CLI plus legacy headless/batch
+OCR tooling (`--headless`, `--vert`, `--hybrid`, `--batch-size`,
+`--det-thresh`, `--det-unclip`, temp line crops/sidecars and
+`PPOCR_DUMP_LINES` records), stable-path `AppRun` copy and AppImage packaging.
+Debug Settings copies a live bounded inference log: Android appends OCR
+diagnostics in-process while the desktop viewer persists them to
+`infer-log.txt` for the launcher debug screen. Desktop OCR viewer controls match the Rust
 reference: mouse pan/zoom/right-click and long-press copy menu, full keyboard
 navigation/confirm/back/scroll/tuning/search shortcuts, and Escape on the
 launcher. Desktop intentionally differs from mobile on background taps:
@@ -114,16 +120,17 @@ new keyboard/mouse control paths in headless UI tests.
 Explicitly deferred or simplified:
 
 - Drag-and-drop image open: the Blood desktop shell does not expose a host
-  file-drop hook; the file picker is the supported path.
+  file-drop hook; the file picker is the supported path (backlog #12).
 - JXL is skipped for now; if an external converter (`djxl`/ImageMagick) is
-  installed it is used as a fallback, otherwise decode fails clearly.
+  installed it is used as a fallback, otherwise decode fails clearly (backlog
+  #10, depends on anomalyco/blood#3844).
 - Feedback opens a `mailto:` link through the platform opener; native crash
   capture remains Android-only.
 - Visual layout/font goldens and drag-drop remain for the maintainer's
   Bazzite/physical-device review; Wayland/KDE capture, shortcut activation,
   KCM focus and AppImage launch have been smoke-tested on Bazzite.
 - Performance hill-climbing (startup/frame/OCR latency) is deferred; only
-  obvious issues are fixed.
+  obvious issues are fixed (high-priority backlog #14).
 
 ## Release handoff
 
