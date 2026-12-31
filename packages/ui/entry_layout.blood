@@ -222,3 +222,28 @@ test "tag colours follow the mobile semantic palette" {
     assert tag_color("jlpt-n5", theme) == tag_colors(theme).meta
     assert tag_color("other", theme) == tag_colors(theme).default
 }
+
+test "jitendex ruby example wraps within manual card width" {
+    let nodes: Vec<jp.core.DefinitionNode> = [
+        .Text("あなたのサイトは、".clone()),
+        .Ruby { term: "猫".clone(), reading: "ねこ".clone() },
+        .Text("に".clone()),
+        .Ruby { term: "興".clone(), reading: "きょう".clone() },
+        .Ruby { term: "味".clone(), reading: "み".clone() },
+        .Text("のある".clone()),
+        .Ruby { term: "人".clone(), reading: "ひと".clone() },
+        .Ruby { term: "達".clone(), reading: "たち".clone() },
+        .Text("にとって".clone()),
+        .Ruby { term: "魅".clone(), reading: "み".clone() },
+        .Ruby { term: "力".clone(), reading: "りょく".clone() },
+        .Ruby { term: "的".clone(), reading: "てき".clone() },
+        .Text("です。".clone()),
+    ]
+    let lines = wrap_inline_cells(inline_cells(nodes.view_of()), 305.0)
+    assert lines.len() == 2u64
+    for line in lines {
+        let w: f32 = 0.0
+        for cell in line { w += inline_cell_width(cell.clone()) }
+        assert w <= 305.0
+    }
+}

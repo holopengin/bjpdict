@@ -465,3 +465,12 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
 - FTS candidate fetch and scan candidate SQL now order/limit by dictionary
   priority before popularity/match position, so the 2000-row candidate cap no
   longer drops higher-priority dictionaries.
+
+
+## Android manual card width fix (2026-12-31)
+
+- Android's custom manual screen was passing the scroll view's unconstrained
+  width into `manual_result_card`, so structured example rows never wrapped
+  through the line breaker and flex-shrunk text runs wrapped inside their own
+  boxes instead. Compute the card width from the viewport minus safe-area
+  padding (like the shared desktop screen) and pass that consistently.

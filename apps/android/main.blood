@@ -369,11 +369,19 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
     let theme = jp.ui.app_theme(s.app.dark)
     let accent = jp.ui.app_accent(0u64, s.app.dark)
     let bloody = s.app.settings.bloody_ui
+    let left_pad = 16.0 + s.insets[1]
+    let right_pad = 16.0 + s.insets[3]
+    let raw_w = v.width()
+    let body_w = if raw_w > left_pad + right_pad + 1.0 {
+        raw_w - left_pad - right_pad
+    } else {
+        1.0
+    }
     let root_st = v.style(ui.Style {
         bg: .Some(theme.bg),
         pad: ui.Insets {
-            left: 16.0 + s.insets[1],
-            right: 16.0 + s.insets[3],
+            left: left_pad,
+            right: right_pad,
             top: 10.0 + s.insets[0],
             bottom: 12.0 + std.f32.max(s.insets[2], s.keyboard_inset),
         },
@@ -479,10 +487,9 @@ pub fn android_manual_draw(s: HomeModel, mut v: ui.View<jp.ui.AppAction>) {
             v.text("manual-empty", "No results found", ts)
         }
         v.scroll("manual-results", ui.Box { w: .Fill, h: .Fill, min_h: 0.0, gap: 10.0 }, |mut v| {
-            let card_w = v.width()
             let idx: u64 = 0u64
             for entry in s.app.manual.results {
-                jp.ui.manual_result_card(mut v, idx, entry, theme, card_w)
+                jp.ui.manual_result_card(mut v, idx, entry, theme, body_w)
                 idx += 1u64
             }
         })
