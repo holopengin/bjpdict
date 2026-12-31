@@ -633,7 +633,7 @@ priv fn oc_box_close(b: jp.core.BoundingBox, val: std.json.Value, tol: f64) -> b
 
 @timeout(secs: 180)
 test "ocr conformance: recognition" {
-    provide { std.sys.SystemFs, OcrNative } {
+    provide { std.sys.SystemFs, OcrNative, std.tasks.Tasks.Deterministic } {
         let cases = oc_case_ids("recognition")?
         assert cases.len() == 9u64
         let Some(models) = OcrModels.load("assets") else { assert false; return }

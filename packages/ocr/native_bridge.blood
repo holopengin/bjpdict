@@ -2,8 +2,9 @@
 /// Handles are opaque u64 values; all result buffers are caller-owned.
 namespace jp.ocr
 
-pub extern service OcrNative {
+pub shareable extern service OcrNative {
     fn bj_atan2f(y: f32, x: f32) -> f32 = "bj_atan2f"
+    fn bj_ocr_default_rec_threads() -> i32 = "bj_ocr_default_rec_threads"
     fn bj_ppocr_rec_create(param: [u8], bin: [u8], target_w: i32, threads: i32) -> u64 = "bj_ppocr_rec_create"
     fn bj_ppocr_rec_destroy(handle: u64) = "bj_ppocr_rec_destroy"
     fn bj_ppocr_rec_top_k() -> i32 = "bj_ppocr_rec_top_k"
@@ -12,6 +13,12 @@ pub extern service OcrNative {
     fn bj_ppocr_det_create(param: [u8], bin: [u8]) -> u64 = "bj_ppocr_det_create"
     fn bj_ppocr_det_destroy(handle: u64) = "bj_ppocr_det_destroy"
     fn bj_ppocr_det_infer(handle: u64, data: [f32], w: i32, h: i32, mut out: [f32]) -> i64 = "bj_ppocr_det_infer"
+    fn bj_ocr_det_infer_rgba(handle: u64, rgba: [u8], sw: i32, sh: i32, resize_w: i32, resize_h: i32, model_size: i32, left: f32, top: f32, mut out: [f32]) -> i64 = "bj_ocr_det_infer_rgba"
+    fn bj_ocr_rec_build_input(rgba: [u8], sw: i32, sh: i32, target_w: i32, model_w: i32, mut out: [f32]) -> i64 = "bj_ocr_rec_build_input"
+    fn bj_ocr_crop_rgba(src: [u8], sw: i32, sh: i32, x: i32, y: i32, w: i32, h: i32, mut out: [u8]) -> i64 = "bj_ocr_crop_rgba"
+    fn bj_ocr_rotate270_rgba(src: [u8], sw: i32, sh: i32, mut out: [u8]) -> i64 = "bj_ocr_rotate270_rgba"
+    fn bj_ocr_luminance_rgba(src: [u8], w: i32, h: i32, mut out: [f32]) -> i64 = "bj_ocr_luminance_rgba"
+    fn bj_ocr_warp_quad_rgba(src: [u8], sw: i32, sh: i32, ox: f32, oy: f32, xax: f32, xay: f32, yax: f32, yay: f32, qw: f32, qh: f32, mut out: [u8]) -> i64 = "bj_ocr_warp_quad_rgba"
     fn bj_kana_create(param: [u8], bin: [u8]) -> u64 = "bj_kana_create"
     fn bj_kana_destroy(handle: u64) = "bj_kana_destroy"
     fn bj_kana_logits(handle: u64, win: [i32], bases: [i32], n: i32, mut out: [f32]) -> i64 = "bj_kana_logits"

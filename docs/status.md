@@ -492,3 +492,24 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   (live camera viewfinder).
 - Updated legacy repo READMEs with deprecation notices pointing to
   https://github.com/holopengin/bjpdict.
+
+
+## OCR latency pass (issue #14, 2026-12-31)
+
+- Moved the hot detection/recognition pixel work into the native bridge
+  (`native/ocr_bridge/ocr_bridge.cpp`), bit-identical to the Blood reference
+  paths: RGBA Triangle resize + letterbox + ImageNet normalisation for
+  detection, recognition input resize/gray normalisation, crop, rotate/bilinear
+  quad warp, and luminance. Conformance output is byte-identical across the
+  whole recognition corpus.
+- Detection now uses up to 6 native threads on desktop (Android keeps the
+  tuned 2-thread fp16 path). Recognition boxes run in parallel through
+  `std.tasks.par_map_dynamic` with one ncnn thread per line instead of
+  sequential lines with contended threads.
+- Removed full-frame image clones from detection/recognition/headless sample
+  saving via view-based APIs; cropping rotated/straight line samples no longer
+  copies the source image per line.
+- Headless output now reports line-recognition timing separately and the
+  worker count. On the 3597×3333 photo corpus, OCR detection+recognition fell
+  from ~5.7 s total to ~1.0 s; typical 1080×2400 phone UI screenshots dropped
+  from ~3.0 s to ~0.9 s (measurements include the first native ncnn warm-up).

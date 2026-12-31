@@ -89,9 +89,17 @@ pub fn infer_resized(
     let model_w = ((target_w + 7u32) / 8u32) * 8u32
     let seq_len = (model_w / 8u32).to_u64()
     let step_px = src.w.to_f32() * 8.0f32 / target_w.to_f32()
-    let resized = resize_triangle(src, target_w, REC_TARGET_H)
-    let rgb = resized.to_rgb()
-    let input = build_rec_input(rgb.view_of(), target_w, REC_TARGET_H, model_w)
+    let hw = REC_TARGET_H.to_u64() * model_w.to_u64()
+    let input: Vec<f32> = Vec.filled<f32>(3u64 * hw, 0.0f32)
+    let filled = OcrNative.bj_ocr_rec_build_input(
+        src.pixels.view_of(),
+        src.w.to_i32(),
+        src.h.to_i32(),
+        target_w.to_i32(),
+        model_w.to_i32(),
+        mut input.view_of_mut(),
+    )
+    if filled < 0i64 { return .None }
     let k_i32 = OcrNative.bj_ppocr_rec_top_k()
     let k = k_i32.to_u64()
     let topk_cap = seq_len * k * 2u64
@@ -516,9 +524,9 @@ priv fn stitch_long_line(
         let len = if max_chunk_len.to_i32() < rem { max_chunk_len.to_i32() } else { rem }
         if len < 16i32 { break }
         let chunk = if axis_x {
-            crop_imm(rotated.clone(), pos.to_u32(), 0u32, len.to_u32(), cross)
+            crop_imm_view(rotated.pixels.view_of(), rotated.w, rotated.h, pos.to_u32(), 0u32, len.to_u32(), cross)
         } else {
-            crop_imm(rotated.clone(), 0u32, pos.to_u32(), cross, len.to_u32())
+            crop_imm_view(rotated.pixels.view_of(), rotated.w, rotated.h, 0u32, pos.to_u32(), cross, len.to_u32())
         }
         let tw_raw = std.f32.round(len.to_f32() * REC_TARGET_H.to_f32() / cross.to_f32()).to_i32()
         let tw_clamped = if tw_raw < 4i32 { 4i32 } else if tw_raw > CHUNK_TARGET_MAX.to_i32() { CHUNK_TARGET_MAX.to_i32() } else { tw_raw }

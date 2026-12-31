@@ -5,7 +5,7 @@ Package {
     caps: []
     test_caps: [.Fs]
     ffi: .Some { value: Ffi {
-        symbols: ["bj_atan2f", "bj_ppocr_rec_create", "bj_ppocr_rec_destroy", "bj_ppocr_rec_top_k", "bj_ppocr_rec_infer", "bj_ppocr_rec_infer_topk", "bj_ppocr_det_create", "bj_ppocr_det_destroy", "bj_ppocr_det_infer", "bj_kana_create", "bj_kana_destroy", "bj_kana_logits"]
+        symbols: ["bj_atan2f", "bj_ocr_default_rec_threads", "bj_ppocr_rec_create", "bj_ppocr_rec_destroy", "bj_ppocr_rec_top_k", "bj_ppocr_rec_infer", "bj_ppocr_rec_infer_topk", "bj_ppocr_det_create", "bj_ppocr_det_destroy", "bj_ppocr_det_infer", "bj_ocr_det_infer_rgba", "bj_ocr_rec_build_input", "bj_ocr_crop_rgba", "bj_ocr_rotate270_rgba", "bj_ocr_luminance_rgba", "bj_ocr_warp_quad_rgba", "bj_kana_create", "bj_kana_destroy", "bj_kana_logits"]
         linux: Link {
             lib_dirs: ["native/lib/host"]
             libs: ["jpocrnative", "ncnn", "stdc++", "m", "gomp"]

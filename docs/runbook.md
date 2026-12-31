@@ -131,4 +131,6 @@ PPOCR_DUMP_LINES=1 apps/desktop/build/AppDir/instantjpdict --headless IMAGE...
 ```
 
 Recognized line crops and `<stem>.txt` sidecars are written as
-`ocr_line_<stamp>_<id>.{png,txt}` in `$TMPDIR` (or `/tmp`).
+`ocr_line_<stamp>_<id>.{png,txt}` in `$TMPDIR` (or `/tmp`). The headless output
+prints separate `Line detection` and `Line recognition` timings plus the task
+worker count (`BLOOD_THREADS` overrides the pool width).

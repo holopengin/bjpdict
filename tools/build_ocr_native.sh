@@ -39,7 +39,7 @@ else
 fi
 mkdir -p "$OUT" "$OBJ"
 [ -f "$NCNN_LIB/libncnn.a" ] || { echo "missing $NCNN_LIB/libncnn.a" >&2; exit 1; }
-COMMON="-std=c++17 -O2 -fPIC $OMP_FLAGS -I$NCNN_INC -I$ROOT/native/ppocr_ncnn -I$ROOT/native/kana_size"
+COMMON="-std=c++17 -O2 -fPIC -ffp-contract=off $OMP_FLAGS -I$NCNN_INC -I$ROOT/native/ppocr_ncnn -I$ROOT/native/kana_size"
 "$CXX" $COMMON -c "$ROOT/native/ocr_bridge/ocr_bridge.cpp" -o "$OBJ/ocr_bridge.o"
 "$CXX" $COMMON -c "$ROOT/native/ppocr_ncnn/ppocr_ncnn_core.cpp" -o "$OBJ/ppocr_ncnn_core.o"
 "$CXX" $COMMON -c "$ROOT/native/kana_size/kana_size_core.cpp" -o "$OBJ/kana_size_core.o"

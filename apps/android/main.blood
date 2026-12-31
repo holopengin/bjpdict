@@ -1750,7 +1750,7 @@ priv fn apply_ocr_result(mut state: AndroidHostState, handle: u64, blob: [u8]) {
 
 @export("blood_android_ocr_run")
 pub fn android_ocr_run(payload: [u8], host_handle: u64, token: u64) -> i32 {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, std.tasks.Tasks = std.tasks.PoolTasks } {
         let started = std.sys.Clock.now()
         let camera_capture = payload.len > 0u64 && payload[0u64] == 1u8
         let frame_bytes: [u8] = if payload.len > 1u64 { payload[1u64..payload.len] } else { [] }
@@ -1779,8 +1779,8 @@ pub fn android_ocr_run(payload: [u8], host_handle: u64, token: u64) -> i32 {
                 match models_opt {
                     .Some(models) => {
                         let img = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
-                        let pairs = jp.ocr.ocr_detect_lines_tuned(models.det, img, ocr_opts)
-                        let lines = jp.ocr.ocr_recognize_boxes_tuned(models, img, pairs.view_of(), ocr_opts)
+                        let pairs = jp.ocr.ocr_detect_lines_tuned_view(models.det, img.pixels.view_of(), img.w, img.h, ocr_opts)
+                        let lines = jp.ocr.ocr_recognize_boxes_view(models, img.pixels.view_of(), img.w, img.h, pairs.view_of(), ocr_opts)
                         models.close()
                         for dl in lines {
                             boxes.push(dl.bbox)

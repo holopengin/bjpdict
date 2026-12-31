@@ -180,53 +180,43 @@ pub fn resize_triangle(src: RgbaImage, nwidth: u32, nheight: u32) -> RgbaImage {
     RgbaImage { w: nwidth, h: nheight, pixels: out }
 }
 
-pub fn crop_imm(src: RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
-    let out: Vec<u8> = []
-    let yy: u32 = 0u32
-    while yy < h {
-        let sy = y + yy
-        let xx: u32 = 0u32
-        while xx < w {
-            let sx = x + xx
-            if sx < src.w && sy < src.h {
-                let p = (sy.to_u64() * src.w.to_u64() + sx.to_u64()) * 4u64
-                out.push(src.pixels[p])
-                out.push(src.pixels[p + 1u64])
-                out.push(src.pixels[p + 2u64])
-                out.push(src.pixels[p + 3u64])
-            } else {
-                out.push(0u8); out.push(0u8); out.push(0u8); out.push(0u8)
-            }
-            xx += 1u32
-        }
-        yy += 1u32
-    }
+pub fn crop_imm_view(
+    pixels: [u8],
+    sw: u32,
+    sh: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> RgbaImage needs { OcrNative } {
+    let out: Vec<u8> = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let _ = OcrNative.bj_ocr_crop_rgba(
+        pixels,
+        sw.to_i32(),
+        sh.to_i32(),
+        x.to_i32(),
+        y.to_i32(),
+        w.to_i32(),
+        h.to_i32(),
+        mut out.view_of_mut(),
+    )
     RgbaImage { w, h, pixels: out }
 }
 
-pub fn rotate270(src: RgbaImage) -> RgbaImage {
+pub fn crop_imm(src: RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage needs { OcrNative } {
+    crop_imm_view(src.pixels.view_of(), src.w, src.h, x, y, w, h)
+}
+
+pub fn rotate270(src: RgbaImage) -> RgbaImage needs { OcrNative } {
     let nw = src.h
     let nh = src.w
-    let out: Vec<u8> = []
-    let z: u64 = 0u64
-    while z < nw.to_u64() * nh.to_u64() * 4u64 { out.push(0u8); z += 1u64 }
-    let y: u32 = 0u32
-    while y < src.h {
-        let x: u32 = 0u32
-        while x < src.w {
-            // rotate270 clockwise (90° CCW): src(x,y) -> dst(y, w-1-x)
-            let dx = y
-            let dy = src.w - 1u32 - x
-            let sp = (y.to_u64() * src.w.to_u64() + x.to_u64()) * 4u64
-            let dp = (dy.to_u64() * nw.to_u64() + dx.to_u64()) * 4u64
-            out[dp] = src.pixels[sp]
-            out[dp + 1u64] = src.pixels[sp + 1u64]
-            out[dp + 2u64] = src.pixels[sp + 2u64]
-            out[dp + 3u64] = src.pixels[sp + 3u64]
-            x += 1u32
-        }
-        y += 1u32
-    }
+    let out: Vec<u8> = Vec.filled<u8>(nw.to_u64() * nh.to_u64() * 4u64, 0u8)
+    let _ = OcrNative.bj_ocr_rotate270_rgba(
+        src.pixels.view_of(),
+        src.w.to_i32(),
+        src.h.to_i32(),
+        mut out.view_of_mut(),
+    )
     RgbaImage { w: nw, h: nh, pixels: out }
 }
 
@@ -301,7 +291,12 @@ pub fn blit_filtered(mut dst: RgbaImage, src: RgbaImage, left: f32, top: f32) {
     }
 }
 
-pub fn warp_quad_crop(src: RgbaImage, quad: jp.core.RotatedBox) -> Option<RgbaImage> {
+pub fn warp_quad_crop_view(
+    pixels: [u8],
+    sw: u32,
+    sh: u32,
+    quad: jp.core.RotatedBox,
+) -> Option<RgbaImage> needs { OcrNative } {
     let wf = std.f32.max(std.f32.round(quad.w), 4.0)
     let hf = std.f32.max(std.f32.round(quad.h), 4.0)
     let w = wf.to_u32()
@@ -309,51 +304,41 @@ pub fn warp_quad_crop(src: RgbaImage, quad: jp.core.RotatedBox) -> Option<RgbaIm
     let xa = quad.x_axis()
     let ya = quad.y_axis()
     let origin = quad.origin()
-    let ox = origin.0
-    let oy = origin.1
-    let out: Vec<u8> = []
-    let z: u64 = 0u64
-    while z < w.to_u64() * h.to_u64() * 4u64 { out.push(0u8); z += 1u64 }
-    let y: u32 = 0u32
-    while y < h {
-        let x: u32 = 0u32
-        while x < w {
-            let dx = x.to_f32() + 0.5
-            let dy = y.to_f32() + 0.5
-            let lx = dx / w.to_f32() * quad.w
-            let ly = dy / h.to_f32() * quad.h
-            let sx = ox + lx * xa.0 + ly * ya.0
-            let sy = oy + lx * xa.1 + ly * ya.1
-            match sample_bilinear(src, sx, sy) {
-                .Some(px) => {
-                    let dp = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
-                    out[dp] = px[0]
-                    out[dp + 1u64] = px[1]
-                    out[dp + 2u64] = px[2]
-                    out[dp + 3u64] = px[3]
-                }
-                .None => (),
-            }
-            x += 1u32
-        }
-        y += 1u32
-    }
+    let out: Vec<u8> = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let _ = OcrNative.bj_ocr_warp_quad_rgba(
+        pixels,
+        sw.to_i32(),
+        sh.to_i32(),
+        origin.0,
+        origin.1,
+        xa.0,
+        xa.1,
+        ya.0,
+        ya.1,
+        quad.w,
+        quad.h,
+        mut out.view_of_mut(),
+    )
     .Some(RgbaImage { w, h, pixels: out })
+}
+
+pub fn warp_quad_crop(src: RgbaImage, quad: jp.core.RotatedBox) -> Option<RgbaImage> needs { OcrNative } {
+    warp_quad_crop_view(src.pixels.view_of(), src.w, src.h, quad)
 }
 
 /// RGBA8 -> luminance (channel mean in f32), matching char_placement's
 /// image-crate RGB channel mean ignoring alpha.
-pub fn luminance_from_rgba(img: RgbaImage) -> Vec<f32> {
-    let out: Vec<f32> = []
-    let n = img.w.to_u64() * img.h.to_u64()
-    let i: u64 = 0u64
-    while i < n {
-        let p = i * 4u64
-        let r = img.pixels[p].to_f32()
-        let g = img.pixels[p + 1u64].to_f32()
-        let b = img.pixels[p + 2u64].to_f32()
-        out.push((r + g + b) / 3.0)
-        i += 1u64
-    }
+pub fn luminance_from_rgba_view(pixels: [u8], w: u32, h: u32) -> Vec<f32> needs { OcrNative } {
+    let out: Vec<f32> = Vec.filled<f32>(w.to_u64() * h.to_u64(), 0.0f32)
+    let _ = OcrNative.bj_ocr_luminance_rgba(
+        pixels,
+        w.to_i32(),
+        h.to_i32(),
+        mut out.view_of_mut(),
+    )
     out
+}
+
+pub fn luminance_from_rgba(img: RgbaImage) -> Vec<f32> needs { OcrNative } {
+    luminance_from_rgba_view(img.pixels.view_of(), img.w, img.h)
 }

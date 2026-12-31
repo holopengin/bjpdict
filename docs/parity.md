@@ -129,8 +129,10 @@ Explicitly deferred or simplified:
 - Visual layout/font goldens and drag-drop remain for the maintainer's
   Bazzite/physical-device review; Wayland/KDE capture, shortcut activation,
   KCM focus and AppImage launch have been smoke-tested on Bazzite.
-- Performance hill-climbing (startup/frame/OCR latency) is deferred; only
-  obvious issues are fixed (high-priority backlog #14).
+- Performance hill-climbing (startup/frame/OCR latency) is tracked in
+  high-priority backlog #14; a first OCR detect/recognition latency pass landed
+  (native pixel preprocessing, parallel recognition boxes, desktop detection
+  threads, clone-free views), while startup/frame/memory profiling remain.
 
 ## Release handoff
 

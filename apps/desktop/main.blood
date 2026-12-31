@@ -310,16 +310,18 @@ priv fn desk_mode_label(mode: str) -> str {
 }
 
 priv fn desk_save_line_sample(
-    image: jp.ocr.RgbaImage,
+    image_pixels: [u8],
+    image_w: u32,
+    image_h: u32,
     dl: jp.ocr.DetectedLine,
     text: str,
     tmp_dir: str,
     stamp: u64,
     id: u64,
-) needs { std.sys.Fs, DesktopBridge } {
+) needs { std.sys.Fs, DesktopBridge, jp.ocr.OcrNative } {
     let crop_opt: Option<jp.ocr.RgbaImage> = match dl.quad.clone() {
         .Some(q) => {
-            if q.is_rotated() { jp.ocr.warp_quad_crop(image.clone(), q) } else { Option<jp.ocr.RgbaImage>.None }
+            if q.is_rotated() { jp.ocr.warp_quad_crop_view(image_pixels, image_w, image_h, q) } else { Option<jp.ocr.RgbaImage>.None }
         }
         .None => {
             let x0 = if dl.bbox.x > 0i32 { dl.bbox.x } else { 0i32 }
@@ -329,7 +331,7 @@ priv fn desk_save_line_sample(
             if w <= 0i32 || h <= 0i32 {
                 Option<jp.ocr.RgbaImage>.None
             } else {
-                .Some(jp.ocr.crop_imm(image.clone(), x0.to_u32(), y0.to_u32(), w.to_u32(), h.to_u32()))
+                .Some(jp.ocr.crop_imm_view(image_pixels, image_w, image_h, x0.to_u32(), y0.to_u32(), w.to_u32(), h.to_u32()))
             }
         }
     }
@@ -363,6 +365,7 @@ pub fn desktop_run_headless(opts: DesktopCliOptions) -> i32 needs {
     jp.app.ImageDecode,
     jp.ocr.OcrNative,
     DesktopBridge,
+    std.tasks.Tasks,
 } {
     let files = desk_expand_inputs(opts.image_paths.view_of())
     if files.len() == 0u64 {
@@ -393,7 +396,7 @@ pub fn desktop_run_headless(opts: DesktopCliOptions) -> i32 needs {
         return 1i32
     }
     let engine_ms = (std.sys.Clock.now() - engine_started) / 1_000_000u64
-    desk_print("[Batch] OCR engine created in ${engine_ms} ms\n")
+    desk_print("[Batch] OCR engine created in ${engine_ms} ms (workers=${std.tasks.Tasks.width()})\n")
     desk_print("Recognition mode: ${mode_label}, batch size: ${opts.batch_size}\n")
     let tmp_dir = desk_temp_dir()
     let _ = try { std.sys.Fs.make_dir_all(tmp_dir.clone())?; true } catch { _ => false }
@@ -408,11 +411,13 @@ pub fn desktop_run_headless(opts: DesktopCliOptions) -> i32 needs {
         }
         let image = jp.ocr.RgbaImage { w: frame.width, h: frame.height, pixels: frame.rgba.clone() }
         let t_img = std.sys.Clock.now()
-        let t_det = std.sys.Clock.now()
-        let pairs = jp.ocr.ocr_detect_lines_tuned(models.det, image.clone(), ocr_opts)
-        let det_ms = (std.sys.Clock.now() - t_det) / 1_000_000u64
+        let pairs = jp.ocr.ocr_detect_lines_tuned_view(models.det, image.pixels.view_of(), image.w, image.h, ocr_opts)
+        let det_ms = (std.sys.Clock.now() - t_img) / 1_000_000u64
         desk_print("[OCR timing] Line detection:       ${det_ms} ms (${pairs.len()} boxes)\n")
-        let recognized = jp.ocr.ocr_recognize_boxes_tuned(models, image.clone(), pairs.view_of(), ocr_opts)
+        let t_rec = std.sys.Clock.now()
+        let recognized = jp.ocr.ocr_recognize_boxes_view(models, image.pixels.view_of(), image.w, image.h, pairs.view_of(), ocr_opts)
+        let rec_ms = (std.sys.Clock.now() - t_rec) / 1_000_000u64
+        desk_print("[OCR timing] Line recognition:     ${rec_ms} ms (${recognized.len()} lines)\n")
         for dl in recognized {
             let line_opt = dl.line.clone()
             match line_opt {
@@ -423,7 +428,7 @@ pub fn desktop_run_headless(opts: DesktopCliOptions) -> i32 needs {
                         let vert: u8 = if lr.is_vertical { 1u8 } else { 0u8 }
                         desk_print("[LINE] i=${dl.idx} x=${dl.bbox.x} y=${dl.bbox.y} w=${dl.bbox.w} h=${dl.bbox.h} vert=${vert} conf=${conf} text=${text}\n")
                     }
-                    desk_save_line_sample(image.clone(), dl.clone(), text.clone(), tmp_dir.clone(), stamp, line_id)
+                    desk_save_line_sample(image.pixels.view_of(), image.w, image.h, dl.clone(), text.clone(), tmp_dir.clone(), stamp, line_id)
                     line_id += 1u64
                 }
                 .None => (),
@@ -1727,6 +1732,7 @@ fn desktop_ocr_frame(
     std.sys.Clock,
     jp.app.AppPlatform,
     jp.ocr.OcrNative,
+    std.tasks.Tasks,
 } {
     let started = std.sys.Clock.now()
     let base_dir = jp.app.AppPlatform.asset_dir()
@@ -1748,8 +1754,8 @@ fn desktop_ocr_frame(
                 rec_squish: tuning.rec_squish,
                 box_placement_cap: tuning.box_placement_cap,
             }
-            let pairs = jp.ocr.ocr_detect_lines_tuned(models.det, img, ocr_opts)
-            let recognized = jp.ocr.ocr_recognize_boxes_tuned(models, img, pairs.view_of(), ocr_opts)
+            let pairs = jp.ocr.ocr_detect_lines_tuned_view(models.det, img.pixels.view_of(), img.w, img.h, ocr_opts)
+            let recognized = jp.ocr.ocr_recognize_boxes_view(models, img.pixels.view_of(), img.w, img.h, pairs.view_of(), ocr_opts)
             models.close()
             for dl in recognized {
                 boxes.push(dl.bbox)
@@ -1799,6 +1805,7 @@ fn viewer_state_for(frame: jp.app.ImageFrame, settings: jp.data.AppSettings) -> 
     std.sys.Clock,
     jp.app.AppPlatform,
     jp.ocr.OcrNative,
+    std.tasks.Tasks,
 } {
     let c = jp.app.overlay_controller_new(frame.width, frame.height, VIEWER_W, VIEWER_H)
     let c = jp.app.overlay_controller_apply_settings(c, settings.clone(), true, 1.0, 0.0)
@@ -1864,6 +1871,7 @@ fn viewer_retune(frame: jp.app.ImageFrame, state: ViewerState) -> ViewerState ne
     std.sys.Clock,
     jp.app.AppPlatform,
     jp.ocr.OcrNative,
+    std.tasks.Tasks,
 } {
     let next = state.clone()
     if !next.det_retune_pending { return next }
