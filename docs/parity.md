@@ -7,7 +7,10 @@ Status as of 2026-12-26. Scope decisions are recorded in
 
 - Core/data/dictionary/OCR logic: **48 / 48** conformance cases (including
   recognition **330 / 330** lines exact to the Rust/ncnn baseline); workspace
-  tests **344** passing.
+  tests **358** passing on Blood 0.0.29. Kana-size inference now runs through
+  the pure-Blood BloodSpark model (`packages/ocr/kana_bloodspark.blood`) with
+  parity to ncnn (`2.9e-6` max logit diff) and the native ncnn path retained
+  as fallback.
 - English→Japanese gloss search uses the prebuilt plain-gloss index/FTS path
   with prepared point fetches; rare substring queries fall back to a plain
   gloss scan. Results follow the manager's dictionary priority order first,

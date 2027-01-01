@@ -513,3 +513,35 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   worker count. On the 3597×3333 photo corpus, OCR detection+recognition fell
   from ~5.7 s total to ~1.0 s; typical 1080×2400 phone UI screenshots dropped
   from ~3.0 s to ~0.9 s (measurements include the first native ncnn warm-up).
+
+
+## OCR kana-size BloodSpark port (2027-01-01)
+
+- Investigated `gl00mt1t4n/bloodspark` v0.2.0 (`1893aced0e3736bed0bd7a89d49bca10c5aaac5b`,
+  MIT, pure Blood tensor/autograd/NN on single-threaded CPU f32/f64, no FFI).
+  Added it as a pinned `.Git` dependency of `jp.ocr` and recorded the MIT
+  licence text, notice row and generated licence index. The dependency is
+  granted `.Fs` and `.Random` because its flat root API also exposes checkpoint
+  and random-init helpers; bjpdict only calls its pure tensor/layer functions
+  (no capability needs in our wrappers).
+- Ported the complete 17-layer kana-size model (`assets/kana_size/nb_all.*`)
+  to pure Blood over BloodSpark in `packages/ocr/kana_bloodspark.blood`: direct
+  parser for the ncnn weight stream (MemoryData int32 pos index, tagged fp32
+  weights, untagged biases), Embedding lookups, concat/permute, Conv1D+ReLU via
+  tap-im2col + `bloodspark.matmul`, max-over-time, base embedding, and two
+  Linear layers, batched across candidate windows. `OcrModels.load` loads it
+  alongside the native ncnn kana handle; `apply_kana_correction_default` uses
+  the BloodSpark model and falls back to ncnn if parsing/inference fails.
+- Parity: all 16 candidate windows across six Japanese test texts match ncnn
+  within `2.9e-6` max abs logit difference; corrected text equals native on all
+  tested lines; OCR conformance recognition and headless `[LINE]` output on
+  four corpus images (147 lines) match the pre-port baseline exactly. Release
+  headless line-recognition timing on `phone-ui-1.png` (44 lines) stays within
+  run noise (444-524 ms patched vs 544-583 ms baseline in sequential runs).
+- Validation on Blood 0.0.29: `blood check`, 358 workspace tests passing
+  (0 failed), desktop release build, Android arm64 cdylib build, asset and
+  licence-index checks.
+- Blockers for a det/rec port: BloodSpark 0.2.0 has no Conv2d/depthwise/
+  Deconv/Pooling/Interp/SDPA or integer/fp16 ops, no ONNX/safetensors/ncnn
+  weight loader, and is single-threaded CPU f32/f64 only. PP-OCRv6 det/rec
+  remain on the shared ncnn cores; kana-size is the feasible complete port.
