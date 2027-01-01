@@ -1,4 +1,4 @@
-PP-OCRv6 small (PaddleOCR det + rec) — vendored, do not edit by hand.
+PP-OCRv6 small (PaddleOCR det + rec) — vendored source weights, locally converted/fused params.
 
 Licence    : Apache-2.0 (see licenses/texts/apache-2.0.txt)
 Copyright  : PaddlePaddle Authors
@@ -9,10 +9,22 @@ Sources (Hugging Face, both declaring license: apache-2.0):
   rec  : https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_safetensors
          revision fe049fb103f57443fe8840c54ed06b702f3c1de5  (license=apache-2.0)
 
+Local ncnn artifacts:
+  det.param      Repo-local graph fusion of the converted det weights: the 13
+                 standalone fast-GELU (0=1) layers are folded into their
+                 Convolution producer as fused activation 9=7, and 8 no-op SE
+                 Reshape (0=1 1=1 2=-1) layers are removed. det.bin unchanged.
+  rec_dyn.param  Repo-local graph fusion of the dynamic-width int8 rec graph:
+                 Squeeze(squeeze_119) is folded into transpose_123
+                 (Permute 0=5), and 5 no-op SE Reshape layers are removed.
+                 rec_dyn.bin unchanged.
+  Both .param rewrites are reproducible from the unfused ncnn params with
+  tools/fuse_ocr_models.py. Weights and these derived files remain Apache-2.0.
+
 Files (SHA-256):
-  det.bin           4929604 B  b989916dd073fc233a82943865eeeb0de7d09f1c3fbd4a5dea350c12214d0bde
-  det.param           19352 B  3685cfb21ad05399cce41b666c523ce929e049a5a0da4b29b34512b6ec532300
-  rec_dyn.bin       4723112 B  fe129a98b2ed44e2bff8876349c9c0bba823c6fc84b45e91b321f150c98eb944
-  rec_dyn.param        7925 B  8fdbaa773347696c298e53dd1705c21799866c4375ab4dfbe13b6360efdbd178
-  rec_remap.txt       71978 B  7282547d4ff9fef9c4b4295b92019b5baae786ba7cdeb685660ebe2a6b54cd2e
-  vocab.json         131073 B  46f800890c516f8a4e9e9d690f1ef9dc8d36782333463363d80307d572acb8be
+  det.bin            4929604 B  b989916dd073fc233a82943865eeeb0de7d09f1c3fbd4a5dea350c12214d0bde
+  det.param            12129 B  3b01b3145dc8bf2d30e1149fd2d6d47df35df329096e7ff91a17c7e797af181e
+  rec_dyn.bin        4723112 B  fe129a98b2ed44e2bff8876349c9c0bba823c6fc84b45e91b321f150c98eb944
+  rec_dyn.param         7657 B  c50b5cb06b30370d6b7fea99b52a77b4cb245778ba66b1f7496fd38ff14e6050
+  rec_remap.txt        71978 B  7282547d4ff9fef9c4b4295b92019b5baae786ba7cdeb685660ebe2a6b54cd2e
+  vocab.json          131073 B  46f800890c516f8a4e9e9d690f1ef9dc8d36782333463363d80307d572acb8be

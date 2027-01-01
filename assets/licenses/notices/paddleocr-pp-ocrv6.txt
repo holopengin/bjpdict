@@ -18,10 +18,13 @@ Provenance
   upstream project: https://github.com/PaddlePaddle/PaddleOCR (Apache-2.0)
 
 The shipped `.param`/`.bin` files are not the upstream artifacts: they were
-converted to ncnn with pnnx (see docs/ncnn-conversion.md) and the rec graph was
-further reworked into one dynamic-width model by tools/make_rec_dyn.py. Conversion
-of Apache-2.0 weights is permitted by the licence; the model weights and these
-derived files remain under Apache-2.0, and this notice travels with them.
+converted to ncnn with pnnx (see docs/ncnn-conversion.md), the rec graph was
+further reworked into one dynamic-width model by tools/make_rec_dyn.py, and the
+graph was locally fused (det Conv->GELU, no-op SE Reshape removal, rec Squeeze
+folded into Permute) by tools/fuse_ocr_models.py with no weight changes.
+Conversion of Apache-2.0 weights is permitted by the licence; the model weights
+and these derived files remain under Apache-2.0, and this notice travels with
+them.
 
 Where the licence was verified
 ------------------------------
