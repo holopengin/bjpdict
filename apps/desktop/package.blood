@@ -5,12 +5,12 @@ Package {
     name: "jp.desktop"
     version: "0.1.0"
     entry: "jp.desktop.main"
-    caps: [.Clock, .Fs, .Stdio, .Env, .Process, .Scheduler]
-    test_caps: [.Clock, .Fs, .Stdio, .Env, .Process, .Scheduler]
+    caps: [.Clock, .Fs, .Stdio, .Env, .Process, .Scheduler, .Random]
+    test_caps: [.Clock, .Fs, .Stdio, .Env, .Process, .Scheduler, .Random]
     deps: [
-        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
+        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio, .Random], allow_ffi: true },
         Dep { name: "jp.core" },
-        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio, .Random] },
         Dep { name: "jp.ocr", allow_ffi: true },
         Dep { name: "jp.ui" },
         Dep {

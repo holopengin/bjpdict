@@ -4,12 +4,12 @@ Package {
     name: "jp.android"
     version: "0.1.0"
     entry: "jp.android.main"
-    caps: [.Clock, .Fs, .Stdio, .Scheduler]
-    test_caps: [.Clock, .Fs, .Stdio, .Scheduler]
+    caps: [.Clock, .Fs, .Stdio, .Scheduler, .Random]
+    test_caps: [.Clock, .Fs, .Stdio, .Scheduler, .Random]
     deps: [
-        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio, .Scheduler], allow_ffi: true },
+        Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio, .Scheduler, .Random], allow_ffi: true },
         Dep { name: "jp.core" },
-        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio, .Scheduler] },
+        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio, .Scheduler, .Random] },
         Dep { name: "jp.ocr", allow_ffi: true },
         Dep { name: "jp.ui" },
         Dep {

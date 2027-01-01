@@ -4,10 +4,10 @@ Package {
     name: "jp.probe"
     version: "0.1.0"
     entry: "jp.probe.main"
-    caps: [.Clock, .Fs, .Stdio, .Env]
-    test_caps: [.Clock, .Fs, .Stdio, .Env]
+    caps: [.Clock, .Fs, .Stdio, .Env, .Random]
+    test_caps: [.Clock, .Fs, .Stdio, .Env, .Random]
     deps: [
         Dep { name: "jp.core" },
-        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio, .Random] },
     ]
 }
