@@ -152,6 +152,15 @@ pub fn debug_tuning_rows() -> Vec<TuningRow> {
         is_int: false,
     })
     rows.push(TuningRow {
+        label: "OVERLAY_BACKGROUND_DIM".clone(),
+        key: "overlay_background_dim".clone(),
+        default_value: 0.2,
+        min: 0.0,
+        max: 1.0,
+        step: 0.05,
+        is_int: false,
+    })
+    rows.push(TuningRow {
         label: "CROSSHAIR_GAP".clone(),
         key: "crosshair_gap".clone(),
         default_value: 0.02,
@@ -208,6 +217,7 @@ pub fn tuning_current(s: AppState, key: str) -> f32 {
     if key == "x_overlap" { return t.x_overlap }
     if key == "rec_squish" { return t.rec_squish }
     if key == "overlay_screenshot_alpha" { return s.settings.overlay_screenshot_alpha }
+    if key == "overlay_background_dim" { return s.settings.overlay_background_dim }
     if key == "crosshair_gap" { return t.crosshair_gap }
     if key == "det_long_side" { return t.det_long_side.to_f32() }
     if key == "gamepad_delay_ms" { return s.settings.gamepad.delay_ms.to_f32() }
@@ -340,6 +350,7 @@ pub fn app_debug_click(
                     crosshair_gap: defaults.ocr_tuning.crosshair_gap,
                 },
                 overlay_screenshot_alpha: defaults.overlay_screenshot_alpha,
+                overlay_background_dim: defaults.overlay_background_dim,
                 double_tap_zoom: defaults.double_tap_zoom,
                 blank_gaps: defaults.blank_gaps,
                 furigana_filter: defaults.furigana_filter,
@@ -415,6 +426,10 @@ fn apply_tuning(settings: jp.data.AppSettings, key: str, value: f32) -> jp.data.
     if key == "overlay_screenshot_alpha" {
         let clamped = if value < 0.1 { 0.1 } else if value > 1.0 { 1.0 } else { value }
         return jp.data.AppSettings { overlay_screenshot_alpha: clamped, ..settings.clone() }
+    }
+    if key == "overlay_background_dim" {
+        let clamped = if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+        return jp.data.AppSettings { overlay_background_dim: clamped, ..settings.clone() }
     }
     if key == "crosshair_gap" {
         t.crosshair_gap = value
@@ -597,9 +612,10 @@ pub fn app_licenses_click(s: AppState, id: str) -> AppState needs { AppPlatform 
 }
 
 test "tuning rows match the shipped debug defaults and formatting" {
-    assert debug_tuning_rows().len() == 6u64
+    assert debug_tuning_rows().len() == 7u64
     assert format_tuning(0.25, false, 0.01) == "0.25"
     assert format_tuning(0.7, false, 0.05) == "0.70"
+    assert format_tuning(0.2, false, 0.05) == "0.20"
     assert format_tuning(0.005, false, 0.005) == "0.005"
     assert format_tuning(960.0, true, 1.0) == "960"
     assert layout_label(false) == "Layout: A/B (Xbox)"
@@ -661,8 +677,11 @@ test "gamepad and debug actions clamp and reset settings" {
     assert s.settings.double_tap_zoom
     let (s, _) = app_debug_click(s, "debug:tuning:det_thresh".clone(), true, 5.0)
     assert s.settings.ocr_tuning.det_thresh == 0.95
+    let (s, _) = app_debug_click(s, "debug:tuning:overlay_background_dim".clone(), true, 0.8)
+    assert s.settings.overlay_background_dim == 0.8
     let (s, _) = app_debug_click(s, "debug:resetAll".clone(), false, 0.0)
     assert s.settings.ocr_tuning.det_thresh == 0.25
+    assert s.settings.overlay_background_dim == 0.2
     assert !s.settings.double_tap_zoom
     assert s.toast == .Some("All tuning reset to defaults")
 }

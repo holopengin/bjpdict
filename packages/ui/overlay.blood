@@ -125,6 +125,9 @@ pub struct OverlayLayout {
     /// Accessibility-service overlays render on a translucent Android surface
     /// over the live app, rather than an opaque backdrop.
     pub translucent: bool = false
+    /// Black dimming over the mobile overlay background (0 = off; desktop
+    /// viewer leaves this at 0).
+    pub background_dim: f32 = 0.0
     /// Bloody UI easter egg: accent controls drip blood.
     pub bloody_ui: bool = false
     /// Accessibility-button blood wave/wipe overlay.
@@ -520,6 +523,21 @@ pub fn overlay_view(
                     v.rect("overlay-empty-bg", ui.Box { w: .Fixed { pt: vp_w }, h: .Fixed { pt: vp_h }, style: empty_st })
                 }
             }
+        }
+
+        // Mobile overlay background dimming: darken the captured/live backdrop
+        // so opening the overlay is visually unmistakable. Desktop leaves
+        // background_dim at 0.
+        if layout.background_dim > 0.0 {
+            let dim_raw = if layout.background_dim > 1.0 { 1.0 } else { layout.background_dim }
+            let dim_st = v.style(ui.Style {
+                bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, dim_raw)),
+            })
+            v.rect("overlay-background-dim", ui.Box {
+                w: .Fixed { pt: vp_w },
+                h: .Fixed { pt: vp_h },
+                style: dim_st,
+            })
         }
 
         // Glyph world.
@@ -1448,6 +1466,30 @@ test "overlay composes panel neighbours status toast and chrome" {
     let state = OvTestState {}
     w.input_with(mut state, .Activate { id: root.child("overlay-back-wrap").child("overlay-back") }, ov_test_draw, ov_test_on)
     assert state.tapaways == 1u64
+}
+
+priv fn ov_dim_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {
+    overlay_view(
+        mut v,
+        ov_sample_model(),
+        OverlayLayout { translucent: true, background_dim: 0.2, ..OverlayLayout {} },
+        OverlayResources {},
+    )
+}
+
+test "mobile overlay background dim renders while desktop default omits it" {
+    let app = OvTestState {}
+    let w = ui.Scene.open<OverlayAction>(128, 411.0, 914.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, ov_dim_draw)
+    let root = ui.key("overlay-root")
+    assert w.slab.v.decl.find(root.child("overlay-background-dim")) is Option.Some(_)
+
+    let app2 = OvTestState {}
+    let w2 = ui.Scene.open<OverlayAction>(128, 411.0, 914.0)
+    let shell2 = ui.FakeShell {}
+    let _ = w2.step_with(app2, mut shell2, ui.OutlineText {}, ov_test_draw)
+    assert w2.slab.v.decl.find(ui.key("overlay-root").child("overlay-background-dim")) is Option.None
 }
 
 priv fn ov_alt_draw(_s: OvTestState, mut v: ui.View<OverlayAction>) {

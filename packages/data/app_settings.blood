@@ -93,6 +93,8 @@ pub struct AppSettings {
     pub blank_gaps: bool = true
     /// Screenshot translucency alpha (mobile default 0.7).
     pub overlay_screenshot_alpha: f32 = 0.7
+    /// Black dimming applied to the mobile overlay background (default 0.2).
+    pub overlay_background_dim: f32 = 0.2
     /// Manual lookup direction: `jp_to_en` (default) or `en_to_jp`.
     pub manual_lookup_mode: str = "jp_to_en"
     /// OCR tuning parameters.
@@ -115,6 +117,7 @@ pub fn AppSettings.default() -> AppSettings {
         double_tap_zoom: false,
         blank_gaps: true,
         overlay_screenshot_alpha: 0.7,
+        overlay_background_dim: 0.2,
         manual_lookup_mode: "jp_to_en",
         ocr_tuning: OcrTuning.default(),
         gamepad: GamepadSettings.default(),
@@ -135,6 +138,7 @@ priv struct SettingsWire {
     double_tap_zoom: bool = false
     blank_gaps: bool = true
     overlay_screenshot_alpha: f32 = 0.7
+    overlay_background_dim: f32 = 0.2
     manual_lookup_mode: str = "jp_to_en"
     ocr_tuning: OcrTuning = OcrTuning.default()
     gamepad: GamepadSettings = GamepadSettings.default()
@@ -158,6 +162,7 @@ priv fn settings_to_wire(s: AppSettings) -> SettingsWire {
         double_tap_zoom: s.double_tap_zoom,
         blank_gaps: s.blank_gaps,
         overlay_screenshot_alpha: s.overlay_screenshot_alpha,
+        overlay_background_dim: s.overlay_background_dim,
         manual_lookup_mode: s.manual_lookup_mode.clone(),
         ocr_tuning: s.ocr_tuning,
         gamepad: s.gamepad,
@@ -176,6 +181,7 @@ priv fn settings_from_wire(move w: SettingsWire) -> AppSettings {
         double_tap_zoom: w.double_tap_zoom,
         blank_gaps: w.blank_gaps,
         overlay_screenshot_alpha: w.overlay_screenshot_alpha,
+        overlay_background_dim: w.overlay_background_dim,
         manual_lookup_mode: w.manual_lookup_mode,
         ocr_tuning: w.ocr_tuning,
         gamepad: w.gamepad,
@@ -227,6 +233,7 @@ test "missing file reads defaults with shipped mobile values" {
         assert !settings.double_tap_zoom
         assert settings.blank_gaps
         assert settings.overlay_screenshot_alpha == 0.7
+        assert settings.overlay_background_dim == 0.2
         assert settings.manual_lookup_mode == "jp_to_en"
 
         assert settings.ocr_tuning == OcrTuning.default()
@@ -307,6 +314,7 @@ test "face selection and every extended setting round-trip" {
             double_tap_zoom: true,
             blank_gaps: false,
             overlay_screenshot_alpha: 0.85,
+            overlay_background_dim: 0.35,
             manual_lookup_mode: "en_to_jp",
             ocr_tuning: OcrTuning {
                 det_thresh: 0.4,
@@ -349,6 +357,7 @@ test "missing and unknown keys read defaults and degrade nested objects" {
         assert !loaded.first_run_complete
         assert loaded.blank_gaps
         assert loaded.overlay_screenshot_alpha == 0.7
+        assert loaded.overlay_background_dim == 0.2
         assert loaded.manual_lookup_mode == "jp_to_en"
         assert loaded.ocr_tuning == OcrTuning.default()
         assert loaded.gamepad == GamepadSettings.default()

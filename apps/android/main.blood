@@ -699,6 +699,9 @@ pub fn android_open(snapshot: [u8]) -> u64 {
     provide { std.sys.SystemFs, std.sys.Clock.Live, Host.Android, AndroidBridge, jp.ocr.OcrNative, ui.WindowHost } {
         let kind = AndroidBridge.launch_kind()
         if kind == 1 || kind == 3 || kind == 4 {
+            let dir = jp.app.AppPlatform.data_dir()
+            let settings = jp.data.AppSettings.load(dir.clone())
+            let background_dim = if kind == 3 { settings.overlay_background_dim } else { 0.0 }
             let loading_ctl = jp.app.overlay_controller_set_status(
                 jp.app.overlay_controller_new(1u32, 1u32, 411.0, 914.0),
                 "Recognising…".clone(),
@@ -713,6 +716,7 @@ pub fn android_open(snapshot: [u8]) -> u64 {
                 blood_wave_pending: kind == 3,
                 layout: jp.ui.OverlayLayout {
                     translucent: kind == 3,
+                    background_dim,
                     share_rotate: kind == 1 || kind == 4,
                     ..jp.ui.OverlayLayout {}
                 },
@@ -1351,6 +1355,7 @@ priv fn apply_screenshot(
     let Some(frame) = ab_decode_frame(payload) else { return }
     let dir = jp.app.AppPlatform.data_dir()
     let settings = jp.data.AppSettings.load(dir.clone())
+    state.overlay.layout.background_dim = if state.overlay.layout.translucent { settings.overlay_background_dim } else { 0.0 }
     state.overlay.layout.bloody_ui = settings.bloody_ui
     state.overlay.gamepad = settings.gamepad
     state.overlay.gamepad_repeat_code = 0i32
