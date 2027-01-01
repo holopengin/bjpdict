@@ -11,7 +11,7 @@
 #   name | licence label | version | licence text file(s) | notice file | provenance
 # Paths are relative to assets/. '#' starts a comment; blank lines are ignored.
 
-# ---- the app and its bundled components (licenses/components.tsv: 14 rows) -------------
+# ---- the app and its bundled components (licenses/components.tsv: 13 rows) -------------
 bjpdict (the app itself)	AGPL-3.0-only	-	licenses/texts/agpl-3.0.txt	-	repo LICENSE at the root of bjpdict (copied verbatim by the generator, so it cannot drift)
 PP-OCRv6 small (PaddleOCR det+rec)	Apache-2.0	PP-OCRv6_small@28fe5895c24f	licenses/texts/apache-2.0.txt	licenses/notices/paddleocr-pp-ocrv6.txt	Hugging Face model cards PaddlePaddle/PP-OCRv6_small_{det_onnx,rec_safetensors}: license apache-2.0
 kana-size model (nb_all)	CC-BY-SA-4.0	nb_all	licenses/texts/cc-by-sa-4.0.txt	licenses/notices/kana-size-model.txt	licence assigned by the app author to the trained weights, matching the Wikipedia half of the corpus (Aozora is public domain); code that trains, converts and runs it is AGPL-3.0
@@ -25,7 +25,6 @@ Yomichan/Yomitan deinflection rules	GPL-3.0-only	FooSoft/yomichan@master	license
 Noto Sans JP (overlay font)	OFL-1.1	2.004	licenses/texts/ofl-1.1.txt	licenses/notices/noto-sans-jp.txt	google/fonts ofl/notosansjp/NotoSansJP[wght].ttf (sha256 c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f); static Regular instance via fontTools varLib.instancer wght=400; GSUB vert/vrt2 preserved (see the notice)
 Noto Serif JP (overlay font)	OFL-1.1	2.003	licenses/texts/ofl-1.1.txt	licenses/notices/noto-serif-jp.txt	google/fonts ofl/notoserifjp/NotoSerifJP[wght].ttf (sha256 2fd527ba12b6a44ec30d796d633360da0aeba6c5d4af1304ce12bb4dc15a7dfc); static Regular instance via fontTools varLib.instancer wght=400; GSUB vert/vrt2 preserved (see the notice)
 Dictionary catalog metadata	AGPL-3.0-only	-	licenses/texts/agpl-3.0.txt	licenses/notices/dictionary-catalog.txt	first-party app metadata (assets/catalog/dictionaries.json): names, pinned upstream URLs, sizes, SHA-256 and licence labels; carries no dictionary data
-BloodSpark pure-Blood tensor library	MIT	0.2.0@1893aced0e37	licenses/texts/mit-bloodspark.txt	licenses/notices/bloodspark.txt	https://github.com/gl00mt1t4n/bloodspark at pinned commit 1893aced0e3736bed0bd7a89d49bca10c5aaac5b; LICENSE.txt (MIT, Copyright (c) 2026 gl00mt1t4n) fetched and verified
 
 # ---- Blood compiler/runtime attribution (licenses/blood.tsv: 1 rows) ------------------
 Blood compiler and packages	MIT	0.0.29 (e81cbcb1b714fe58b5f7105029795fb684385674)	licenses/texts/mit.txt	licenses/notices/blood.txt	github.com/anomalyco/blood at tag v0.0.29 (release commit e81cbcb1b714); see THIRD-PARTY-NOTICES and asset notice licenses/notices/blood.txt; logo assets/licenses/blood.svg from docs/assets/blood.svg

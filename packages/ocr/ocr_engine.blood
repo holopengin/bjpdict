@@ -7,7 +7,6 @@ pub struct OcrModels {
     pub rec: u64
     pub det: u64
     pub kana: u64
-    pub kana_bs: Option<KanaBloodspark>
     pub vocab: Vec<str>
     pub remap: Vec<i32>
 }
@@ -113,10 +112,7 @@ pub fn OcrModels.load(base_dir: str) -> Option<OcrModels> needs { std.sys.Fs, Oc
     let kana_param = oe_bytes("${base_dir}/kana_size/nb_all.param")
     let kana_bin = oe_bytes("${base_dir}/kana_size/nb_all.bin")
     let kana = OcrNative.bj_kana_create(kana_param.view_of(), kana_bin.view_of())
-    // Pure-Blood BloodSpark port of the same nb_all weights; the native ncnn
-    // handle above stays as the fallback when this parse/load fails.
-    let kana_bs = kana_bloodspark_load(base_dir)
-    .Some(OcrModels { rec, det, kana, kana_bs, vocab, remap })
+    .Some(OcrModels { rec, det, kana, vocab, remap })
 }
 
 pub fn OcrModels.close(m: OcrModels) needs { OcrNative } {
@@ -280,7 +276,6 @@ priv fn ocr_recognize_one(
     quad: jp.core.RotatedBox,
     squish: f32,
     opts: OcrOptions,
-    kana_bs: Option<KanaBloodspark>,
 ) -> Option<DetectedLine> needs { OcrNative } {
     let crop = RgbaImage { w: 0u32, h: 0u32, pixels: [] }
     let crop_x: u32 = 0u32
@@ -337,7 +332,7 @@ priv fn ocr_recognize_one(
             if is_vertical {
                 result = apply_vertical_punctuation_result(mut result)
             }
-            let text0 = apply_kana_correction_default(result.text.clone(), kana, kana_bs)
+            let text0 = apply_kana_correction(result.text.clone(), kana)
             if text0.len == 0u64 { return .None }
             let text = text0
             let alternatives = result.alternatives.clone()
@@ -470,7 +465,6 @@ pub fn ocr_recognize_boxes_view(
     while zi < n { idxs.push(zi); zi += 1u64 }
     let rec = models.rec
     let kana = models.kana
-    let kana_bs = models.kana_bs.clone()
     let vocab = models.vocab.view_of()
     let remap = models.remap.view_of()
     let pixels = image_pixels
@@ -490,7 +484,6 @@ pub fn ocr_recognize_boxes_view(
             pairs[idx].1,
             squish,
             opts,
-            kana_bs,
         )
     })
     for r in results {

@@ -10,7 +10,7 @@ Package {
         Dep { name: "jp.app", caps: [.Clock, .Fs, .Stdio, .Scheduler, .Random], allow_ffi: true },
         Dep { name: "jp.core" },
         Dep { name: "jp.data", caps: [.Clock, .Fs, .Stdio, .Scheduler, .Random] },
-        Dep { name: "jp.ocr", caps: [.Fs, .Random], allow_ffi: true },
+        Dep { name: "jp.ocr", allow_ffi: true },
         Dep { name: "jp.ui" },
         Dep {
             name: "ui"

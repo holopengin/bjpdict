@@ -9,14 +9,6 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
-      name: "bloodspark"
-      url: "https://github.com/gl00mt1t4n/bloodspark.git"
-      version: "0.2.0"
-      commit: "1893aced0e3736bed0bd7a89d49bca10c5aaac5b"
-      hash: "blake3:402e4300673dee3aa889dfc51eec17172d8c36038193418ed434ef71da15b9e6"
-      caps: [.Fs, .Random]
-    }
-    LockedDep {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
