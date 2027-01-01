@@ -43,7 +43,7 @@ Why these are exact:
 ## Correctness evidence
 
 All comparisons were done on the pinned host ncnn archive (and full Blood
-0.0.29 suite) with the same bins:
+0.0.30 suite) with the same bins:
 
 - **Raw detection probability map**: baseline vs fused `bj_ppocr_det_infer`
   outputs compared bit-for-bit at `896x896`, `960x960`, and `512x384` inputs:
@@ -54,7 +54,7 @@ All comparisons were done on the pinned host ncnn archive (and full Blood
 - **Headless conformance**: `PPOCR_DUMP_LINES=1` output over
   `tests/conformance/images` + `tests/conformance/images/recognition`
   (333 `[LINE]` records plus 4 root image lines) is byte-identical to the
-  pre-fusion binary; `blood test` passes **354/354** on 0.0.29; `blood check`,
+  pre-fusion binary; `blood test` passes **354/354** on 0.0.30; `blood check`,
   `verify_assets.py` and `gen_license_index.py --check` pass.
 - **Android build path**: `tools/build_ocr_native.sh android` and the Blood
   arm64 cdylib link succeed against the pinned arm64 `libncnn.a`.
@@ -62,7 +62,7 @@ All comparisons were done on the pinned host ncnn archive (and full Blood
 ## Benchmarks
 
 Measured on the same 6-core host with baseline and fused binaries/bins both
-built on Blood 0.0.29, alternating orders and taking medians:
+built on Blood 0.0.30, alternating orders and taking medians:
 
 - **Headless** (`PPOCR_DUMP_LINES=1 --headless`): the shared host was under
   load 6-10, so wall timings were noise-dominated. 5-round corpus medians were

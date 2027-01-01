@@ -6,7 +6,7 @@ Updated: 2026-12-26
 
 - New public repo `holopengin/bjpdict`; decisions in
   [`docs/adr/0001-decisions.md`](adr/0001-decisions.md).
-- Blood `v0.0.29` pinned in `workspace.blood` + `package.lock`.
+- Blood `v0.0.30` pinned in `workspace.blood` + `package.lock`.
 - Workspace packages `jp.core`, `jp.ocr`, `jp.data`, `jp.ui`, `jp.app`,
   `apps/android` (`jp.android`), `apps/desktop` (`jp.desktop`).
 - Canonical assets/fonts/models/LM/pitch/components/variants moved in;
@@ -346,7 +346,7 @@ now live in `packages/ui/fonts.blood`). See `docs/blood-port/`.
   overlay flow with image upload and database lookup/bookmark effects, manual
   lookup editor (`ui.android.Editor`), and service adapters over the JNI bridge
   (`Host.Android`).
-- `apps/android/android/`: vendored Blood v0.0.29 C23 Android host
+- `apps/android/android/`: vendored Blood v0.0.30 C23 Android host
   (`native_activity.c` with `BLOOD_ANDROID_VIEW`, Vulkan/text hosts, headers)
   and `bridge.c` (JNI host bridge, View-adopt image upload support).
 - `apps/android/app/`: Gradle Android shell (`com.holopengin.instantjpdict`,

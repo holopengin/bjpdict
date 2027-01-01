@@ -5,7 +5,7 @@ Blood rewrite of InstantJPDict: one shared Blood workspace for **Android** and
 OCR overlay, dictionary lookup and desktop behaviour.
 
 - **Licence:** `AGPL-3.0-only` for this project's code (see [LICENSE](LICENSE) and [NOTICES.md](NOTICES.md)); third-party assets and libraries keep their own licences.
-- **Blood pin:** `v0.0.29` (release commit `e81cbcb1b714`), pinned in [`workspace.blood`](workspace.blood).
+- **Blood pin:** `v0.0.30` (release commit `c28f09053cb2`), pinned in [`workspace.blood`](workspace.blood).
 - **Plan and research:** [`docs/blood-port/`](docs/blood-port/00-porting-plan.md), with decisions in [`docs/adr/0001-decisions.md`](docs/adr/0001-decisions.md).
 - **Legacy repos:** `InstantJPDict` (Android) and `InstantJPDictPC` (desktop) remain as the Rust/Rune baselines until parity.
 

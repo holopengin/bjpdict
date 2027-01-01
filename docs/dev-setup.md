@@ -5,7 +5,7 @@ For checks, APK/AppImage builds and artifact delivery, see
 
 ## Toolchain
 
-- Blood `0.0.29` (pinned in `workspace.blood`): `~/.local/bin/blood --version`.
+- Blood `0.0.30` (pinned in `workspace.blood`): `~/.local/bin/blood --version`.
 - Android: SDK at `~/android-sdk`; NDK `28.2.13676358` at
   `~/android-sdk/ndk/28.2.13676358`; platform `android-35`, build-tools
   36.0.0, CMake 3.22.1, x86_64 API 35 `google_apis` AVD system image.
